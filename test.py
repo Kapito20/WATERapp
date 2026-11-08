@@ -97,7 +97,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-ber", type=float, default=0.01, help="Maksymalny dopuszczalny BER bez ataku.")
     return parser.parse_args(argv)
 
-'''a tutaj sobie testuje pre comit'''
+#a tutaj sobie testuje pre comit
 def load_plugin_module(plugin_path: Path) -> ModuleType:
     """Importuje wtyczkę jako moduł pakietu, jeśli leży w projekcie, w przeciwnym razie z pliku."""
     resolved = plugin_path.resolve()
