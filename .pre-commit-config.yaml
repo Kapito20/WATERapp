@@ -1,0 +1,23 @@
+repos:
+  - repo: local
+    hooks:
+      - id: plugins-no-print
+        name: "Wtyczki: zakaz print()"
+        language: pygrep
+        entry: '\bprint\('
+        files: ^plugins/.*\.py$
+      - id: plugins-no-disk-io
+        name: "Wtyczki: zakaz operacji dyskowych"
+        language: pygrep
+        entry: '\bopen\(|cv2\.imwrite|cv2\.imread|np\.save|np\.load\(|torch\.save|Image\.open'
+        files: ^plugins/.*\.py$
+      - id: plugins-no-gui-imports
+        name: "Wtyczki: zakaz importów GUI"
+        language: pygrep
+        entry: '^\s*(import|from)\s+(streamlit|matplotlib|tkinter|PyQt\d?|PySide\d?)\b|plt\.show|cv2\.imshow'
+        files: ^plugins/.*\.py$
+      - id: no-conversational-comments
+        name: "Zakaz komentarzy konwersacyjnych"
+        language: pygrep
+        entry: '(?i)#\s*(here we|let''s|let me|now we|i will|i''ll|as an ai|tutaj teraz|teraz (dodajemy|robimy)|zróbmy)'
+        types: [python]
