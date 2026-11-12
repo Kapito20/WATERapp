@@ -152,8 +152,8 @@ workspace/logs/*
 !workspace/logs/.gitkeep
 
 # --- Środowisko Agentów AI (Prywatny mózg i promptbook) ---
-agents/
-claude.md
+!agents/
+!claude.md
 
 # --- Dziennik Dydaktyczny i Logi Agenta ---
 logs/

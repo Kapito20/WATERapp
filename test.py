@@ -1,12 +1,13 @@
 """Szybka weryfikacja pojedynczej wtyczki znakowania wodnego WMBench-ET.
 
 Uruchomienie:
-    python test.py --plugin plugins/classic/lsb_plugin.py [--profile A|B|C]
+    python test.py --plugin plugins/classic/lsb_plugin.py [--profile A|B|C] [--param nazwa=wartosc ...]
 
 Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (pomost YCbCr
 dla wtyczek "Grayscale"), ładunek z logo według profilu, embed() i extract().
-Sprawdza zgodność z kontraktem wtyczki, determinizm oraz raportuje PSNR, SSIM
-i BER. Kod wyjścia 0 oznacza zaliczenie wszystkich kontroli.
+Wtyczkom nieślepym (is_blind=False) przekazuje reference_image. Sprawdza zgodność
+z kontraktem z agents/project_rules/plugin.md, determinizm oraz raportuje PSNR,
+SSIM i BER. Kod wyjścia 0 oznacza zaliczenie wszystkich kontroli.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import inspect
 import sys
 import time
 from dataclasses import dataclass, field
@@ -29,6 +31,23 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_COVER = PROJECT_ROOT / "src" / "example.png"
 DEFAULT_LOGO = PROJECT_ROOT / "src" / "logo.png"
 COVER_SIZE = 512
+
+
+def parse_bool(raw: str) -> bool:
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "tak", "yes"}:
+        return True
+    if normalized in {"0", "false", "nie", "no"}:
+        return False
+    raise ValueError(f"Nieprawidłowa wartość logiczna: {raw!r}")
+
+
+PARAM_TYPES: dict[str, Callable[[str], Any]] = {
+    "int": int,
+    "float": float,
+    "str": str,
+    "bool": parse_bool,
+}
 
 
 @dataclass(frozen=True)
@@ -53,6 +72,7 @@ PROFILES: dict[str, PayloadProfile] = {
     "B": PayloadProfile("B", 64, 1),
     "C": PayloadProfile("C", 64, 8),
 }
+PROFILES_BY_CONFIG_NAME: dict[str, PayloadProfile] = {p.config_name: p for p in PROFILES.values()}
 
 
 @dataclass
@@ -62,8 +82,9 @@ class VerificationReport:
     checks: list[tuple[str, bool, str]] = field(default_factory=list)
     metrics: list[tuple[str, str]] = field(default_factory=list)
 
-    def check(self, name: str, passed: bool, detail: str = "") -> None:
+    def check(self, name: str, passed: bool, detail: str = "") -> bool:
         self.checks.append((name, passed, detail))
+        return passed
 
     def metric(self, name: str, value: str) -> None:
         self.metrics.append((name, value))
@@ -95,6 +116,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--image", type=Path, default=DEFAULT_COVER, help="Obraz nośny (domyślnie src/example.png).")
     parser.add_argument("--logo", type=Path, default=DEFAULT_LOGO, help="Logo znaku wodnego (domyślnie src/logo.png).")
     parser.add_argument("--max-ber", type=float, default=0.01, help="Maksymalny dopuszczalny BER bez ataku.")
+    parser.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="NAZWA=WARTOSC",
+        help="Nadpisanie hiperparametru z PLUGIN_CONFIG['params']; można podać wielokrotnie.",
+    )
     return parser.parse_args(argv)
 
 
@@ -169,6 +197,96 @@ def describe_array(array: Any) -> str:
     return f"shape={array.shape}, dtype={array.dtype}"
 
 
+def params_schema_problems(schema: dict[str, Any]) -> list[str]:
+    """Zwraca listę naruszeń schematu PLUGIN_CONFIG['params']."""
+    problems: list[str] = []
+    for name, spec in schema.items():
+        if not isinstance(spec, dict) or "default" not in spec or spec.get("type") not in PARAM_TYPES:
+            problems.append(f"{name}: wymagane 'default' i 'type' z {sorted(PARAM_TYPES)}")
+            continue
+        default = spec["default"]
+        if "min" in spec and default < spec["min"] or "max" in spec and default > spec["max"]:
+            problems.append(f"{name}: default={default} poza zakresem [{spec.get('min')}, {spec.get('max')}]")
+        if "choices" in spec and default not in spec["choices"]:
+            problems.append(f"{name}: default={default!r} spoza choices")
+    return problems
+
+
+def init_signature_problems(plugin_class: type, schema: dict[str, Any]) -> list[str]:
+    """Porównuje argumenty __init__() z zadeklarowanymi params."""
+    signature = inspect.signature(plugin_class.__init__)
+    arguments = {name: p for name, p in signature.parameters.items() if name != "self"}
+    problems: list[str] = []
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in arguments.values()):
+        problems.append("__init__() zawiera **kwargs")
+    named = {n: p for n, p in arguments.items() if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)}
+    for name in sorted(set(named) - set(schema)):
+        problems.append(f"argument {name} nie jest zadeklarowany w params")
+    for name in sorted(set(schema) - set(named)):
+        problems.append(f"param {name} nie jest argumentem __init__()")
+    for name in sorted(set(schema) & set(named)):
+        declared = schema[name].get("default") if isinstance(schema[name], dict) else None
+        if named[name].default != declared:
+            problems.append(f"{name}: default w __init__()={named[name].default!r}, w params={declared!r}")
+    return problems
+
+
+def accepts_reference_image(plugin_class: type) -> bool:
+    parameter = inspect.signature(plugin_class.extract).parameters.get("reference_image")
+    return parameter is not None and parameter.default is None
+
+
+def parse_param_overrides(raw_overrides: list[str], schema: dict[str, Any]) -> dict[str, Any]:
+    """Zamienia argumenty NAZWA=WARTOSC na słownik zgodny z typami i zakresami ze schematu."""
+    overrides: dict[str, Any] = {}
+    for raw in raw_overrides:
+        name, separator, value = raw.partition("=")
+        if not separator:
+            raise ValueError(f"Oczekiwano NAZWA=WARTOSC, otrzymano: {raw!r}")
+        if name not in schema:
+            raise ValueError(f"Nieznany parametr {name!r}; dostępne: {sorted(schema)}")
+        spec = schema[name]
+        converted = PARAM_TYPES[spec["type"]](value)
+        if "min" in spec and converted < spec["min"] or "max" in spec and converted > spec["max"]:
+            raise ValueError(f"{name}={converted} poza zakresem [{spec.get('min')}, {spec.get('max')}]")
+        if "choices" in spec and converted not in spec["choices"]:
+            raise ValueError(f"{name}={converted!r} spoza {spec['choices']}")
+        overrides[name] = converted
+    return overrides
+
+
+def check_declarations(
+    report: VerificationReport, config: dict[str, Any], plugin_class: type, profile: PayloadProfile
+) -> bool:
+    """Kontrole statyczne: metadane, params, sygnatury i spójność profili z pojemnością."""
+    schema: dict[str, Any] = config.get("params", {})
+    supported_profiles = config.get("supported_profiles", [])
+    capacity = int(config.get("max_capacity_bits", 0))
+
+    report.check(
+        f"Profil {profile.config_name} wspierany",
+        profile.config_name in supported_profiles,
+        f"deklarowane: {supported_profiles}",
+    )
+    oversized = [
+        name for name in supported_profiles
+        if name in PROFILES_BY_CONFIG_NAME and PROFILES_BY_CONFIG_NAME[name].length > capacity
+    ]
+    report.check(
+        "Deklarowane profile mieszczą się w max_capacity_bits",
+        not oversized,
+        f"max_capacity_bits={capacity}" + (f", za duże: {oversized}" if oversized else ""),
+    )
+    schema_problems = params_schema_problems(schema)
+    report.check("Schemat PLUGIN_CONFIG['params']", not schema_problems, "; ".join(schema_problems))
+    init_problems = init_signature_problems(plugin_class, schema)
+    report.check("__init__() zgodny z params", not init_problems, "; ".join(init_problems))
+    return report.check(
+        "extract() przyjmuje reference_image=None",
+        accepts_reference_image(plugin_class),
+    ) and not schema_problems
+
+
 def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     report = VerificationReport()
     profile = PROFILES[args.profile]
@@ -177,16 +295,13 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     config: dict[str, Any] = getattr(module, "PLUGIN_CONFIG", None) or {}
     plugin_class = getattr(module, "WatermarkPlugin", None)
     report.check("PLUGIN_CONFIG zdefiniowany", bool(config))
-    report.check("Klasa WatermarkPlugin zdefiniowana", plugin_class is not None)
-    if plugin_class is None:
+    if not report.check("Klasa WatermarkPlugin zdefiniowana", plugin_class is not None):
+        return report
+    if not check_declarations(report, config, plugin_class, profile):
         return report
 
-    supported_profiles = config.get("supported_profiles", [])
-    report.check(
-        f"Profil {profile.config_name} wspierany",
-        profile.config_name in supported_profiles,
-        f"deklarowane: {supported_profiles}",
-    )
+    overrides = parse_param_overrides(args.param, config.get("params", {}))
+    is_blind = bool(config.get("is_blind", True))
 
     cover_rgb = load_cover_rgb(args.image)
     payload_bits = build_payload_bits(args.logo, profile)
@@ -196,50 +311,60 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     else:
         plugin_input, ycrcb = cover_rgb, None
     pristine_input = plugin_input.copy()
+    reference_image = None if is_blind else pristine_input.copy()
 
-    plugin = plugin_class()
+    plugin = plugin_class(**overrides)
     watermarked, embed_ms = timed(lambda: plugin.embed(plugin_input, payload_bits))
     report.check("embed() nie modyfikuje wejścia in-place", np.array_equal(plugin_input, pristine_input))
-    embed_contract_ok = (
+    embed_contract_ok = report.check(
+        "embed() zwraca uint8 o kształcie wejścia",
         isinstance(watermarked, np.ndarray)
         and watermarked.dtype == np.uint8
-        and watermarked.shape == plugin_input.shape
-    )
-    report.check(
-        "embed() zwraca uint8 o kształcie wejścia",
-        embed_contract_ok,
+        and watermarked.shape == plugin_input.shape,
         f"otrzymano {describe_array(watermarked)}",
     )
     if not embed_contract_ok:
         return report
 
-    extracted, extract_ms = timed(lambda: plugin.extract(watermarked, expected_length=profile.length))
-    extract_contract_ok = (
+    extracted, extract_ms = timed(
+        lambda: plugin.extract(watermarked, expected_length=profile.length, reference_image=reference_image)
+    )
+    extract_contract_ok = report.check(
+        f"extract() zwraca uint8 {{0,1}} o kształcie ({profile.length},)",
         isinstance(extracted, np.ndarray)
         and extracted.dtype == np.uint8
         and extracted.shape == (profile.length,)
-        and bool(np.isin(extracted, (0, 1)).all())
-    )
-    report.check(
-        f"extract() zwraca uint8 {{0,1}} o kształcie ({profile.length},)",
-        extract_contract_ok,
+        and bool(np.isin(extracted, (0, 1)).all()),
         f"otrzymano {describe_array(extracted)}",
     )
 
-    fresh_plugin = plugin_class()
+    fresh_plugin = plugin_class(**overrides)
     report.check(
         "Determinizm embed()",
         np.array_equal(watermarked, fresh_plugin.embed(plugin_input.copy(), payload_bits)),
     )
     if extract_contract_ok:
         report.check(
-            "Ekstrakcja ślepa (nowa instancja daje te same bity)",
-            np.array_equal(extracted, fresh_plugin.extract(watermarked.copy(), expected_length=profile.length)),
+            "Ekstrakcja bez stanu z embed() (nowa instancja daje te same bity)",
+            np.array_equal(
+                extracted,
+                fresh_plugin.extract(watermarked.copy(), expected_length=profile.length, reference_image=reference_image),
+            ),
         )
+        if is_blind:
+            report.check(
+                "Wtyczka ślepa ignoruje reference_image",
+                np.array_equal(
+                    extracted,
+                    fresh_plugin.extract(watermarked.copy(), expected_length=profile.length, reference_image=pristine_input.copy()),
+                ),
+            )
 
     watermarked_rgb = merge_luminance(watermarked, ycrcb) if bridge else watermarked
     report.metric("Profil", f"{profile.config_name} ({profile.length} bitów)")
     report.metric("Przestrzeń wtyczki", "Y z YCbCr" if bridge else "RGB")
+    report.metric("Ekstrakcja", "ślepa" if is_blind else "nieślepa (z reference_image)")
+    report.metric("Nadpisane params", ", ".join(f"{k}={v}" for k, v in overrides.items()) or "brak")
     report.metric("PSNR (RGB) [dB]", f"{peak_signal_noise_ratio(cover_rgb, watermarked_rgb, data_range=255):.2f}")
     report.metric("SSIM (RGB)", f"{structural_similarity(cover_rgb, watermarked_rgb, channel_axis=2, data_range=255):.4f}")
     if bridge:
@@ -257,7 +382,16 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     return report
 
 
+def use_utf8_console_streams() -> None:
+    """Windows koduje przekierowane wyjście w cp1252, co wywraca polskie znaki raportu."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
+    use_utf8_console_streams()
     args = parse_args(argv)
     report = verify_plugin(args)
     print(f"Wtyczka: {args.plugin}")

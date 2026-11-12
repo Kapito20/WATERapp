@@ -1,0 +1,236 @@
+# Zasady Tworzenia Wtyczek Algorytmów Znakowania (Plug and Play)
+
+Dokument opisuje, jak przenieść algorytm znakowania wodnego opisany w literaturze do wtyczki WATERapp, którą silnik wykrywa i uruchamia bez żadnej zmiany w `core/`, `api/`, `cli/` ani `gui/`.
+
+* **`projekt.md`** – szablon kodu pliku wtyczki (sekcje A–C, walidacja, docstringi). Obowiązuje zawsze.
+* **`plugin.md` (ten plik)** – kontrakt plug and play, metodologia przenoszenia algorytmu z artykułu oraz reguły dla rodzin: **DCT, DWT, DWT-DCT, DWT-SVD, DL (HiDDeN)**.
+
+W razie sprzeczności rozstrzyga kolejność: `CLAUDE.md` → `plugin.md` → `projekt.md`.
+
+---
+
+## 1. Kontrakt Plug and Play
+
+### 1.1. Lokalizacja, nazwa i wykrywanie
+| Rodzina | Katalog | Wzorzec nazwy pliku | Przykład |
+|---|---|---|---|
+| Klasyczne bazowe (plan główny) | `plugins/classic/` | nazwy stałe | `lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py` |
+| Klasyczne dodatkowe (z artykułów) | `plugins/classic/` | `<rodzina>_<autor><rok>_plugin.py` | `dwt_svd_lai2010_plugin.py` |
+| Deep Learning | `plugins/deep_learning/` | `<model>_plugin.py` | `hidden_plugin.py` |
+
+Cztery bazowe wtyczki klasyczne z planu głównego (Etapy 2–3 w `CLAUDE.md`) zachowują stałe nazwy: `lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py` i `dwt_dct_plugin.py`. Wzorzec `<rodzina>_<autor><rok>_plugin.py` obowiązuje dla każdej dodatkowej wtyczki implementowanej na podstawie konkretnego artykułu.
+
+Silnik wykrywa wtyczki wyłącznie po wzorcu `*_plugin.py`. Dla każdego pliku:
+1. importuje moduł jako `plugins.<podkatalog>.<nazwa>`,
+2. odczytuje słownik `PLUGIN_CONFIG` z poziomu modułu,
+3. waliduje nadpisania hiperparametrów względem `PLUGIN_CONFIG["params"]`,
+4. tworzy instancję `WatermarkPlugin(**params)`,
+5. wywołuje `embed()` / `extract()` na danych przygotowanych przez `ImageManager` i `PayloadManager`.
+
+Jeden plik = jeden algorytm = jedna klasa `WatermarkPlugin`. Warianty tego samego artykułu różniące się tylko liczbami są hiperparametrami (`params`), a nie osobnymi plikami. Warianty różniące się regułą osadzania lub ślepotą są osobnymi plikami.
+
+### 1.2. Klasa i sygnatury
+```python
+from plugins.base_plugin import BasePlugin
+
+
+class WatermarkPlugin(BasePlugin):
+    def __init__(self, seed: int = 42, alpha: float = 0.1) -> None: ...
+
+    def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray: ...
+
+    def extract(
+        self,
+        watermarked_image: np.ndarray,
+        expected_length: int = 1024,
+        reference_image: np.ndarray | None = None,
+    ) -> np.ndarray: ...
+```
+
+* **`__init__()`** przyjmuje wyłącznie jawne argumenty nazwane odpowiadające kluczom `PLUGIN_CONFIG["params"]`, z identycznymi wartościami domyślnymi. Bez `**kwargs`, aby literówka w nazwie parametru kończyła się `TypeError`, a nie cichym użyciem wartości domyślnej.
+* **`embed()`** nie może modyfikować wejścia w miejscu.
+* **Typy i kształty danych** wszystkich argumentów i wartości zwracanych: `projekt.md` §2.
+* **`reference_image`** – patrz 1.4.
+
+### 1.3. Schemat `PLUGIN_CONFIG`
+```python
+PLUGIN_CONFIG: dict[str, Any] = {
+    "name": "DWT-SVD_Blind_QIM",
+    "version": "1.0.0",
+    "author_reference": "Autor et al. (Rok), DOI",
+    "domain": "DWT-SVD",                      # Spatial | DCT | DWT | DWT-DCT | DWT-SVD | DL
+    "supported_colorspaces": ["Grayscale"],   # ["Grayscale"] (kanał Y) lub ["RGB"]
+    "supported_profiles": ["Profile_A", "Profile_B"],
+    "max_capacity_bits": 4096,
+    "is_blind": True,
+    "requires_gpu": False,
+    "params": {
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+                 "description": "Ziarno permutacji bloków."},
+        "delta": {"default": 24.0, "type": "float", "min": 1.0, "max": 128.0,
+                  "description": "Krok kwantyzacji QIM największej wartości osobliwej."},
+    },
+}
+```
+
+| Klucz | Reguła |
+|---|---|
+| `domain` | Jedna z wartości: `Spatial`, `DCT`, `DWT`, `DWT-DCT`, `DWT-SVD`, `DL`. |
+| `supported_colorspaces` | Pierwszy element decyduje o pomoście: `"Grayscale"` → wtyczka dostaje kanał Y, `"RGB"` → pełny obraz. |
+| `supported_profiles` | Deklaruj profil tylko wtedy, gdy jego długość mieści się w `max_capacity_bits` (A = 1024, B = 4096, C = 32 768). |
+| `max_capacity_bits` | Pojemność przy domyślnych `params` dla obrazu 512x512, policzona według sekcji 4. |
+| `is_blind` | `False` wyłącznie, gdy reguła ekstrakcji z artykułu wymaga oryginału (sekcja 1.4). |
+| `params` | Każdy wpis: `default`, `type` (`int` / `float` / `str` / `bool`), opcjonalnie `min`, `max`, `choices`, oraz `description`. Wartość `default` musi mieścić się w zakresie. |
+
+**Cel pola `params`:** silnik i GUI mogą stroić siłę osadzania (np. `alpha`, `delta`, `k`) tak, aby porównywać algorytmy przy wspólnym poziomie niewidoczności (np. PSNR ≈ 40 dB). Parametr siły musi wpływać na zniekształcenie monotonicznie i być opisany w `description`.
+
+### 1.4. Obraz referencyjny (`reference_image`) i ślepota
+* Silnik przekazuje `reference_image` **wyłącznie** wtyczkom z `is_blind=False`. Wtyczka ślepa dostaje `None` i musi dawać ten sam wynik niezależnie od wartości tego argumentu.
+* `reference_image` to **oryginalny, nieoznakowany obraz nośny w przestrzeni wtyczki**: kanał Y `(512, 512)` dla `"Grayscale"` albo `(512, 512, 3)` dla `"RGB"`, `uint8`, przed atakami.
+* Wtyczka nieślepa wywołana z `reference_image=None` zgłasza `ValueError` z czytelnym komunikatem.
+* **Zakaz danych pomocniczych wyprowadzonych z ładunku.** Ekstrakcja nie może korzystać z macierzy, kluczy ani statystyk obliczonych z `payload_bits` lub z logo (np. `U_w`, `V_w` znaku w schematach typu Liu-Tan). Takie schematy „wyciągają” dowolny znak, którego macierze się poda (atak niejednoznaczności: Zhang i Li, 2005; Rykaczewski, 2007), więc BER przestaje mierzyć cokolwiek. Algorytm z artykułu, który tego wymaga, należy zaimplementować w wariancie z referencją pochodzącą tylko z obrazu nośnego i opisać to w sekcji „Odstępstwa od artykułu”.
+* Dozwolone są klucze wyprowadzone deterministycznie z `seed` (permutacje bloków, sekwencje PN), bo są stałą algorytmu, a nie funkcją ładunku.
+
+---
+
+## 2. Od Artykułu do Wtyczki – Lista Kroków
+
+1. **Identyfikacja domeny i przestrzeni.** Wyznacz `domain` i `supported_colorspaces`. Metody klasyczne operują na kanale Y; modele DL na RGB.
+2. **Wypisanie równań osadzania.** Przepisz z artykułu numery równań, symbole i ich znaczenie. Każde równanie ma jedną metodę `_nazwa_kroku` w klasie.
+3. **Reguła decyzyjna ekstrakcji.** Ustal, jak z odebranej wartości powstaje bit (próg, najbliższy węzeł kraty QIM, znak korelacji, porównanie z referencją).
+4. **Dane pomocnicze → `is_blind`.** Jeżeli reguła wymaga czegokolwiek poza obrazem i stałymi z `__init__()`, sprawdź sekcję 1.4: oryginał nośnika → `is_blind=False`; dane z ładunku → zakazane, wymagany wariant zastępczy.
+5. **Pojemność dla 512x512.** Policz liczbę jednostek nośnych (bloki, współczynniki, kafle) i bitów na jednostkę według sekcji 4. Wpisz `max_capacity_bits` i `supported_profiles`.
+6. **Hiperparametry.** Wszystkie stałe liczbowe z artykułu (siła, krok, pozycje współczynników, falka, poziom, rozmiar bloku) trafiają do `params` z wartościami domyślnymi z artykułu.
+7. **Docstring modułu** (sekcja A szablonu z `projekt.md`) zawiera dodatkowo:
+   * mapowanie `Równanie (n) → metoda _krok`,
+   * sekcję **„Odstępstwa od artykułu”**: każde odejście (inny rozmiar obrazu, wariant z referencją, zmieniona pozycja współczynnika, kodowanie nadmiarowe) z jednozdaniowym uzasadnieniem. Brak odstępstw zapisz jawnie jako „Brak”.
+8. **Implementacja i weryfikacja** według sekcji 5.
+
+---
+
+## 3. Wspólne Reguły Numeryczne
+
+* **Precyzja.** Obliczenia w `float64` (`cv2.dct` / `cv2.idct` wymagają `float32` – rzutuj tylko na czas wywołania).
+* **Zaokrąglenie jest niejawnym atakiem.** Każde `embed()` kończy się kwantyzacją do `uint8`, która dodaje błąd do ±0.5 na piksel. Margines osadzania (siła, krok QIM, próg) musi być dobrany tak, by bez ataku BER = 0. Typowy objaw zbyt małego marginesu: BER rzędu 0.01–0.05 bez żadnego ataku.
+* **Obcinanie do [0, 255].** W obszarach bardzo jasnych i ciemnych `np.clip` niszczy część modyfikacji. Rozwiązania z artykułu (np. kompensacja, pomijanie bloków nasyconych) implementuj jawnie; jeśli artykuł ich nie przewiduje, odnotuj to w „Odstępstwach”.
+* **Wyrównanie rozmiarów.** 512 = 64 × 8, więc siatka 8x8 jest dokładna. Podpasmo DWT poziomu L ma bok 512 / 2^L. Używaj `mode="periodization"` w `pywt`, aby rozmiary były dokładnie potęgami dwójki, a rekonstrukcja dawała `(512, 512)` bez przycinania.
+* **Kolejność bitów.** Bit `i` ładunku trafia do jednostki nośnej o indeksie `i` w ustalonej kolejności: rastrowo albo według permutacji `np.random.default_rng(self.seed).permutation(n_units)`. Ta sama kolejność obowiązuje w `extract()`.
+* **Nadmiar pojemności.** Gdy jednostek jest więcej niż bitów, albo przerwij po ostatnim bicie, albo zastosuj zadeklarowaną redundancję (`params["redundancy"]` lub opis w `description`) z głosowaniem większościowym w `extract()`. Redundancja nie może być ukryta.
+* **Niedobór pojemności.** Profilu przekraczającego `max_capacity_bits` nie deklaruj; w modelach blokowych i DL najpierw rozważ kafelkowanie (np. 16 kafli × 64 bity = 1024 bity, §4.6). Gdy silnik mimo to przekaże dłuższy ładunek, `embed()` osadza pierwsze `K = max_capacity_bits` bitów, a `extract()` dopełnia wynik zerami do `expected_length`. Silnik liczy wtedy BER i NCC wyłącznie na pierwszych `K` bitach i raportuje rzeczywiste `bpp`; dopełnienie zerami służy tylko wizualnej rekonstrukcji niepełnego logo w GUI. Nigdy nie obcinaj po cichu ładunku profilu zadeklarowanego.
+* **Determinizm.** Wyłącznie `np.random.default_rng(self.seed)` tworzony lokalnie w metodzie. Zakaz `np.random.seed`, `random` i globalnego stanu.
+* **Brak stanu między `embed()` a `extract()`.** `extract()` korzysta tylko z `watermarked_image`, `expected_length`, `reference_image` (gdy `is_blind=False`) oraz atrybutów ustawionych w `__init__()`.
+
+---
+
+## 4. Reguły dla Rodzin Algorytmów
+
+### 4.1. Tabela pojemności (obraz 512x512, domyślne konfiguracje)
+| Rodzina | Jednostka nośna | Liczba jednostek | Bity / jednostkę | Pojemność | Profile |
+|---|---|---|---|---|---|
+| DCT | blok 8x8 kanału Y | 64 × 64 = 4096 | 1 / 8 | 4096 / 32 768 | A, B / A, B, C |
+| DWT (L1) | współczynnik lub blok 2x2 podpasma 256x256 | 65 536 / 16 384 | 1 | 65 536 / 16 384 | A, B, C / A, B |
+| DWT (L2) | współczynnik podpasma 128x128 | 16 384 | 1 | 16 384 | A, B |
+| DWT (L3) | współczynnik podpasma 64x64 | 4096 | 1 | 4096 | A, B |
+| DWT-DCT | blok 8x8 podpasma L1 | 32 × 32 = 1024 | 1 / 4 | 1024 / 4096 | A / A, B |
+| DWT-SVD | blok 4x4 podpasma LL L1 | 64 × 64 = 4096 | 1 | 4096 | A, B |
+| DL HiDDeN-64 | kafel 128x128 RGB | 4 × 4 = 16 | 64 | 1024 | A |
+
+Tabela podaje typowe konfiguracje. Wtyczka liczy własną pojemność z rzeczywistych `params` i zapisuje ją w `max_capacity_bits`.
+
+### 4.2. DCT (blokowe 8x8)
+* **Potok:** Y → `float64` → siatka 64 × 64 bloków 8x8 → `cv2.dct(block.astype(np.float32))` → modyfikacja współczynników → `cv2.idct` → złożenie → `clip/round/uint8`.
+* **Wybór współczynników:** pasmo średnich częstotliwości (np. pozycje zigzag 10–25, w tym pary `(4,1)/(3,2)`, `(2,3)/(3,2)`). Unikaj DC `(0,0)` – widoczne artefakty blokowe – oraz wysokich częstotliwości, które usuwa kompresja JPEG. Pozycje są `params`.
+* **Reguły osadzania (najczęstsze w literaturze):**
+  * *Porównanie par (Koch-Zhao):* bit 1 → `C(u1,v1) − C(u2,v2) ≥ k`, bit 0 → `≤ −k`; ekstrakcja przez znak różnicy. `k` jest parametrem siły.
+  * *QIM / Dither Modulation:* `C' = Δ · round((C − d_b) / Δ) + d_b`, gdzie `d_0 = −Δ/4`, `d_1 = +Δ/4`; ekstrakcja przez najbliższą kratę. `Δ` jest parametrem siły.
+  * *Rozpraszanie widma (PN):* dodanie `α · PN_b` do współczynników; ekstrakcja przez znak korelacji z sekwencją PN z `seed`.
+* **Profil C:** 8 współczynników na blok (8 bitów), co wymaga jawnej listy 8 pozycji w `params`.
+
+### 4.3. DWT (falkowe)
+* **Potok:** `coeffs = pywt.wavedec2(Y, wavelet, level=L, mode="periodization")` → modyfikacja wybranego podpasma → `pywt.waverec2(coeffs, wavelet, mode="periodization")`.
+* **Nazewnictwo podpasm:** `pywt` zwraca `[cA_L, (cH_L, cV_L, cD_L), …, (cH_1, cV_1, cD_1)]`. Artykuły różnie nazywają `LH` i `HL`. W docstringu zapisz jawnie, której tablicy `pywt` odpowiada podpasmo z artykułu.
+* **Skala współczynników:** dla ortonormalnej falki Haar współczynniki aproksymacji poziomu L mieszczą się w `[0, 255 · 2^L]`. Krok kwantyzacji i siła muszą skalować się z poziomem; wartość z artykułu dla innej normalizacji wymaga przeliczenia i wpisu w „Odstępstwach”.
+* **Kompromis podpasm:** `cA` (LL) – największa odporność, większa widoczność; `cD` (HH) – najmniejsza widoczność, najsłabsza odporność na JPEG i filtrację. Falka (`haar`, `db2`, …), poziom i podpasmo są `params`.
+* **Osadzanie:** QIM na pojedynczych współczynnikach lub na średniej bloku współczynników (odporniejsze), albo addytywnie `C' = C + α · w` z ekstrakcją progową.
+
+### 4.4. DWT-DCT (hybryda)
+* **Potok osadzania:** DWT (poziom L) → wybór podpasma → podział podpasma na bloki 8x8 (lub 4x4) → DCT każdego bloku → modyfikacja współczynników średnich częstotliwości → IDCT bloków → złożenie podpasma → IDWT.
+* **Potok ekstrakcji:** ta sama sekwencja do momentu odczytu współczynników; odwrotne transformaty nie są potrzebne.
+* **Kolejność odwracania** jest odwrotna do kolejności transformat: najpierw IDCT, potem IDWT. Odwrócenie tej kolejności to częsty błąd dający BER ≈ 0.5.
+* **Pojemność:** podpasmo L1 256x256 daje 1024 bloki 8x8 (Profil A przy 1 bicie/blok, B przy 4 bitach/blok) albo 4096 bloków 4x4.
+* **Reguły osadzania** w blokach DCT jak w 4.2 (w schematach typu Al-Haj najczęściej korelacja z dwiema sekwencjami PN z `seed`).
+
+### 4.5. DWT-SVD
+* **Potok:** DWT (zwykle L1, podpasmo `cA`) → bloki 4x4 → `U, S, Vt = np.linalg.svd(block)` → modyfikacja `S` → `U @ np.diag(S') @ Vt` → złożenie → IDWT.
+* **Wariant ślepy (`is_blind=True`):** kwantyzacja QIM największej wartości osobliwej `S[0]` każdego bloku z krokiem `Δ`; ekstrakcja przez najbliższą kratę dla `S[0]` odebranego bloku. Po rekonstrukcji i zaokrągleniu `S[0]` dryfuje, więc `Δ` musi zapewnić margines z sekcji 3.
+* **Wariant nieślepy (`is_blind=False`):** addytywna modyfikacja `S' = S + α · b`, gdzie `b ∈ {−1, +1}`. Ekstrakcja: ten sam potok DWT-SVD wykonany na `reference_image` daje `S_ref`; bit = `1`, gdy `S_odebrane[0] − S_ref[0] > 0`. Bez `reference_image` → `ValueError`.
+* **Zakazane:** przechowywanie lub odtwarzanie `U_w`, `V_w`, `S_w` znaku wodnego (sekcja 1.4). Schematy osadzające macierz logo przez SVD (Liu-Tan, Ganic-Eskicioglu) implementuj jako wariant bitowy z referencją nośnika i opisz w „Odstępstwach”.
+* **Uwaga numeryczna:** `np.linalg.svd` zwraca wartości osobliwe posortowane malejąco; modyfikacja nie może naruszyć tej kolejności, bo ekstrakcja odczyta wtedy inną wartość. Ogranicz `α` lub `Δ` tak, by `S'[0] > S'[1]`.
+
+### 4.6. Deep Learning (HiDDeN i pokrewne)
+**Architektura w pliku wtyczki.** Klasy `nn.Module` (`Encoder`, `Decoder`) definiuje się na poziomie modułu wtyczki, bez importu zewnętrznych repozytoriów i bibliotek spoza `requirements.txt`. Skrypt treningowy importuje te same klasy z wtyczki – jedno źródło architektury dla treningu i inferencji.
+
+**Wariant projektu: HiDDeN-64.**
+* Oryginał (Zhu et al., ECCV 2018): obrazy 128x128, wiadomość L = 30 bitów → przy kafelkowaniu 512x512 tylko 16 × 30 = 480 bitów.
+* Projekt trenuje wariant **L = 64** na kaflach 128x128: 4 × 4 kafle × 64 bity = **1024 bity = Profil A**. Profil B wymagałby 256 bitów na kafel i nie jest deklarowany. Zmianę L zapisz w „Odstępstwach od artykułu”.
+* **Przydział bitów:** bity `[64·k, 64·(k+1))` trafiają do kafla `k` w kolejności rastrowej (wiersz po wierszu).
+
+**Kontrakt checkpointu** (`plugins/deep_learning/checkpoints/<nazwa>.pt`):
+```python
+{
+    "state_dict": {"encoder": ..., "decoder": ...},
+    "meta": {
+        "architecture": "HiDDeN",
+        "version": "1.0.0",
+        "block_size": 128,
+        "message_length": 64,
+        "message_encoding": "binary01",     # binary01 | bipolar
+        "normalization": "minus1_plus1",    # x / 127.5 - 1
+        "noise_layers": ["Identity", "Quantization", "JpegMask", "Crop"],
+    },
+}
+```
+* `__init__()` ładuje checkpoint dokładnie raz: `torch.load(path, map_location=device, weights_only=True)`, gdzie `path = Path(__file__).parent / "checkpoints" / checkpoint`, a `checkpoint` i `device` są `params`. To jedyna dozwolona operacja dyskowa we wtyczce.
+* `__init__()` porównuje `meta` z `PLUGIN_CONFIG` (`block_size`, `message_length` → `max_capacity_bits`) i przy niezgodności zgłasza `ValueError`. Brak pliku → `FileNotFoundError`. Zakaz cichego działania na losowych wagach.
+* Po załadowaniu: `model.eval()` (BatchNorm używa statystyk z treningu) i `requires_grad_(False)`.
+
+**Inferencja.**
+* `embed()`: RGB `uint8` → `float32` → normalizacja zgodna z `meta` → podział na 16 kafli `(16, 3, 128, 128)` jako jeden batch → `with torch.no_grad():` enkoder → złożenie kafli → denormalizacja → `clip/round/uint8`.
+* `extract()`: ten sam podział → dekoder → próg `0.5` dla `binary01` lub `0` dla `bipolar` → spłaszczenie w kolejności kafli.
+* Urządzenie z `params["device"]` (domyślnie `"cpu"`), `requires_gpu=False`, jeśli model działa na CPU. Weryfikacja determinizmu odbywa się na CPU; operacje cuDNN mogą być niedeterministyczne.
+
+**Trening (poza wtyczką).**
+* Skrypt `training/train_hidden.py` w korzeniu projektu – nie w `plugins/`, bo trening czyta zbiór danych i zapisuje checkpointy.
+* Dane: `workspace/datasets/` (np. podzbiór COCO), losowe wycinki 128x128.
+* Warstwy szumu zgodne z artykułem oraz obowiązkowo **warstwa kwantyzacji `uint8`** (zaokrąglenie z estymatorem straight-through), bo inferencja zawsze kończy się `np.round` – bez niej BER bez ataku nie będzie zerowy.
+* Skrypt zapisuje checkpoint w formacie powyżej, z kompletnym `meta`.
+
+---
+
+## 5. Weryfikacja Wtyczki
+
+1. `python test.py --plugin plugins/<podkatalog>/<plik>_plugin.py --profile <X>` dla **każdego** profilu z `supported_profiles` → `WYNIK: ZALICZONO`. `test.py` sprawdza m.in.:
+   * sygnaturę `extract()` z `reference_image` i zgodność `__init__()` z `params`,
+   * spójność `supported_profiles` z `max_capacity_bits`,
+   * kontrakt typów i kształtów, brak modyfikacji wejścia, determinizm,
+   * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji,
+   * BER bez ataku (domyślnie ≤ 0.01; cel: 0).
+2. Strojenie siły: `python test.py --plugin ... --param <nazwa>=<wartość>`. Cele niewidoczności z `03_TOOLS_AND_ENV.md`: **PSNR ≥ 38 dB, SSIM ≥ 0.95** przy domyślnych `params`.
+3. `pre-commit run --all-files` → wszystkie hooki `Passed`.
+4. Wpis w `logs/dev_journal.md`, jeśli w trakcie wystąpił nieoczywisty problem numeryczny.
+
+---
+
+## 6. Antywzorce (odrzucenie wtyczki)
+
+| Antywzorzec | Dlaczego |
+|---|---|
+| Atrybut ustawiony w `embed()` i czytany w `extract()` | Fałszywa ślepota; wyniki odporności są bezwartościowe. |
+| Wtyczka ślepa korzystająca z `reference_image` | Zawyża odporność względem deklaracji `is_blind`. |
+| Dane pomocnicze wyprowadzone z ładunku (`U_w`, `V_w`, kopia logo) | Atak niejednoznaczności; BER nie mierzy obecności znaku. |
+| `**kwargs` w `__init__()` albo default różny od `params` | Literówki i rozjazd konfiguracji GUI z kodem. |
+| Ciche obcięcie ładunku zadeklarowanego profilu | BER liczony na niepełnych danych. |
+| `np.random.seed`, `random`, losowość bez `self.seed` | Brak powtarzalności eksperymentów. |
+| `print`, logowanie, `open`, `cv2.imread/imwrite`, import GUI | Łamie izolację Zero I/O (wyjątek: `torch.load` w `__init__()` wtyczki DL). |
+| Ładowanie wag w `embed()` / `extract()`, inferencja bez `torch.no_grad()` | Narzut I/O i wyciek pamięci VRAM w pętli benchmarku. |
+| Zmiana rozmiaru obrazu lub przestrzeni barw wewnątrz wtyczki | To zadanie `ImageManager`; wtyczka dostaje gotowe dane. |
