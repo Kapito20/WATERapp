@@ -169,7 +169,7 @@ class WatermarkPlugin(BasePlugin):
 
         Args:
             watermarked_image: Macierz obrazu ze znakiem wodnym, dtype=uint8.
-            expected_length: Liczba bitów do wyodrębnienia (1024 / 4096 / 32768 dla Profili A / B / C).
+            expected_length: Liczba bitów do wyodrębnienia (1024 / 4096 dla Profili A / B; 32768 dla Profilu C z Dodatku D1).
             reference_image: Oryginalny nośnik dla wtyczek z is_blind=False; wtyczki ślepe go ignorują.
 
         Returns:

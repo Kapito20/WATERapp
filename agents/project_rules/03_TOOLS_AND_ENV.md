@@ -2,7 +2,7 @@
 
 ## 1. Środowisko Wykonawcze
 - **Język:** Python 3.12
-- **Izolacja:** Lokalny wirtualny ekosystem Pythona (`.venv`) zarządzany przez plik `requirements.txt` (bez konteneryzacji Docker, co zapewnia bezpośredni dostęp do lokalnego GPU/CPU). Plik `requirements.txt` w korzeniu repozytorium jest jedynym źródłem listy i wersji zależności.
+- **Izolacja:** Lokalne środowisko `.venv` zarządzane przez `requirements.txt` (bez Dockera). Plik `requirements.txt` w korzeniu repozytorium jest jedynym źródłem listy i wersji zależności.
 - **Inicjalizacja:**
   ```bash
   python3.12 -m venv .venv
@@ -12,22 +12,24 @@
   pip install -r requirements.txt
   ```
 
-## 2. Biblioteki Warstw Backend, CLI i Frontend
+## 2. Biblioteki Warstw CLI i GUI
 Role warstw opisuje `02_ARCHITECTURE.md` §1.
-- **API i Serwer:** `FastAPI` + `Uvicorn`, zadania w tle przez `BackgroundTasks`.
 - **CLI:** `Typer` + `Rich`.
-- **Frontend (Web GUI):** `Streamlit` + `Requests` + `Pandas` + `Plotly`, powiadomienia `st.toast`.
+- **GUI:** `Streamlit` + `Pandas` + `Plotly`.
 
-## 3. Biblioteki Algorytmiczne (DCT, DWT, DL) i Metryki
-- **Przetwarzanie Obrazów i DCT:** `OpenCV` (`cv2.dct`, `cv2.idct`, konwersje `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB`), `Pillow` (PIL), `SciPy` (`scipy.fft`) oraz `NumPy` do operacji blokowych $8 \times 8$ i standaryzacji macierzy pikseli.
-- **Transformata Falkowa (DWT):** `PyWavelets` (`pywt`) do wielopoziomowej dyskretnej dekompozycji i rekonstrukcji falkowej 2D (`pywt.dwt2`, `pywt.idwt2`, `pywt.wavedec2`).
-- **Deep Learning:** `PyTorch` (`torch`, `torchvision`). Zasady ładowania wag i inferencji: `plugin.md` §4.6.
-- **Analiza Sygnału i Metryki:**
-  - Wskaźniki niewidoczności: **PSNR** oraz **SSIM** (`scikit-image`), obliczane na zrekonstruowanym obrazie w przestrzeni RGB.
-  - Wskaźniki odporności ekstrakcji: **BER** (Bit Error Rate), **NCC** (Normalized Cross-Correlation) oraz efektywna pojemność w **bpp** (bits per pixel).
-  - Kryteria sukcesu benchmarku: domyślne progi $\text{PSNR} \ge 38\text{ dB}$, $\text{SSIM} \ge 0.95$, $\text{BER} \le 0.15$, $\text{NCC} \ge 0.85$.
-  - Profilowanie wydajności: pomiar **czasu wykonania (execution time)** osobno dla fazy `embed()` oraz `extract()`.
+Aplikacja nie używa serwera HTTP ani bazy danych.
+
+## 3. Biblioteki Algorytmiczne i Metryki
+- **Przetwarzanie obrazów i DCT:** `OpenCV` (`cv2.dct`, `cv2.idct`, konwersje `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB`), `Pillow`, `SciPy` (`scipy.fft`) oraz `NumPy`.
+- **Transformata falkowa (DWT):** `PyWavelets` (`pywt.dwt2`, `pywt.idwt2`, `pywt.wavedec2`).
+- **Deep Learning (tylko Dodatki D3 i D4):** `PyTorch` (`torch`, `torchvision`). Zakres bazowy nie importuje `torch`.
+- **Metryki:**
+  - Niewidoczność: **PSNR** oraz **SSIM** (`scikit-image`), liczone na obrazie zrekonstruowanym do RGB.
+  - Odporność ekstrakcji: **BER** (Bit Error Rate) oraz **NCC** (Normalized Cross-Correlation).
+  - Progi sukcesu (kolumna `passed`): $\text{PSNR} \ge 38\text{ dB}$, $\text{SSIM} \ge 0.95$, $\text{BER} \le 0.15$, $\text{NCC} \ge 0.85$.
+  - Wydajność: **czas wykonania** osobno dla `embed()` i `extract()`.
 
 ## 4. Narzędzia Deweloperskie
-- Testy jednostkowe i integracyjne: `pytest`.
-- Kontrola czystości kodu: `pre-commit` hooks (skanery blokujące konwersacyjne artefakty po modelach LLM).
+- Testy: `pytest`.
+- Kontrola czystości kodu: `pre-commit` (hooki blokujące `print`, operacje dyskowe i importy GUI we wtyczkach oraz komentarze konwersacyjne).
+- Szybka weryfikacja wtyczki: `python test.py --plugin <ścieżka>`.
