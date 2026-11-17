@@ -37,7 +37,7 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 ## 4. Weryfikacja i Dziennik Dydaktyczny (`logs/`)
 * Domyślne obrazy testowe znajdują się w `src/example.png` oraz `src/logo.png`.
 * Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
-* Po zakończeniu każdego zadania (lub napotkaniu i rozwiązaniu nieoczywistego błędu logicznego/matematycznego w trakcie testów) dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Napotkany problem/błąd (Root Cause) | Rozwiązanie`.
+* Po zakończeniu każdego zadania dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Problem (Root Cause) lub decyzja | Rozwiązanie lub uzasadnienie`. Osobny wpis należy się każdemu nieoczywistemu błędowi logicznemu lub matematycznemu oraz każdej decyzji, której nie rozstrzyga specyfikacja: wybór wariantu algorytmu, wartość parametru (np. kalibracja siły z wartościami odrzuconymi), odrzucona alternatywa. Dziennik jest źródłem uzasadnień dla dokumentacji końcowej (zadanie 7.4).
 
 ## 5. Plan Realizacji (Task-Driven Development)
 Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wykonuj tylko jedno zadanie na raz, w kolejności numerów. Po weryfikacji w terminalu oznacz zadanie jako `[wykonane]`, zatrzymaj się i czekaj na potwierdzenie użytkownika.
@@ -51,5 +51,5 @@ Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wy
 - [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.
 - [ ] **CEL 5:** `core/attack_mgr.py`, `core/storage_mgr.py`, `core/engine.py`.
 - [ ] **CEL 6:** `cli/cli_app.py`.
-- [ ] **CEL 7:** `gui/` (6 zakładek) i `README.md`.
+- [ ] **CEL 7:** `gui/` (6 zakładek), `README.md` i `docs/dokumentacja.md`.
 - [ ] **DODATKI D1–D4:** wyłącznie na wyraźne polecenie użytkownika.

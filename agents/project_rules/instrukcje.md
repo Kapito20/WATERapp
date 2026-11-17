@@ -6,7 +6,7 @@ Jedyne źródło celów i zadań projektu.
 1. Wykonywane jest jedno zadanie na raz, w kolejności numerów. Po weryfikacji agent zatrzymuje się i czeka na potwierdzenie.
 2. Zadanie spoza tej listy nie jest wykonywane: agent odmawia i pyta użytkownika, czy dopisać je do listy.
 3. Agent tworzy i zmienia wyłącznie pliki wymienione w zadaniu. Plik spoza `05_PROJECT_STRUCTURE.md` nie powstaje.
-4. Po zadaniu agent oznacza je `[wykonane]` i dopisuje wpis do `logs/dev_journal.md`.
+4. Po zadaniu agent oznacza je `[wykonane]` i dopisuje wpis do `logs/dev_journal.md`, także dla każdej decyzji nierozstrzygniętej przez specyfikację (format: `CLAUDE.md` §4).
 5. Ścieżki dokumentów w promptach są względne wobec `agents/project_rules/`.
 6. `test.py` jest narzędziem deweloperskim; wyniki pracy pochodzą wyłącznie z silnika (`results.csv`).
 
@@ -18,7 +18,7 @@ Jedyne źródło celów i zadań projektu.
 4. **Wtyczki DCT, DWT, DWT-DCT, DWT-SVD:** `python test.py --plugin <wtyczka> --psnr-range 39 41` kończy się kodem 0 dla każdej, czyli przy domyślnych `params` na `src/example.png`: PSNR 40 ± 1 dB, SSIM ≥ 0.95, BER ≤ 0.01 (profil A).
 5. **Silnik:** etapy `embed`, `attack`, `extract`, `evaluate` wywoływalne osobno i przetwarzające cały katalog poprzedniego etapu; dokładnie 8 deterministycznych ataków; sesja w `workspace/current/` z `0_cover/` i `manifest.json`; zapis i czyszczenie sesji; `results.csv` o 16 stałych kolumnach z wierszem `none` dla każdej kombinacji.
 6. **CLI:** komendy `plugins`, `embed`, `attack`, `extract`, `run`, `benchmark`, `report`, `session status|save|clear|list`; potok w trzech osobnych komendach daje te same metryki co `run`.
-7. **GUI:** 6 zakładek (Home, Embedding, Attacks, Extraction, Lab, Dashboard); każda wykonuje to samo co jej komenda CLI; GUI nie zawiera logiki poza wywołaniami `core`.
+7. **GUI i dokumentacja:** 6 zakładek (Home, Embedding, Attacks, Extraction, Lab, Dashboard); każda wykonuje to samo co jej komenda CLI; GUI nie zawiera logiki poza wywołaniami `core`; `docs/dokumentacja.md` zawiera wszystkie sekcje z zadania 7.4, a każda liczba w niej ma wskazane źródło.
 
 **Dodatki** (poza celami, wyłącznie na wyraźne polecenie): D1 Profil C i tekst, D2 scrambling, D3 HiDDeN-64, D4 trening adwersarialny. Specyfikacja: `aplikacja.md` §2.
 
@@ -33,7 +33,7 @@ cel1
  Przeczytaj plugin.md §1.3, §1.4 i §5 oraz 03_TOOLS_AND_ENV.md §3.1. Zmieniaj tylko test.py; nie czytaj go w całości, tylko funkcje, które zmieniasz (check_declarations, verify_plugin, parse_args). Dodaj: (1) opcję --psnr-range MIN MAX, która zamienia PSNR (RGB) w kontrolę, oraz kontrolę SSIM ≥ 0.95; (2) kontrolę ValueError dla wtyczki nieślepej wywołanej z reference_image=None; (3) metrykę NCC według wzoru z §3.1; (4) metrykę informacyjną "BER po RGB": scalenie Y' do RGB, ponowne rozdzielenie Y i ekstrakcja; (5) kontrolę dozwolonych wartości domain, supported_colorspaces, is_blind i requires_gpu. Bez trybu ładunku random. Weryfikacja: uruchom test.py na tymczasowej sondzie LSB i sondzie nieślepej w katalogu poza repozytorium (nie zapisuj ich w projekcie); sonda nieślepa bez ValueError ma dać FAIL, a --psnr-range 39 41 dla LSB ma dać FAIL (PSNR ≈ 53 dB).
 
 cel2
-2.1. Utworzyć `plugins/base_plugin.py`.
+2.1. Utworzyć `plugins/base_plugin.py`. [wykonane]
  Przeczytaj plugin.md §1 i projekt.md. Utwórz klasę abstrakcyjną BasePlugin z metodami embed() i extract() dokładnie według kontraktu. Zmieniaj tylko ten plik.
 2.2. Utworzyć `core/image_mgr.py`.
  Przeczytaj 01_PROJECT_ASSUMPTIONS.md §2. Zaimplementuj wczytanie obrazu, wymuszenie 512x512, rozdzielenie i scalenie kanału Y, zapis PNG. Zmieniaj tylko ten plik.
@@ -78,7 +78,9 @@ cel7
 7.2. Utworzyć widoki `lab.py` i `dashboard.py`.
  Przeczytaj 02_ARCHITECTURE.md §3 i §4. Lab: wybór obrazu, kolejki algorytmów i ataków, wywołanie run(), obrazy obok siebie i tabela metryk. Dashboard: wybór folderu, wywołanie benchmark() z paskiem postępu (on_progress), raport zbiorczy (średnia ± odchylenie, n) i wykres Plotly z results.csv bieżącej lub zapisanej sesji. Zero logiki obliczeniowej w GUI.
 7.3. Uzupełnić `README.md` i wykonać przegląd końcowy.
- Opisz instalację, uruchomienie CLI i GUI oraz przykład pełnego potoku. Uruchom pytest, test.py dla 5 wtyczek oraz benchmark na workspace/datasets/classic/ ze wszystkimi wtyczkami i 8 atakami. Sprawdź każdy cel 1–7 i wypisz jego status z dowodem (komenda i wynik). Nie dodawaj funkcji.
+ Opisz instalację, uruchomienie CLI i GUI oraz przykład pełnego potoku. Uruchom pytest, test.py dla 5 wtyczek oraz benchmark na workspace/datasets/classic/ ze wszystkimi wtyczkami i 8 atakami. Sprawdź cele 1–6 i część GUI celu 7, wypisz ich status z dowodem (komenda i wynik). Nie dodawaj funkcji.
+7.4. Sporządzić `docs/dokumentacja.md`.
+ Przeczytaj 01_PROJECT_ASSUMPTIONS.md, 02_ARCHITECTURE.md, 03_TOOLS_AND_ENV.md §3, logs/dev_journal.md, docstringi modułów wtyczek (tylko docstring, nie cały kod) oraz manifest.json i results.csv sesji z workspace/saved/ wskazanych przez użytkownika. Napisz dokument z sekcjami: (1) cel i zakres; (2) architektura i przepływ danych; (3) protokół badawczy: obrazy, pomost YCbCr, ładunek, ataki, metryki, progi, sprawiedliwość porównania; (4) algorytmy: źródło, odwzorowanie równań na metody, odstępstwa od artykułu, skalibrowane parametry; (5) decyzje projektowe z uzasadnieniem z dziennika; (6) ograniczenia; (7) odtworzenie eksperymentu krok po kroku komendami CLI. Nie wymyślaj liczb ani uzasadnień: każda wartość ma odwołanie do pliku źródłowego (dziennik, docstring albo sesja i jej results.csv), a brak źródła oznacz jako [BRAK ŹRÓDŁA]. Nie zmieniaj innych plików. Weryfikacja: wypisz listę sekcji i liczbę oznaczeń [BRAK ŹRÓDŁA].
 
 dodatki (wyłącznie na wyraźne polecenie użytkownika, po celu 7)
 D1. Profil C i ładunek tekstowy.

@@ -68,7 +68,10 @@ WATERapp/
 │       └── app_errors.jsonl     # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
 │
 ├── logs/
-│   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Root Cause | Rozwiązanie
+│   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Problem lub decyzja | Rozwiązanie lub uzasadnienie
+│
+├── docs/
+│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie 7.4), materiał do pracy inżynierskiej
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika
