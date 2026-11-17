@@ -35,9 +35,9 @@ cel1
 cel2
 2.1. Utworzyć `plugins/base_plugin.py`. [wykonane]
  Przeczytaj plugin.md §1 i projekt.md. Utwórz klasę abstrakcyjną BasePlugin z metodami embed() i extract() dokładnie według kontraktu. Zmieniaj tylko ten plik.
-2.2. Utworzyć `core/image_mgr.py`.
+2.2. Utworzyć `core/image_mgr.py`. [wykonane]
  Przeczytaj 01_PROJECT_ASSUMPTIONS.md §2. Zaimplementuj wczytanie obrazu, wymuszenie 512x512, rozdzielenie i scalenie kanału Y, zapis PNG. Zmieniaj tylko ten plik.
-2.3. Utworzyć `core/payload_mgr.py`.
+2.3. Utworzyć `core/payload_mgr.py`. [wykonane]
  Przeczytaj 01_PROJECT_ASSUMPTIONS.md §3. Zaimplementuj dla profili A i B: tryb logo (logo → bity z binaryzacją Otsu, bity → obraz logo) oraz tryb random (bity z np.random.default_rng([seed, zlib.crc32(nazwa_obrazu)])). Bez Profilu C, bez tekstu, bez scramblingu. Zmieniaj tylko ten plik.
 2.4. Napisać `tests/test_core.py`.
  Napisz testy: rozmiar 512x512 dla wejścia szarego i RGB, round-trip YCbCr z błędem ≤ 1 poziom, bezstratny round-trip obrazu szarego, długości ładunku 1024 i 4096, round-trip logo↔bity, determinizm i różnica ładunku random dla dwóch nazw obrazów. Uruchom pytest tests/test_core.py i pokaż wynik.
