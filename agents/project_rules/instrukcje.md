@@ -27,7 +27,7 @@ Jedyne źródło celów i zadań projektu.
 cel1
 1.1. Ujednolicić dokumentację. [wykonane]
  —
-1.2. Dostosować repozytorium do `05_PROJECT_STRUCTURE.md`.
+1.2. Dostosować repozytorium do `05_PROJECT_STRUCTURE.md`. [wykonane]
  Przeczytaj 05_PROJECT_STRUCTURE.md. Usuń api/, tests/test_api.py i agents/project_rules/04_AI_AGENT_RULES.md. Zmień w Git nazwę claude.md na CLAUDE.md (git mv przez nazwę pośrednią). W workspace/ zastąp temp/, evidence/, results/ katalogami current/ i saved/ z plikiem .gitkeep i popraw wpisy w .gitignore. Z requirements.txt usuń fastapi, uvicorn, pydantic, python-multipart, requests, httpx oraz popraw komentarze. Nie twórz żadnego kodu. Weryfikacja: wyszukiwanie "fastapi|status.json|evidence|workspace/temp" w repozytorium zwraca trafienia wyłącznie w logs/ i instrukcje.md.
 1.3. Uzupełnić kontrole w `test.py`.
  Przeczytaj plugin.md §1.3, §1.4 i §5 oraz 03_TOOLS_AND_ENV.md §3.1. Zmieniaj tylko test.py; nie czytaj go w całości, tylko funkcje, które zmieniasz (check_declarations, verify_plugin, parse_args). Dodaj: (1) opcję --psnr-range MIN MAX, która zamienia PSNR (RGB) w kontrolę, oraz kontrolę SSIM ≥ 0.95; (2) kontrolę ValueError dla wtyczki nieślepej wywołanej z reference_image=None; (3) metrykę NCC według wzoru z §3.1; (4) metrykę informacyjną "BER po RGB": scalenie Y' do RGB, ponowne rozdzielenie Y i ekstrakcja; (5) kontrolę dozwolonych wartości domain, supported_colorspaces, is_blind i requires_gpu. Bez trybu ładunku random. Weryfikacja: uruchom test.py na tymczasowej sondzie LSB i sondzie nieślepej w katalogu poza repozytorium (nie zapisuj ich w projekcie); sonda nieślepa bez ValueError ma dać FAIL, a --psnr-range 39 41 dla LSB ma dać FAIL (PSNR ≈ 53 dB).

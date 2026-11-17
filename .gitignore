@@ -140,23 +140,25 @@ cython_debug/
 .cursorindexingignore
 
 
-# --- System plików / Workspace (Baza danych projektu) ---
-# Ignorujemy dane wejściowe użytkownika, pliki tymczasowe, dowodowe i wyniki obliczeń
-workspace/temp/*
-workspace/evidence/*
-workspace/results/*
+# --- Workspace (stan aplikacji, 02_ARCHITECTURE.md §3) ---
+# Dane wejściowe użytkownika, bieżąca sesja, zapisane sesje i log błędów; w repozytorium tylko .gitkeep
+workspace/datasets/*
+workspace/payloads/*
+workspace/current/*
+workspace/saved/*
 workspace/logs/*
-!workspace/temp/.gitkeep
-!workspace/evidence/.gitkeep
-!workspace/results/.gitkeep
+!workspace/datasets/.gitkeep
+!workspace/payloads/.gitkeep
+!workspace/current/.gitkeep
+!workspace/saved/.gitkeep
 !workspace/logs/.gitkeep
 
-# --- Środowisko Agentów AI (Prywatny mózg i promptbook) ---
+# --- Dokumentacja dla agenta ---
 !agents/
-!claude.md
+!CLAUDE.md
 
-# --- Dziennik Dydaktyczny i Logi Agenta ---
-logs/
+# --- Dziennik dydaktyczny (tylko katalog główny; workspace/logs/ obsługuje sekcja Workspace) ---
+/logs/
 
 # --- Modele Deep Learning (Pliki wag .pt / .pth) ---
 # Nie wrzucamy ciężkich wag modeli do repozytorium GitHub
