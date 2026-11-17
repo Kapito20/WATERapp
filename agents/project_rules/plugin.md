@@ -1,6 +1,8 @@
 # Zasady Tworzenia Wtyczek Algorytmów Znakowania (Plug and Play)
 
-Dokument opisuje, jak przenieść algorytm znakowania wodnego opisany w literaturze do wtyczki WATERapp, którą silnik wykrywa i uruchamia bez żadnej zmiany w `core/`, `api/`, `cli/` ani `gui/`.
+Dokument opisuje, jak przenieść algorytm znakowania wodnego opisany w literaturze do wtyczki WATERapp, którą silnik wykrywa i uruchamia bez żadnej zmiany w `core/`, `cli/` ani `gui/`.
+
+Zakres bazowy projektu to rodziny LSB, DCT, DWT, DWT-DCT i DWT-SVD z profilami A i B. Profil C to Dodatek D1, a rodzina DL (HiDDeN) to Dodatek D3 (`aplikacja.md` §2); reguły tych dodatków obowiązują dopiero po ich zleceniu przez użytkownika.
 
 * **`projekt.md`** – szablon kodu pliku wtyczki (sekcje A–C, walidacja, docstringi). Obowiązuje zawsze.
 * **`plugin.md` (ten plik)** – kontrakt plug and play, metodologia przenoszenia algorytmu z artykułu oraz reguły dla rodzin: **DCT, DWT, DWT-DCT, DWT-SVD, DL (HiDDeN)**.
@@ -133,9 +135,9 @@ PLUGIN_CONFIG: dict[str, Any] = {
 | DWT (L3) | współczynnik podpasma 64x64 | 4096 | 1 | 4096 | A, B |
 | DWT-DCT | blok 8x8 podpasma L1 | 32 × 32 = 1024 | 1 / 4 | 1024 / 4096 | A / A, B |
 | DWT-SVD | blok 4x4 podpasma LL L1 | 64 × 64 = 4096 | 1 | 4096 | A, B |
-| DL HiDDeN-64 | kafel 128x128 RGB | 4 × 4 = 16 | 64 | 1024 | A |
+| DL HiDDeN-64 (Dodatek D3) | kafel 128x128 RGB | 4 × 4 = 16 | 64 | 1024 | A |
 
-Tabela podaje typowe konfiguracje. Wtyczka liczy własną pojemność z rzeczywistych `params` i zapisuje ją w `max_capacity_bits`.
+Tabela podaje typowe konfiguracje. Profil C w kolumnie „Profile” dotyczy wyłącznie Dodatku D1. Wtyczka liczy własną pojemność z rzeczywistych `params` i zapisuje ją w `max_capacity_bits`.
 
 ### 4.2. DCT (blokowe 8x8)
 * **Potok:** Y → `float64` → siatka 64 × 64 bloków 8x8 → `cv2.dct(block.astype(np.float32))` → modyfikacja współczynników → `cv2.idct` → złożenie → `clip/round/uint8`.
@@ -144,7 +146,7 @@ Tabela podaje typowe konfiguracje. Wtyczka liczy własną pojemność z rzeczywi
   * *Porównanie par (Koch-Zhao):* bit 1 → `C(u1,v1) − C(u2,v2) ≥ k`, bit 0 → `≤ −k`; ekstrakcja przez znak różnicy. `k` jest parametrem siły.
   * *QIM / Dither Modulation:* `C' = Δ · round((C − d_b) / Δ) + d_b`, gdzie `d_0 = −Δ/4`, `d_1 = +Δ/4`; ekstrakcja przez najbliższą kratę. `Δ` jest parametrem siły.
   * *Rozpraszanie widma (PN):* dodanie `α · PN_b` do współczynników; ekstrakcja przez znak korelacji z sekwencją PN z `seed`.
-* **Profil C:** 8 współczynników na blok (8 bitów), co wymaga jawnej listy 8 pozycji w `params`.
+* **Profil C (Dodatek D1):** 8 współczynników na blok (8 bitów), co wymaga jawnej listy 8 pozycji w `params`.
 
 ### 4.3. DWT (falkowe)
 * **Potok:** `coeffs = pywt.wavedec2(Y, wavelet, level=L, mode="periodization")` → modyfikacja wybranego podpasma → `pywt.waverec2(coeffs, wavelet, mode="periodization")`.
@@ -167,7 +169,9 @@ Tabela podaje typowe konfiguracje. Wtyczka liczy własną pojemność z rzeczywi
 * **Zakazane:** przechowywanie lub odtwarzanie `U_w`, `V_w`, `S_w` znaku wodnego (sekcja 1.4). Schematy osadzające macierz logo przez SVD (Liu-Tan, Ganic-Eskicioglu) implementuj jako wariant bitowy z referencją nośnika i opisz w „Odstępstwach”.
 * **Uwaga numeryczna:** `np.linalg.svd` zwraca wartości osobliwe posortowane malejąco; modyfikacja nie może naruszyć tej kolejności, bo ekstrakcja odczyta wtedy inną wartość. Ogranicz `α` lub `Δ` tak, by `S'[0] > S'[1]`.
 
-### 4.6. Deep Learning (HiDDeN i pokrewne)
+### 4.6. Deep Learning (HiDDeN i pokrewne) – Dodatek D3
+Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie użytkownika, w najprostszej implementacji.
+
 **Architektura w pliku wtyczki.** Klasy `nn.Module` (`Encoder`, `Decoder`) definiuje się na poziomie modułu wtyczki, bez importu zewnętrznych repozytoriów i bibliotek spoza `requirements.txt`. Skrypt treningowy importuje te same klasy z wtyczki – jedno źródło architektury dla treningu i inferencji.
 
 **Wariant projektu: HiDDeN-64.**
@@ -213,9 +217,13 @@ Tabela podaje typowe konfiguracje. Wtyczka liczy własną pojemność z rzeczywi
    * sygnaturę `extract()` z `reference_image` i zgodność `__init__()` z `params`,
    * spójność `supported_profiles` z `max_capacity_bits`,
    * kontrakt typów i kształtów, brak modyfikacji wejścia, determinizm,
-   * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji,
-   * BER bez ataku (domyślnie ≤ 0.01; cel: 0).
-2. Strojenie siły: `python test.py --plugin ... --param <nazwa>=<wartość>`. Cele niewidoczności z `03_TOOLS_AND_ENV.md`: **PSNR ≥ 38 dB, SSIM ≥ 0.95** przy domyślnych `params`.
+   * dozwolone wartości pól `PLUGIN_CONFIG` (`domain`, `supported_colorspaces`, `is_blind`, `requires_gpu`) według §1.3,
+   * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji oraz `ValueError` przy `reference_image=None`,
+   * BER bez ataku (domyślnie ≤ 0.01; cel: 0) oraz SSIM ≥ 0.95,
+   * metryki informacyjne: NCC oraz BER po ścieżce aplikacji (scalenie Y do RGB i ponowne rozdzielenie).
+2. Kalibracja siły: `python test.py --plugin ... --param <nazwa>=<wartość> --psnr-range 39 41`; opcja `--psnr-range` zamienia PSNR (RGB) z metryki w kontrolę. Wartość domyślna parametru siły daje na `src/example.png` **PSNR 40 ± 1 dB** (RGB) przy **SSIM ≥ 0.95** (`01_PROJECT_ASSUMPTIONS.md` §4.4); nie dotyczy LSB.
+
+`test.py` liczy BER w kanale Y z pominięciem scalenia do RGB, więc jest kontrolą kontraktu, a nie wynikiem pracy. BER w silniku może być nieznacznie wyższy (`01_PROJECT_ASSUMPTIONS.md` §2).
 3. `pre-commit run --all-files` → wszystkie hooki `Passed`.
 4. Wpis w `logs/dev_journal.md`, jeśli w trakcie wystąpił nieoczywisty problem numeryczny.
 

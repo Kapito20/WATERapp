@@ -10,19 +10,23 @@
   * `reference_image` (oryginalny nośnik w przestrzeni wtyczki) silnik przekazuje wyłącznie wtyczkom z `is_blind=False`. Zakaz danych pomocniczych wyprowadzonych z ładunku.
   * Hiperparametry deklarowane w `PLUGIN_CONFIG["params"]`, przekazywane jako jawne argumenty nazwane `__init__()`.
   * Wyjście `embed()` musi kończyć się `np.clip(np.round(img), 0, 255).astype(np.uint8)`.
-* **Pomost YCbCr:** `ImageManager` wymusza rozmiar `512x512`. Dla wtyczek `"Grayscale"` (DCT, DWT, LSB) konwertuje obraz RGB do `YCbCr`, przekazuje macierz 2D kanału `Y` `(512, 512)`, a po osadzeniu scala `Y'` z `CbCr`.
-* **Profile ładunku:** Profil A = 1024 bity (logo binarne 32x32). Profil B = 4096 bity (logo binarne 64x64). Profil C = 32768 bitów (logo grayscale 64x64 – stres-test).
-* **Deep Learning:** Wagi `.pt` ładowane jednorazowo w `__init__()`, inferencja zawsze w bloku `with torch.no_grad():`.
+* **Pomost YCbCr:** `ImageManager` wymusza rozmiar `512x512`. Dla wtyczek `"Grayscale"` (LSB, DCT, DWT, DWT-DCT, DWT-SVD) konwertuje obraz RGB do `YCbCr`, przekazuje macierz 2D kanału `Y` `(512, 512)`, a po osadzeniu scala `Y'` z `CbCr`.
+* **Profile ładunku:** Profil A = 1024 bity (logo binarne 32x32). Profil B = 4096 bity (logo binarne 64x64).
+* **Jeden proces, bez serwera:** GUI (Streamlit, 6 zakładek) i CLI (Typer) wywołują bezpośrednio `core.engine` i nie zawierają logiki obliczeniowej. Każdy etap (`embed`, `attack`, `extract`) jest uruchamialny samodzielnie w GUI i w CLI. Zakaz serwerów HTTP i baz danych.
+* **Sesja robocza:** stan to wyłącznie pliki w `workspace/current/` (z `manifest.json`), czyszczone przed każdą nową analizą, oraz `workspace/saved/<nazwa>/`.
+* **Zamknięty zakres:** wtyczki LSB, DCT, DWT, DWT-DCT, DWT-SVD; 8 ataków z `01_PROJECT_ASSUMPTIONS.md` §4.3. Profil C, scrambling, HiDDeN i trening adwersarialny to dodatki D1–D4 (`aplikacja.md` §2), realizowane wyłącznie na wyraźne polecenie użytkownika.
+* **Deep Learning (Dodatek D3):** Wagi `.pt` ładowane jednorazowo w `__init__()`, inferencja zawsze w bloku `with torch.no_grad():`.
 
 ## 2. Mapa Dokumentacji (`agents/project_rules/`) – Zasada Lazy Loading
-Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_rules/` (katalog jest ignorowany przez Git – odczytuj go bezpośrednio po ścieżce). **Nie wczytuj wszystkich plików naraz**, aby oszczędzać tokeny. Sięgaj po nie selektywnie. Każdy element specyfikacji jest opisany w dokładnie jednym pliku, a pozostałe pliki tylko się do niego odwołują (pełna mapa źródeł: `aplikacja.md` §1):
-* `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` – cel, obrazy 512x512, pomost YCbCr, profile ładunku A/B/C, przepływ danych. Czytaj przy `image_mgr.py`, `payload_mgr.py` i `engine.py`.
-* `agents/project_rules/02_ARCHITECTURE.md` – warstwy systemu (FastAPI, CLI, GUI), File-system as DB, schemat blokowy. Czytaj w Etapach 4–5.
+Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_rules/` . **Nie wczytuj wszystkich plików naraz**, aby oszczędzać tokeny. Sięgaj po nie selektywnie – każde zadanie w `instrukcje.md` wskazuje, co przeczytać. Każdy element specyfikacji jest opisany w dokładnie jednym pliku, a pozostałe pliki tylko się do niego odwołują (pełna mapa źródeł: `aplikacja.md` §1):
+* `agents/project_rules/instrukcje.md` – **OBOWIĄZKOWY** przed każdym zadaniem: cele wymierne i zamknięta lista zadań z promptami.
+* `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` – cel, obrazy 512x512, pomost YCbCr, profile ładunku, etapy, lista 8 ataków, zakres bazowy. Czytaj przy `image_mgr.py`, `payload_mgr.py` i `attack_mgr.py`.
+* `agents/project_rules/02_ARCHITECTURE.md` – warstwy, etapy silnika, sesja robocza, `manifest.json`, `results.csv`, równoważność GUI i CLI. Czytaj przy celach 5–7.
 * `agents/project_rules/03_TOOLS_AND_ENV.md` – biblioteki, inicjalizacja `.venv`, metryki i progi sukcesu.
 * `agents/project_rules/05_PROJECT_STRUCTURE.md` – jedyne drzewo katalogów projektu.
 * `agents/project_rules/projekt.md` – **OBOWIĄZKOWY** przy każdej wtyczce: typy i kształty danych `embed()`/`extract()` oraz szablon kodu pliku.
-* `agents/project_rules/plugin.md` – **OBOWIĄZKOWY** razem z `projekt.md`: kontrakt plug and play, `PLUGIN_CONFIG`, metodologia przenoszenia algorytmu z artykułu oraz reguły rodzin DCT, DWT, DWT-DCT, DWT-SVD i DL (HiDDeN).
-* `agents/project_rules/aplikacja.md` – mapa źródeł oraz integracja z treningiem adwersarialnym ML. Czytaj w Etapie 6.
+* `agents/project_rules/plugin.md` – **OBOWIĄZKOWY** razem z `projekt.md`: kontrakt plug and play, `PLUGIN_CONFIG`, metodologia przenoszenia algorytmu z artykułu oraz reguły rodzin DCT, DWT, DWT-DCT, DWT-SVD i DL (HiDDeN, Dodatek D3).
+* `agents/project_rules/aplikacja.md` – mapa źródeł oraz specyfikacja dodatków D1–D4. Czytaj wyłącznie przy zleconym dodatku.
 
 ## 3. Styl Kodu (Self-Documenting Code)
 * **Brak śladów AI:** Zakaz komentarzy konwersacyjnych.
@@ -32,15 +36,20 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 
 ## 4. Weryfikacja i Dziennik Dydaktyczny (`logs/`)
 * Domyślne obrazy testowe znajdują się w `src/example.png` oraz `src/logo.png`.
-* Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`.
-* Po zakończeniu każdego etapu (lub napotkaniu i rozwiązaniu nieoczywistego błędu logicznego/matematycznego w trakcie testów) dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Napotkany problem/błąd (Root Cause) | Rozwiązanie`.
+* Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
+* Po zakończeniu każdego zadania (lub napotkaniu i rozwiązaniu nieoczywistego błędu logicznego/matematycznego w trakcie testów) dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Napotkany problem/błąd (Root Cause) | Rozwiązanie`.
 
 ## 5. Plan Realizacji (Task-Driven Development)
-Wykonuj tylko jedno zadanie na raz. Po weryfikacji w terminalu zatrzymaj się i czekaj na potwierdzenie użytkownika:
-- [x] **ETAP 0:** `Zweryfikuj strukture Projektu i utwórz brtakujące pliki w tym te wymagane do realizacji testów`
-- [ ] **ETAP 1:** `WATERapp/plugins/base_plugin.py`, `WATERapp/core/image_mgr.py`, `WATERapp/core/payload_mgr.py`.
-- [ ] **ETAP 2:** `WATERapp/core/metrics.py` oraz `WATERapp/plugins/classic/lsb_plugin.py` (weryfikacja przez `test.py`).
-- [ ] **ETAP 3:** `WATERapp/plugins/classic/dct_plugin.py`, `dwt_plugin.py` oraz hybryda `dwt_dct_plugin.py` na bazie wskazanych sekcji PDF i `agents/project_rules/projekt.md` (weryfikacja przez `test.py`).
-- [ ] **ETAP 4:** `WATERapp/core/attack_mgr.py`, `WATERapp/core/storage_mgr.py` oraz `WATERapp/core/engine.py` (z obsługą rejestru błędów `WATERapp/workspace/logs/app_errors.jsonl`).
-- [ ] **ETAP 5:** Warstwa `WATERapp/cli/`, `WATERapp/api/` (FastAPI) oraz `WATERapp/gui/` (Streamlit).
-- [ ] **ETAP 6:** Wtyczka `WATERapp/plugins/deep_learning/hidden_plugin.py` (HiDDeN-64), skrypt treningowy `WATERapp/training/train_hidden.py` oraz testy `pytest` w `WATERapp/tests/`.
+Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wykonuj tylko jedno zadanie na raz, w kolejności numerów. Po weryfikacji w terminalu oznacz zadanie jako `[wykonane]`, zatrzymaj się i czekaj na potwierdzenie użytkownika.
+
+**Blokada scope creep:** zadania, pliku, ataku, komendy ani zależności spoza `instrukcje.md` i `05_PROJECT_STRUCTURE.md` nie dodawaj. Jeśli polecenie wykracza poza listę, odmów i zapytaj, czy dopisać je do `instrukcje.md`.
+
+- [x] **ETAP 0:** struktura projektu i `test.py`.
+- [ ] **CEL 1:** spójna dokumentacja i struktura repozytorium.
+- [ ] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
+- [ ] **CEL 3:** `core/metrics.py`, `tests/test_metrics.py`, `plugins/classic/lsb_plugin.py`.
+- [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.
+- [ ] **CEL 5:** `core/attack_mgr.py`, `core/storage_mgr.py`, `core/engine.py`.
+- [ ] **CEL 6:** `cli/cli_app.py`.
+- [ ] **CEL 7:** `gui/` (6 zakładek) i `README.md`.
+- [ ] **DODATKI D1–D4:** wyłącznie na wyraźne polecenie użytkownika.

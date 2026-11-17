@@ -1,74 +1,76 @@
 # Struktura Katalogów Projektu WATERapp
 
 Jedyne źródło drzewa katalogów projektu. Pozostałe dokumenty odwołują się do tego pliku.
-Katalog `agents/` oraz dane robocze w `workspace/` i `logs/` są wykluczone z repozytorium Git.
+Dane robocze w `workspace/` i `logs/` są wykluczone z repozytorium Git.
+Pliki spoza tego drzewa nie powstają bez zmiany tego dokumentu i zgody użytkownika.
 
 ```text
 WATERapp/
-├── .git/                        # Repozytorium Git (ignoruje folder agents/ i dane)
-├── .gitignore                   # Konfiguracja ignorowanych plików (.venv, artefakty, wagi .pt)
-├── .pre-commit-config.yaml      # Strażnik czystości kodu przed artefaktami AI
-├── requirements.txt             # Zależności środowiska dla Python 3.12 (bez Dockera)
-├── test.py                      # Skrypt szybkiej weryfikacji pojedynczej wtyczki (src/example.png, src/logo.png)
-├── README.md                    # Główny opis projektu i instrukcja uruchomienia
+├── .gitignore
+├── .pre-commit-config.yaml      # Hooki czystości kodu
+├── requirements.txt             # Jedyne źródło zależności (Python 3.12)
+├── CLAUDE.md                    # Konstytucja projektu dla agenta
+├── test.py                      # Narzędzie deweloperskie: kontrakt pojedynczej wtyczki (nie jest źródłem wyników)
+├── README.md                    # Opis projektu i instrukcja uruchomienia
 │
 ├── src/                         # Domyślne pliki testowe dla test.py
-│   ├── example.png              # Domyślny obraz nośny
-│   └── logo.png                 # Domyślny obraz znaku wodnego
+│   ├── example.png              # Domyślny obraz nośny (kalibracja siły wtyczek)
+│   └── logo.png                 # Domyślne logo znaku wodnego
 │
-├── agents/                      # ŚRODOWISKO AGENTÓW AI (Ignorowane przez Git)
-│   ├── project_rules/           # Pliki dokumentacji: 01..05, projekt.md, plugin.md, aplikacja.md
-│   ├── prompts/                 # Szablony poleceń dla AI
-│   └── scratchpad/              # Brudnopis do weryfikacji kodu przed wdrożeniem
+├── example/                     # Samodzielne demonstracje algorytmów i opis projektu do przeglądu literatury
 │
-├── api/                     # LOKALNY SERWER (FastAPI)
-│   ├── main.py              # Punkt wejścia dla serwera uvicorn (REST API)
-│   ├── endpoints.py         # Końcówki HTTP (/embed, /extract, /attack, /start_benchmark, /status)
-│   └── schemas.py           # Modele danych Pydantic (walidacja zapytań z GUI)
+├── agents/
+│   └── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md, instrukcje.md
 │
-├── cli/                     # INTERFEJS WIERSZA POLECEŃ (Typer)
-│   └── cli_app.py           # Skrypt pozwalający na odpalanie testów w konsoli
+├── core/                        # SILNIK
+│   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie wtyczek
+│   ├── image_mgr.py             # Wczytanie, 512x512, pomost RGB <-> YCbCr, zapis PNG
+│   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
+│   ├── attack_mgr.py            # 8 ataków i kaskada
+│   ├── metrics.py               # PSNR, SSIM, BER, NCC, progi robocze, raport zbiorczy
+│   └── storage_mgr.py           # Sesja: current/, saved/, manifest.json, results.csv, app_errors.jsonl
 │
-├── core/                    # GŁÓWNY SILNIK (Logika biznesowa)
-│   ├── engine.py            # Potok testowy (Pipeline): łączy wtyczki, ataki, pomiar czasu i metryki
-│   ├── payload_mgr.py       # Pre-processing: konwersja profili na 1D bit array + scrambling
-│   ├── image_mgr.py         # Pre-processing: wymuszanie 512x512 px, transformacja RGB <-> YCbCr
-│   ├── attack_mgr.py        # Logika nakładania ataków (signal-only, geometry-only, kaskadowe)
-│   ├── metrics.py           # Kalkulacja PSNR, SSIM, BER, NCC
-│   └── storage_mgr.py       # Menedżer zapisu i odczytu statusów sesji i wyników (.csv, .json)
-│
-├── plugins/                 # WTYCZKI ALGORYTMÓW ZNAKOWANIA
-│   ├── base_plugin.py       # Kontrakt abstrakcyjny (wymusza metody embed() i extract())
-│   ├── classic/             # Metody klasyczne
-│   │   ├── lsb_plugin.py
+├── plugins/                     # WTYCZKI
+│   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
+│   ├── classic/
+│   │   ├── lsb_plugin.py        # Punkt odniesienia (kruchy)
 │   │   ├── dct_plugin.py
 │   │   ├── dwt_plugin.py
-│   │   └── dwt_dct_plugin.py # Hybrydowy baseline SOTA
-│   └── deep_learning/       # Modele neuronowe
-│       ├── hidden_plugin.py # Wtyczka HiDDeN-64 (architektura nn.Module + inferencja z cachowaniem wag)
-│       └── checkpoints/     # Zapisane wagi modeli (.pt)
+│   │   ├── dwt_dct_plugin.py
+│   │   └── dwt_svd_plugin.py
+│   └── deep_learning/           # DODATEK D3
+│       ├── hidden_plugin.py
+│       └── checkpoints/         # Wagi modeli (.pt)
 │
-├── training/                # TRENING MODELI DL (poza plugins/, dozwolone I/O)
-│   └── train_hidden.py      # Trening HiDDeN-64 (128x128, L=64), zapis checkpointu z meta
+├── training/                    # DODATKI D3 i D4 (poza plugins/, dozwolone I/O)
+│   ├── train_hidden.py          # D3: minimalny trening HiDDeN-64
+│   └── adversarial_env.py       # D4: środowisko treningu adwersarialnego
 │
-├── gui/                     # FRONTEND (Czysty klient HTTP w Streamlit - 6 zakładek)
-│   ├── app.py               # Główny widok nawigacyjny, polling statusu i powiadomienia Toast
-│   └── views/               # Widoki zakładek (Home, Embedding, Attacks, Extraction, Lab, Dashboard)
+├── cli/
+│   └── cli_app.py               # Komendy: plugins, embed, attack, extract, run, benchmark, report, session
 │
-├── workspace/               # SYSTEM PLIKÓW JAKO BAZA DANYCH (Ignorowane przez Git)
-│   ├── datasets/            # Oryginalne obrazy nośne
-│   ├── payloads/            # Wzorcowe pliki logo (Profil A: 32x32, B: 64x64, C: 64x64 grayscale)
-│   ├── temp/                # Pliki tymczasowe w trakcie działania pipeline'u
-│   ├── evidence/            # Obrazy zniszczone po ataku ("folder dowodowy")
-│   ├── results/             # Raporty końcowe (CSV) i statusy zadań (task_ID/status.json)
-│   └── logs/                # Rejestr błędów aplikacji
-│       └── app_errors.jsonl # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
+├── gui/
+│   ├── app.py                   # Nawigacja 6 zakładek
+│   └── views/
+│       ├── home.py              # Sesja: stan, zapis, czyszczenie
+│       ├── embedding.py         # Etap embed
+│       ├── attacks.py           # Etap attack
+│       ├── extraction.py        # Etap extract + metryki
+│       ├── lab.py               # Analiza pojedyncza z kolejką algorytmów
+│       └── dashboard.py         # Analiza statystyczna, raport zbiorczy i wykresy
 │
-├── logs/                    # DZIENNIK DYDAKTYCZNY (Ignorowany przez Git)
-│   └── dev_journal.md       # Wpisy: [Data] [Moduł] Zadanie | Root Cause | Rozwiązanie
+├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
+│   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
+│   ├── payloads/                # Pliki logo użytkownika
+│   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
+│   ├── saved/                   # Zapisane sesje: saved/<nazwa>/
+│   └── logs/
+│       └── app_errors.jsonl     # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
 │
-└── tests/                   # TESTY AUTOMATYCZNE (Pytest)
-    ├── test_core.py         # Testy konwersji YCbCr, payloadu i wymiarów macierzy
-    ├── test_metrics.py      # Testy poprawności wzorów (PSNR, SSIM, BER, NCC)
-    └── test_api.py          # Testy komunikacji z lokalnym serwerem FastAPI
+├── logs/
+│   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Root Cause | Rozwiązanie
+│
+└── tests/                       # Pytest
+    ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika
+    └── test_metrics.py          # PSNR, SSIM, BER, NCC
 ```
