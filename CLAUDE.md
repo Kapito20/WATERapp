@@ -45,7 +45,7 @@ Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wy
 **Blokada scope creep:** zadania, pliku, ataku, komendy ani zależności spoza `instrukcje.md` i `05_PROJECT_STRUCTURE.md` nie dodawaj. Jeśli polecenie wykracza poza listę, odmów i zapytaj, czy dopisać je do `instrukcje.md`.
 
 - [x] **ETAP 0:** struktura projektu i `test.py`.
-- [ ] **CEL 1:** spójna dokumentacja i struktura repozytorium.
+- [x] **CEL 1:** spójna dokumentacja i struktura repozytorium.
 - [ ] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
 - [ ] **CEL 3:** `core/metrics.py`, `tests/test_metrics.py`, `plugins/classic/lsb_plugin.py`.
 - [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.

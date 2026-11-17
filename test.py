@@ -31,6 +31,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_COVER = PROJECT_ROOT / "src" / "example.png"
 DEFAULT_LOGO = PROJECT_ROOT / "src" / "logo.png"
 COVER_SIZE = 512
+MIN_SSIM = 0.95
+ALLOWED_DOMAINS = ("Spatial", "DCT", "DWT", "DWT-DCT", "DWT-SVD", "DL")
+ALLOWED_COLORSPACES = ("Grayscale", "RGB")
 
 
 def parse_bool(raw: str) -> bool:
@@ -123,7 +126,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="NAZWA=WARTOSC",
         help="Nadpisanie hiperparametru z PLUGIN_CONFIG['params']; można podać wielokrotnie.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--psnr-range",
+        nargs=2,
+        type=float,
+        default=None,
+        metavar=("MIN", "MAX"),
+        help="Zamienia PSNR (RGB) z metryki w kontrolę MIN <= PSNR <= MAX (kalibracja siły, np. 39 41).",
+    )
+    args = parser.parse_args(argv)
+    if args.psnr_range is not None and args.psnr_range[0] > args.psnr_range[1]:
+        parser.error("--psnr-range: MIN musi być nie większe niż MAX")
+    return args
 
 
 def load_plugin_module(plugin_path: Path) -> ModuleType:
@@ -191,6 +205,16 @@ def bit_error_rate(reference: np.ndarray, extracted: np.ndarray) -> float:
     return float(np.mean(reference != extracted))
 
 
+def normalized_cross_correlation(reference: np.ndarray, extracted: np.ndarray) -> float:
+    """NCC na bitach {0,1} według 03_TOOLS_AND_ENV.md §3.1; zero przy zerowym mianowniku."""
+    w = reference.astype(np.float64)
+    w_prime = extracted.astype(np.float64)
+    denominator = float(np.sqrt(np.sum(w * w) * np.sum(w_prime * w_prime)))
+    if denominator == 0.0:
+        return 0.0
+    return float(np.sum(w * w_prime) / denominator)
+
+
 def describe_array(array: Any) -> str:
     if not isinstance(array, np.ndarray):
         return f"typ {type(array).__name__}"
@@ -209,6 +233,25 @@ def params_schema_problems(schema: dict[str, Any]) -> list[str]:
             problems.append(f"{name}: default={default} poza zakresem [{spec.get('min')}, {spec.get('max')}]")
         if "choices" in spec and default not in spec["choices"]:
             problems.append(f"{name}: default={default!r} spoza choices")
+    return problems
+
+
+def config_value_problems(config: dict[str, Any]) -> list[str]:
+    """Zwraca listę niedozwolonych wartości pól PLUGIN_CONFIG według plugin.md §1.3."""
+    problems: list[str] = []
+    domain = config.get("domain")
+    if domain not in ALLOWED_DOMAINS:
+        problems.append(f"domain={domain!r} spoza {list(ALLOWED_DOMAINS)}")
+    colorspaces = config.get("supported_colorspaces")
+    if (
+        not isinstance(colorspaces, list)
+        or not colorspaces
+        or any(space not in ALLOWED_COLORSPACES for space in colorspaces)
+    ):
+        problems.append(f"supported_colorspaces={colorspaces!r}: niepusta lista z {list(ALLOWED_COLORSPACES)}")
+    for flag in ("is_blind", "requires_gpu"):
+        if not isinstance(config.get(flag), bool):
+            problems.append(f"{flag}={config.get(flag)!r}: wymagana wartość bool")
     return problems
 
 
@@ -263,6 +306,12 @@ def check_declarations(
     supported_profiles = config.get("supported_profiles", [])
     capacity = int(config.get("max_capacity_bits", 0))
 
+    value_problems = config_value_problems(config)
+    report.check(
+        "Dozwolone wartości domain, supported_colorspaces, is_blind, requires_gpu",
+        not value_problems,
+        "; ".join(value_problems),
+    )
     report.check(
         f"Profil {profile.config_name} wspierany",
         profile.config_name in supported_profiles,
@@ -284,7 +333,7 @@ def check_declarations(
     return report.check(
         "extract() przyjmuje reference_image=None",
         accepts_reference_image(plugin_class),
-    ) and not schema_problems
+    ) and not schema_problems and not value_problems
 
 
 def verify_plugin(args: argparse.Namespace) -> VerificationReport:
@@ -359,14 +408,28 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
                     fresh_plugin.extract(watermarked.copy(), expected_length=profile.length, reference_image=pristine_input.copy()),
                 ),
             )
+        else:
+            raised, detail = raises_value_error_without_reference(fresh_plugin, watermarked, profile.length)
+            report.check("Wtyczka nieślepa zgłasza ValueError przy reference_image=None", raised, detail)
 
     watermarked_rgb = merge_luminance(watermarked, ycrcb) if bridge else watermarked
+    psnr_rgb = peak_signal_noise_ratio(cover_rgb, watermarked_rgb, data_range=255)
+    ssim_rgb = structural_similarity(cover_rgb, watermarked_rgb, channel_axis=2, data_range=255)
+    report.check(f"SSIM (RGB) >= {MIN_SSIM}", ssim_rgb >= MIN_SSIM, f"SSIM={ssim_rgb:.4f}")
+    if args.psnr_range is not None:
+        psnr_min, psnr_max = args.psnr_range
+        report.check(
+            f"PSNR (RGB) w [{psnr_min:g}, {psnr_max:g}] dB",
+            psnr_min <= psnr_rgb <= psnr_max,
+            f"PSNR={psnr_rgb:.2f} dB",
+        )
+
     report.metric("Profil", f"{profile.config_name} ({profile.length} bitów)")
     report.metric("Przestrzeń wtyczki", "Y z YCbCr" if bridge else "RGB")
     report.metric("Ekstrakcja", "ślepa" if is_blind else "nieślepa (z reference_image)")
     report.metric("Nadpisane params", ", ".join(f"{k}={v}" for k, v in overrides.items()) or "brak")
-    report.metric("PSNR (RGB) [dB]", f"{peak_signal_noise_ratio(cover_rgb, watermarked_rgb, data_range=255):.2f}")
-    report.metric("SSIM (RGB)", f"{structural_similarity(cover_rgb, watermarked_rgb, channel_axis=2, data_range=255):.4f}")
+    report.metric("PSNR (RGB) [dB]", f"{psnr_rgb:.2f}")
+    report.metric("SSIM (RGB)", f"{ssim_rgb:.4f}")
     if bridge:
         report.metric("PSNR (Y) [dB]", f"{peak_signal_noise_ratio(plugin_input, watermarked, data_range=255):.2f}")
     report.metric("Czas embed() [ms]", f"{embed_ms:.1f}")
@@ -378,8 +441,44 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
         ber = bit_error_rate(payload_bits[:evaluated_bits], extracted[:evaluated_bits])
         report.metric("BER (bez ataku)", f"{ber:.6f} na {evaluated_bits} bitach")
         report.check(f"BER <= {args.max_ber}", ber <= args.max_ber, f"BER={ber:.6f}")
+        ncc = normalized_cross_correlation(payload_bits[:evaluated_bits], extracted[:evaluated_bits])
+        report.metric("NCC (bez ataku)", f"{ncc:.6f}")
+        report.metric(
+            "BER po RGB (Y' -> RGB -> Y)",
+            rgb_path_ber(fresh_plugin, watermarked_rgb, payload_bits, evaluated_bits, profile.length, reference_image)
+            if bridge
+            else "n/d (wtyczka RGB, brak pomostu YCbCr)",
+        )
 
     return report
+
+
+def raises_value_error_without_reference(
+    plugin: Any, watermarked: np.ndarray, expected_length: int
+) -> tuple[bool, str]:
+    """Sprawdza, czy wtyczka nieślepa odrzuca brak obrazu referencyjnego wyjątkiem ValueError."""
+    try:
+        plugin.extract(watermarked.copy(), expected_length=expected_length, reference_image=None)
+    except ValueError as error:
+        return True, f"komunikat: {error}"
+    except Exception as error:
+        return False, f"zgłoszono {type(error).__name__} zamiast ValueError"
+    return False, "extract() zakończył się bez wyjątku"
+
+
+def rgb_path_ber(
+    plugin: Any,
+    watermarked_rgb: np.ndarray,
+    payload_bits: np.ndarray,
+    evaluated_bits: int,
+    expected_length: int,
+    reference_image: np.ndarray | None,
+) -> str:
+    """BER po ścieżce aplikacji: scalenie Y' do RGB uint8, ponowne rozdzielenie Y i ekstrakcja."""
+    y_after_rgb, _ = split_luminance(watermarked_rgb)
+    extracted = plugin.extract(y_after_rgb, expected_length=expected_length, reference_image=reference_image)
+    ber = bit_error_rate(payload_bits[:evaluated_bits], np.asarray(extracted)[:evaluated_bits])
+    return f"{ber:.6f} na {evaluated_bits} bitach"
 
 
 def use_utf8_console_streams() -> None:
