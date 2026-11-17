@@ -97,18 +97,19 @@ def bits_to_logo(bits: np.ndarray, profile: PayloadProfile) -> np.ndarray:
 def random_bits(image_name: str, profile: PayloadProfile, seed: int = DEFAULT_RANDOM_SEED) -> np.ndarray:
     """Generuje deterministyczny ładunek losowy dla danego obrazu.
 
-    Ziarno generatora to ``[seed, crc32(nazwa_pliku)]``, gdzie brana jest wyłącznie
-    nazwa pliku bez katalogu, więc ten sam obraz w innym folderze dostaje ten sam ładunek.
+    Ziarno generatora to ``[seed, crc32(rdzeń_nazwy)]``, gdzie rdzeń to nazwa pliku
+    bez katalogu i rozszerzenia. Dzięki temu ``datasets/boss/1.pgm`` i jego kopia
+    ``0_cover/1.png`` w sesji dostają ten sam ładunek.
 
     Raises:
         ValueError: Ujemne ``seed`` lub pusta nazwa obrazu.
     """
     if seed < 0:
         raise ValueError(f"Ziarno ładunku musi być nieujemne, otrzymano: {seed}.")
-    file_name = Path(image_name).name
-    if not file_name:
+    name_stem = Path(image_name).stem
+    if not name_stem:
         raise ValueError("Nazwa obrazu dla ładunku random nie może być pusta.")
-    rng = np.random.default_rng([seed, zlib.crc32(file_name.encode("utf-8"))])
+    rng = np.random.default_rng([seed, zlib.crc32(name_stem.encode("utf-8"))])
     return rng.integers(0, 2, size=profile.n_bits, dtype=np.uint8)
 
 

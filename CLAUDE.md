@@ -46,7 +46,7 @@ Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wy
 
 - [x] **ETAP 0:** struktura projektu i `test.py`.
 - [x] **CEL 1:** spójna dokumentacja i struktura repozytorium.
-- [ ] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
+- [x] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
 - [ ] **CEL 3:** `core/metrics.py`, `tests/test_metrics.py`, `plugins/classic/lsb_plugin.py`.
 - [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.
 - [ ] **CEL 5:** `core/attack_mgr.py`, `core/storage_mgr.py`, `core/engine.py`.
