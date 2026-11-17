@@ -10,14 +10,14 @@ WATERapp/
 ├── .pre-commit-config.yaml      # Hooki czystości kodu
 ├── requirements.txt             # Jedyne źródło zależności (Python 3.12)
 ├── CLAUDE.md                    # Konstytucja projektu dla agenta
-├── test.py                      # Szybka weryfikacja pojedynczej wtyczki
+├── test.py                      # Narzędzie deweloperskie: kontrakt pojedynczej wtyczki (nie jest źródłem wyników)
 ├── README.md                    # Opis projektu i instrukcja uruchomienia
 │
 ├── src/                         # Domyślne pliki testowe dla test.py
-│   ├── example.png              # Domyślny obraz nośny
+│   ├── example.png              # Domyślny obraz nośny (kalibracja siły wtyczek)
 │   └── logo.png                 # Domyślne logo znaku wodnego
 │
-├── example/                     # Samodzielne demonstracje algorytmów (punkt wyjścia dla wtyczek)
+├── example/                     # Samodzielne demonstracje algorytmów i opis projektu do przeglądu literatury
 │
 ├── agents/
 │   └── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md, instrukcje.md
@@ -25,18 +25,19 @@ WATERapp/
 ├── core/                        # SILNIK
 │   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie wtyczek
 │   ├── image_mgr.py             # Wczytanie, 512x512, pomost RGB <-> YCbCr, zapis PNG
-│   ├── payload_mgr.py           # Logo <-> tablica bitów (profile A i B)
+│   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
 │   ├── attack_mgr.py            # 8 ataków i kaskada
-│   ├── metrics.py               # PSNR, SSIM, BER, NCC, progi sukcesu
+│   ├── metrics.py               # PSNR, SSIM, BER, NCC, progi robocze, raport zbiorczy
 │   └── storage_mgr.py           # Sesja: current/, saved/, manifest.json, results.csv, app_errors.jsonl
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
 │   ├── classic/
-│   │   ├── lsb_plugin.py
+│   │   ├── lsb_plugin.py        # Punkt odniesienia (kruchy)
 │   │   ├── dct_plugin.py
 │   │   ├── dwt_plugin.py
-│   │   └── dwt_dct_plugin.py
+│   │   ├── dwt_dct_plugin.py
+│   │   └── dwt_svd_plugin.py
 │   └── deep_learning/           # DODATEK D3
 │       ├── hidden_plugin.py
 │       └── checkpoints/         # Wagi modeli (.pt)
@@ -56,12 +57,12 @@ WATERapp/
 │       ├── attacks.py           # Etap attack
 │       ├── extraction.py        # Etap extract + metryki
 │       ├── lab.py               # Analiza pojedyncza z kolejką algorytmów
-│       └── dashboard.py         # Analiza statystyczna, tabele i wykresy
+│       └── dashboard.py         # Analiza statystyczna, raport zbiorczy i wykresy
 │
 ├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
-│   ├── datasets/                # Obrazy nośne użytkownika
+│   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
 │   ├── payloads/                # Pliki logo użytkownika
-│   ├── current/                 # Bieżąca sesja: manifest.json, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
+│   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
 │   ├── saved/                   # Zapisane sesje: saved/<nazwa>/
 │   └── logs/
 │       └── app_errors.jsonl     # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
@@ -70,6 +71,6 @@ WATERapp/
 │   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Root Cause | Rozwiązanie
 │
 └── tests/                       # Pytest
-    ├── test_core.py             # image_mgr, payload_mgr, test integracyjny silnika
+    ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika
     └── test_metrics.py          # PSNR, SSIM, BER, NCC
 ```

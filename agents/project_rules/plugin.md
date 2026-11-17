@@ -2,7 +2,7 @@
 
 Dokument opisuje, jak przenieść algorytm znakowania wodnego opisany w literaturze do wtyczki WATERapp, którą silnik wykrywa i uruchamia bez żadnej zmiany w `core/`, `cli/` ani `gui/`.
 
-Zakres bazowy projektu to rodziny LSB, DCT, DWT i DWT-DCT z profilami A i B. Profil C to Dodatek D1, a rodzina DL (HiDDeN) to Dodatek D3 (`aplikacja.md` §2); reguły tych dodatków obowiązują dopiero po ich zleceniu przez użytkownika.
+Zakres bazowy projektu to rodziny LSB, DCT, DWT, DWT-DCT i DWT-SVD z profilami A i B. Profil C to Dodatek D1, a rodzina DL (HiDDeN) to Dodatek D3 (`aplikacja.md` §2); reguły tych dodatków obowiązują dopiero po ich zleceniu przez użytkownika.
 
 * **`projekt.md`** – szablon kodu pliku wtyczki (sekcje A–C, walidacja, docstringi). Obowiązuje zawsze.
 * **`plugin.md` (ten plik)** – kontrakt plug and play, metodologia przenoszenia algorytmu z artykułu oraz reguły dla rodzin: **DCT, DWT, DWT-DCT, DWT-SVD, DL (HiDDeN)**.
@@ -217,9 +217,13 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
    * sygnaturę `extract()` z `reference_image` i zgodność `__init__()` z `params`,
    * spójność `supported_profiles` z `max_capacity_bits`,
    * kontrakt typów i kształtów, brak modyfikacji wejścia, determinizm,
-   * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji,
-   * BER bez ataku (domyślnie ≤ 0.01; cel: 0).
-2. Strojenie siły: `python test.py --plugin ... --param <nazwa>=<wartość>`. Cele niewidoczności z `03_TOOLS_AND_ENV.md`: **PSNR ≥ 38 dB, SSIM ≥ 0.95** przy domyślnych `params`.
+   * dozwolone wartości pól `PLUGIN_CONFIG` (`domain`, `supported_colorspaces`, `is_blind`, `requires_gpu`) według §1.3,
+   * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji oraz `ValueError` przy `reference_image=None`,
+   * BER bez ataku (domyślnie ≤ 0.01; cel: 0) oraz SSIM ≥ 0.95,
+   * metryki informacyjne: NCC oraz BER po ścieżce aplikacji (scalenie Y do RGB i ponowne rozdzielenie).
+2. Kalibracja siły: `python test.py --plugin ... --param <nazwa>=<wartość> --psnr-range 39 41`; opcja `--psnr-range` zamienia PSNR (RGB) z metryki w kontrolę. Wartość domyślna parametru siły daje na `src/example.png` **PSNR 40 ± 1 dB** (RGB) przy **SSIM ≥ 0.95** (`01_PROJECT_ASSUMPTIONS.md` §4.4); nie dotyczy LSB.
+
+`test.py` liczy BER w kanale Y z pominięciem scalenia do RGB, więc jest kontrolą kontraktu, a nie wynikiem pracy. BER w silniku może być nieznacznie wyższy (`01_PROJECT_ASSUMPTIONS.md` §2).
 3. `pre-commit run --all-files` → wszystkie hooki `Passed`.
 4. Wpis w `logs/dev_journal.md`, jeśli w trakcie wystąpił nieoczywisty problem numeryczny.
 

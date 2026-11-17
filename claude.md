@@ -10,11 +10,11 @@
   * `reference_image` (oryginalny nośnik w przestrzeni wtyczki) silnik przekazuje wyłącznie wtyczkom z `is_blind=False`. Zakaz danych pomocniczych wyprowadzonych z ładunku.
   * Hiperparametry deklarowane w `PLUGIN_CONFIG["params"]`, przekazywane jako jawne argumenty nazwane `__init__()`.
   * Wyjście `embed()` musi kończyć się `np.clip(np.round(img), 0, 255).astype(np.uint8)`.
-* **Pomost YCbCr:** `ImageManager` wymusza rozmiar `512x512`. Dla wtyczek `"Grayscale"` (DCT, DWT, LSB) konwertuje obraz RGB do `YCbCr`, przekazuje macierz 2D kanału `Y` `(512, 512)`, a po osadzeniu scala `Y'` z `CbCr`.
+* **Pomost YCbCr:** `ImageManager` wymusza rozmiar `512x512`. Dla wtyczek `"Grayscale"` (LSB, DCT, DWT, DWT-DCT, DWT-SVD) konwertuje obraz RGB do `YCbCr`, przekazuje macierz 2D kanału `Y` `(512, 512)`, a po osadzeniu scala `Y'` z `CbCr`.
 * **Profile ładunku:** Profil A = 1024 bity (logo binarne 32x32). Profil B = 4096 bity (logo binarne 64x64).
 * **Jeden proces, bez serwera:** GUI (Streamlit, 6 zakładek) i CLI (Typer) wywołują bezpośrednio `core.engine` i nie zawierają logiki obliczeniowej. Każdy etap (`embed`, `attack`, `extract`) jest uruchamialny samodzielnie w GUI i w CLI. Zakaz serwerów HTTP i baz danych.
 * **Sesja robocza:** stan to wyłącznie pliki w `workspace/current/` (z `manifest.json`), czyszczone przed każdą nową analizą, oraz `workspace/saved/<nazwa>/`.
-* **Zamknięty zakres:** wtyczki LSB, DCT, DWT, DWT-DCT; 8 ataków z `01_PROJECT_ASSUMPTIONS.md` §4.3. Profil C, scrambling, HiDDeN i trening adwersarialny to dodatki D1–D4 (`aplikacja.md` §2), realizowane wyłącznie na wyraźne polecenie użytkownika.
+* **Zamknięty zakres:** wtyczki LSB, DCT, DWT, DWT-DCT, DWT-SVD; 8 ataków z `01_PROJECT_ASSUMPTIONS.md` §4.3. Profil C, scrambling, HiDDeN i trening adwersarialny to dodatki D1–D4 (`aplikacja.md` §2), realizowane wyłącznie na wyraźne polecenie użytkownika.
 * **Deep Learning (Dodatek D3):** Wagi `.pt` ładowane jednorazowo w `__init__()`, inferencja zawsze w bloku `with torch.no_grad():`.
 
 ## 2. Mapa Dokumentacji (`agents/project_rules/`) – Zasada Lazy Loading
@@ -36,7 +36,7 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 
 ## 4. Weryfikacja i Dziennik Dydaktyczny (`logs/`)
 * Domyślne obrazy testowe znajdują się w `src/example.png` oraz `src/logo.png`.
-* Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`.
+* Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
 * Po zakończeniu każdego zadania (lub napotkaniu i rozwiązaniu nieoczywistego błędu logicznego/matematycznego w trakcie testów) dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Napotkany problem/błąd (Root Cause) | Rozwiązanie`.
 
 ## 5. Plan Realizacji (Task-Driven Development)
@@ -48,7 +48,7 @@ Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wy
 - [ ] **CEL 1:** spójna dokumentacja i struktura repozytorium.
 - [ ] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
 - [ ] **CEL 3:** `core/metrics.py`, `tests/test_metrics.py`, `plugins/classic/lsb_plugin.py`.
-- [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`.
+- [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.
 - [ ] **CEL 5:** `core/attack_mgr.py`, `core/storage_mgr.py`, `core/engine.py`.
 - [ ] **CEL 6:** `cli/cli_app.py`.
 - [ ] **CEL 7:** `gui/` (6 zakładek) i `README.md`.

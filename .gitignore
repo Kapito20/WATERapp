@@ -173,3 +173,4 @@ plugins/deep_learning/checkpoints/*.pth
 ehthumbs.db
 Thumbs.db
 desktop.ini
+example/
