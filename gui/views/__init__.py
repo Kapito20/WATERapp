@@ -11,6 +11,7 @@ import math
 import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,8 @@ YES: str = "tak"
 NO: str = "nie"
 MISSING_VALUE: str = "—"
 PASSED_COLUMN: str = "passed"
+PAYLOAD_MODES: tuple[str, ...] = (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)
+RESULTS_CACHE_ENTRIES: int = 8
 
 USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
     ValueError,
@@ -56,6 +59,15 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
 
 PluginRequest = tuple[str, dict[str, Any]]
 AttackCascade = list[tuple[str, dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class PayloadSettings:
+    """Profil i źródło ładunku wybrane w formularzu (argumenty ``profile``, ``payload_mode``, ``seed`` silnika)."""
+
+    profile: str
+    mode: str
+    seed: int
 
 
 def page_header(title: str, description: str) -> None:
@@ -130,6 +142,22 @@ def current_results() -> pd.DataFrame | None:
     return storage_mgr.read_results()
 
 
+def session_results(session: Path) -> pd.DataFrame | None:
+    """Wiersze ``results.csv`` sesji (bieżącej lub zapisanej) buforowane po czasie modyfikacji pliku."""
+    path = storage_mgr.results_path(session)
+    if not path.is_file():
+        return None
+    return _session_results(str(session), path.stat().st_mtime_ns)
+
+
+def session_summary(session: Path) -> pd.DataFrame | None:
+    """Raport zbiorczy ``metrics.summarize_results`` sesji buforowany po czasie modyfikacji ``results.csv``."""
+    path = storage_mgr.results_path(session)
+    if not path.is_file():
+        return None
+    return _session_summary(str(session), path.stat().st_mtime_ns)
+
+
 def manifest_image_names(manifest: Mapping[str, Any]) -> list[str]:
     """Nazwy plików obrazów źródłowych analizy (wartości kolumny ``image``)."""
     return [Path(image).name for image in manifest["images"]]
@@ -160,12 +188,33 @@ def attacked_file(embedded: Path, cascade: AttackCascade) -> Path:
     return _stage_file(storage_mgr.ATTACKED_STAGE, storage_mgr.attacked_stem(embedded.stem, cascade))
 
 
+def row_cascade(row: Mapping[str, Any]) -> AttackCascade:
+    """Kaskada ataków wiersza ``results.csv`` (kolumny ``attack`` i ``attack_params``); pusta dla ``none``."""
+    names = [] if row["attack"] == metrics.NO_ATTACK else row["attack"].split(storage_mgr.CASCADE_SEPARATOR)
+    return list(zip(names, json.loads(row["attack_params"]), strict=True))
+
+
+def row_embedded_file(row: Mapping[str, Any]) -> Path:
+    """Obraz ze znakiem w ``1_embedded/`` dla wiersza ``results.csv``."""
+    return embedded_file(row["image"], row["plugin"], json.loads(row["params"]))
+
+
+def row_attacked_file(row: Mapping[str, Any]) -> Path:
+    """Obraz poddany ekstrakcji: ``2_attacked/`` albo ``1_embedded/`` dla wariantu ``none``."""
+    embedded = row_embedded_file(row)
+    cascade = row_cascade(row)
+    return attacked_file(embedded, cascade) if cascade else embedded
+
+
 def extracted_file(row: Mapping[str, Any]) -> Path:
     """Odzyskane logo w ``3_extracted/`` dla wiersza ``results.csv``."""
     embedded_stem = storage_mgr.embedded_stem(row["image"], row["plugin"], json.loads(row["params"]))
-    names = [] if row["attack"] == metrics.NO_ATTACK else row["attack"].split(storage_mgr.CASCADE_SEPARATOR)
-    cascade = list(zip(names, json.loads(row["attack_params"]), strict=True))
-    return _stage_file(storage_mgr.EXTRACTED_STAGE, storage_mgr.attacked_stem(embedded_stem, cascade))
+    return _stage_file(storage_mgr.EXTRACTED_STAGE, storage_mgr.attacked_stem(embedded_stem, row_cascade(row)))
+
+
+def attack_label(row: Mapping[str, Any]) -> str:
+    """Atak wiersza wyników z parametrami w składni ``--attack`` CLI albo ``none``."""
+    return format_cascade(row_cascade(row)) or metrics.NO_ATTACK
 
 
 def find_result_row(
@@ -238,6 +287,46 @@ def profile_control(key: str) -> str:
         horizontal=True,
         key=key,
     )
+
+
+def payload_controls(key_prefix: str, default_mode: str = engine.PAYLOAD_LOGO) -> PayloadSettings:
+    """Profil, tryb ładunku i ziarno trybu ``random`` (kontrolki formularza)."""
+    profile = profile_control(f"{key_prefix}-profile")
+    mode = st.radio(
+        "Tryb ładunku",
+        PAYLOAD_MODES,
+        index=PAYLOAD_MODES.index(default_mode),
+        horizontal=True,
+        key=f"{key_prefix}-payload",
+    )
+    seed = st.number_input(
+        "Ziarno trybu random (seed)", value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, key=f"{key_prefix}-seed"
+    )
+    return PayloadSettings(profile, mode, int(seed))
+
+
+def dataset_folder_control(key: str) -> Path | None:
+    """Wybór folderu obrazów z ``workspace/datasets/``; ``None`` (z komunikatem), gdy brak obrazów."""
+    folders = {display_path(folder): folder for folder in dataset_folders()}
+    if not folders:
+        st.info("Brak obrazów w workspace/datasets/. Umieść zbiór obrazów w podkatalogu workspace/datasets/.")
+        return None
+    return folders[st.selectbox("Folder obrazów (workspace/datasets/)", list(folders), key=key)]
+
+
+def logo_control(key: str) -> Path:
+    """Wybór pliku logo trybu ``logo`` (``src/logo.png`` lub ``workspace/payloads/``)."""
+    logos = {display_path(logo): logo for logo in logo_files()}
+    return logos[st.selectbox("Plik logo (tryb logo)", list(logos), key=key)]
+
+
+def logo_preview(logo: Path) -> None:
+    """Ładunek logo dla każdego profilu (profil wybiera się w formularzu, więc podgląd obejmuje wszystkie)."""
+    with input_errors():
+        for column, name in zip(st.columns(len(payload_mgr.PROFILES)), payload_mgr.PROFILES, strict=True):
+            side = payload_mgr.PROFILES[name].side
+            with column:
+                logo_image(payload_logo(logo, name), f"Ładunek profilu {name} ({side}x{side})")
 
 
 def plugin_param_control(name: str, spec: Mapping[str, Any], key: str) -> Any:
@@ -337,6 +426,49 @@ def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
     if isinstance(default, int):
         return int(st.number_input(label, value=default, step=1, key=key))
     return float(st.number_input(label, value=float(default), key=key))
+
+
+def attack_entries_control(key_prefix: str) -> list[list[str]]:
+    """Ataki pojedyncze i kreator kaskad (poza ``st.form``); zwraca pozycje listy ataków jako nazwy kroków.
+
+    „Dodaj krok kaskady” dopisuje krok do kaskady w budowie, „Zatwierdź kaskadę” przenosi ją
+    na listę. Stan kreatora (``st.session_state``) to konfiguracja widoku, nie wynik analizy.
+    """
+    draft_key, cascades_key, step_key = _cascade_keys(key_prefix)
+    st.session_state.setdefault(draft_key, [])
+    st.session_state.setdefault(cascades_key, [])
+    singles = st.multiselect("Ataki pojedyncze", attack_mgr.attack_names(), key=f"{key_prefix}-singles")
+    draft: list[str] = st.session_state[draft_key]
+
+    step_column, add_column = st.columns([2, 1], vertical_alignment="bottom")
+    with step_column:
+        st.selectbox("Krok kaskady", attack_mgr.attack_names(), key=step_key)
+    with add_column:
+        st.button(
+            "Dodaj krok kaskady", type="secondary", width="stretch", on_click=_add_cascade_step, args=(key_prefix,)
+        )
+    pending = f" {storage_mgr.CASCADE_SEPARATOR} ".join(draft) if draft else "brak kroków"
+    st.caption(f"Kaskada w budowie (kroki wykonywane po kolei): {pending}")
+    commit_column, reset_column = st.columns(2)
+    with commit_column:
+        st.button(
+            "Zatwierdź kaskadę",
+            type="secondary",
+            width="stretch",
+            disabled=not draft,
+            on_click=_commit_cascade,
+            args=(key_prefix,),
+        )
+    with reset_column:
+        st.button(
+            "Wyczyść kaskady",
+            type="secondary",
+            width="stretch",
+            disabled=not (draft or st.session_state[cascades_key]),
+            on_click=_reset_cascades,
+            args=(key_prefix,),
+        )
+    return [[name] for name in singles] + [list(cascade) for cascade in st.session_state[cascades_key]]
 
 
 def cascade_queue_controls(entries: Sequence[Sequence[str]], key_prefix: str) -> list[AttackCascade]:
@@ -464,6 +596,11 @@ def grid_cells(count: int) -> Iterator[DeltaGenerator]:
         yield columns[index % GRID_COLUMNS]
 
 
+def source_image(path: Path) -> np.ndarray:
+    """Obraz źródłowy jako nośnik ``512x512`` RGB (``image_mgr.load_image``), buforowany po czasie modyfikacji."""
+    return _source_image(str(path), path.stat().st_mtime_ns)
+
+
 def preview_image_name(manifest: Mapping[str, Any], key: str) -> str:
     """Obraz źródłowy do podglądu; lista wyboru tylko przy wielu obrazach analizy."""
     names = manifest_image_names(manifest)
@@ -487,6 +624,42 @@ def _payload_logo(path: str, mtime_ns: int, profile_name: str) -> np.ndarray:
 @st.cache_data(show_spinner=False)
 def _session_logo(path: str, mtime_ns: int) -> np.ndarray:
     return enlarge_logo(payload_mgr.load_logo(path))
+
+
+@st.cache_data(show_spinner=False)
+def _source_image(path: str, mtime_ns: int) -> np.ndarray:
+    return image_mgr.load_image(path)
+
+
+@st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
+def _session_results(session: str, mtime_ns: int) -> pd.DataFrame:
+    return storage_mgr.read_results(Path(session))
+
+
+@st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
+def _session_summary(session: str, mtime_ns: int) -> pd.DataFrame:
+    return metrics.summarize_results(_session_results(session, mtime_ns))
+
+
+def _cascade_keys(key_prefix: str) -> tuple[str, str, str]:
+    return f"{key_prefix}-cascade-draft", f"{key_prefix}-cascades", f"{key_prefix}-cascade-step"
+
+
+def _add_cascade_step(key_prefix: str) -> None:
+    draft_key, _, step_key = _cascade_keys(key_prefix)
+    st.session_state[draft_key] = [*st.session_state[draft_key], st.session_state[step_key]]
+
+
+def _commit_cascade(key_prefix: str) -> None:
+    draft_key, cascades_key, _ = _cascade_keys(key_prefix)
+    st.session_state[cascades_key] = [*st.session_state[cascades_key], st.session_state[draft_key]]
+    st.session_state[draft_key] = []
+
+
+def _reset_cascades(key_prefix: str) -> None:
+    draft_key, cascades_key, _ = _cascade_keys(key_prefix)
+    st.session_state[draft_key] = []
+    st.session_state[cascades_key] = []
 
 
 def _optional(value: Any, cast: type) -> Any:

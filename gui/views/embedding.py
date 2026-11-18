@@ -4,15 +4,12 @@ Odpowiednik CLI: ``embed`` (``02_ARCHITECTURE.md`` §4), funkcja silnika ``engin
 Układ: ``agents/prompts/gui.md`` §7.2.
 """
 
-from pathlib import Path
-
 import streamlit as st
 
-from core import engine, payload_mgr, storage_mgr
+from core import engine, storage_mgr
 from gui import views as ui
 
 WHOLE_FOLDER: str = "(cały folder)"
-PAYLOAD_MODES: tuple[str, ...] = (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)
 
 
 def render() -> None:
@@ -33,27 +30,20 @@ def render() -> None:
 def _render_configuration() -> None:
     with st.container(border=True):
         st.subheader("Konfiguracja osadzania")
-        folders = {ui.display_path(folder): folder for folder in ui.dataset_folders()}
-        if not folders:
-            st.info("Brak obrazów w workspace/datasets/. Umieść zbiór obrazów w podkatalogu workspace/datasets/.")
+        folder = ui.dataset_folder_control("embedding-folder")
+        if folder is None:
             return
-        folder = folders[st.selectbox("Folder obrazów (workspace/datasets/)", list(folders), key="embedding-folder")]
         image_choice = st.selectbox(
             "Obraz", [WHOLE_FOLDER, *(image.name for image in ui.image_files(folder))], key="embedding-image"
         )
         source = folder if image_choice == WHOLE_FOLDER else folder / image_choice
-        logos = {ui.display_path(logo): logo for logo in ui.logo_files()}
-        logo = logos[st.selectbox("Plik logo (tryb logo)", list(logos), key="embedding-logo")]
-        _render_logo_preview(logo)
+        logo = ui.logo_control("embedding-logo")
+        ui.logo_preview(logo)
         plugins = engine.discover_plugins()
         selected = st.multiselect("Kolejka wtyczek", list(plugins), key="embedding-plugins")
 
         with st.form("embedding_form"):
-            profile = ui.profile_control("embedding-profile")
-            payload_mode = st.radio("Tryb ładunku", PAYLOAD_MODES, horizontal=True, key="embedding-payload")
-            seed = st.number_input(
-                "Ziarno trybu random (seed)", value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, key="embedding-seed"
-            )
+            payload = ui.payload_controls("embedding")
             requests = ui.plugin_queue_controls(selected, plugins, "embedding")
             submitted = st.form_submit_button("Uruchom osadzanie", type="primary", width="stretch")
         if submitted:
@@ -61,22 +51,14 @@ def _render_configuration() -> None:
                 report = engine.embed(
                     source,
                     requests,
-                    profile=profile,
-                    payload_mode=payload_mode,
+                    profile=payload.profile,
+                    payload_mode=payload.mode,
                     logo=logo,
-                    seed=int(seed),
+                    seed=payload.seed,
                     on_progress=on_progress,
                 )
                 st.success(f"Etap embed zakończony: {len(report.outputs)} plików w {storage_mgr.EMBEDDED_STAGE}/.")
                 ui.stage_errors(report.errors)
-
-
-def _render_logo_preview(logo: Path) -> None:
-    with ui.input_errors():
-        for column, name in zip(st.columns(len(payload_mgr.PROFILES)), payload_mgr.PROFILES, strict=True):
-            side = payload_mgr.PROFILES[name].side
-            with column:
-                ui.logo_image(ui.payload_logo(logo, name), f"Ładunek profilu {name} ({side}x{side})")
 
 
 def _render_preview() -> bool:

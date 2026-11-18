@@ -10,12 +10,8 @@ from pathlib import Path
 
 import streamlit as st
 
-from core import attack_mgr, engine, storage_mgr
+from core import engine, storage_mgr
 from gui import views as ui
-
-DRAFT_KEY: str = "attacks-cascade-draft"
-CASCADES_KEY: str = "attacks-cascades"
-STEP_KEY: str = "attacks-cascade-step"
 
 
 def render() -> None:
@@ -25,8 +21,6 @@ def render() -> None:
         "Etap attack poddaje każdy obraz z 1_embedded/ każdemu atakowi lub kaskadzie z listy i zapisuje wyniki "
         "w 2_attacked/.",
     )
-    st.session_state.setdefault(DRAFT_KEY, [])
-    st.session_state.setdefault(CASCADES_KEY, [])
     config_column, preview_column = st.columns([1, 2])
     with config_column:
         _render_builder()
@@ -38,9 +32,7 @@ def render() -> None:
 def _render_builder() -> None:
     with st.container(border=True):
         st.subheader("Kreator ataków")
-        singles = st.multiselect("Ataki pojedyncze", attack_mgr.attack_names(), key="attacks-singles")
-        entries = [[name] for name in singles] + [list(cascade) for cascade in st.session_state[CASCADES_KEY]]
-        _render_cascade_builder()
+        entries = ui.attack_entries_control("attacks")
 
         with st.form("attacks_form"):
             cascades = ui.cascade_queue_controls(entries, "attacks")
@@ -53,28 +45,6 @@ def _render_builder() -> None:
 
         with st.expander("Atak na pojedynczy plik"):
             _render_file_attack(entries)
-
-
-def _render_cascade_builder() -> None:
-    draft: list[str] = st.session_state[DRAFT_KEY]
-    step_column, add_column = st.columns([2, 1], vertical_alignment="bottom")
-    with step_column:
-        st.selectbox("Krok kaskady", attack_mgr.attack_names(), key=STEP_KEY)
-    with add_column:
-        st.button("Dodaj krok kaskady", type="secondary", width="stretch", on_click=_add_cascade_step)
-    pending = f" {storage_mgr.CASCADE_SEPARATOR} ".join(draft) if draft else "brak kroków"
-    st.caption(f"Kaskada w budowie (kroki wykonywane po kolei): {pending}")
-    commit_column, reset_column = st.columns(2)
-    with commit_column:
-        st.button("Zatwierdź kaskadę", type="secondary", width="stretch", disabled=not draft, on_click=_commit_cascade)
-    with reset_column:
-        st.button(
-            "Wyczyść kaskady",
-            type="secondary",
-            width="stretch",
-            disabled=not (draft or st.session_state[CASCADES_KEY]),
-            on_click=_reset_cascades,
-        )
 
 
 def _render_file_attack(entries: Sequence[Sequence[str]]) -> None:
@@ -128,20 +98,6 @@ def _render_attack_row(embedded: Path, cascade: ui.AttackCascade) -> None:
     with map_column:
         ui.difference_chart(ui.cached_difference_map(embedded, attacked), key=f"attacks-map-{attacked.name}")
         st.caption("Mapa ataku: 1_embedded → 2_attacked")
-
-
-def _add_cascade_step() -> None:
-    st.session_state[DRAFT_KEY] = [*st.session_state[DRAFT_KEY], st.session_state[STEP_KEY]]
-
-
-def _commit_cascade() -> None:
-    st.session_state[CASCADES_KEY] = [*st.session_state[CASCADES_KEY], st.session_state[DRAFT_KEY]]
-    st.session_state[DRAFT_KEY] = []
-
-
-def _reset_cascades() -> None:
-    st.session_state[DRAFT_KEY] = []
-    st.session_state[CASCADES_KEY] = []
 
 
 render()

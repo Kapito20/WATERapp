@@ -62,6 +62,25 @@ TABS: tuple[Tab, ...] = (
             "extract --file <plik> --plugin <klucz>[:param=wartość,...] --profile A --logo <plik> [--cover <nośnik>]",
         ),
     ),
+    Tab(
+        "views/lab.py",
+        "Lab",
+        ":material/science:",
+        (
+            "run <obraz> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
+            "--profile A --payload logo --logo <plik>",
+        ),
+    ),
+    Tab(
+        "views/dashboard.py",
+        "Dashboard",
+        ":material/monitoring:",
+        (
+            "benchmark <folder> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
+            "--profile A --payload random --seed 42",
+            "report [--session <nazwa>]",
+        ),
+    ),
 )
 
 
