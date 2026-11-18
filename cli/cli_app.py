@@ -26,6 +26,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, T
 from rich.table import Table
 
 from core import attack_mgr, engine, metrics, payload_mgr, storage_mgr
+from core.metrics import METRIC_DECIMALS
 
 PLUGIN_NAME_SEPARATOR: str = ":"
 PLUGIN_PARAM_SEPARATOR: str = ","
@@ -45,15 +46,6 @@ RESULT_DISPLAY_COLUMNS: tuple[str, ...] = (
     "passed",
 )
 SUMMARY_DISPLAY_METRICS: tuple[str, ...] = ("psnr", "ssim", "ber", "ncc", "embed_time_s", "extract_time_s")
-METRIC_DECIMALS: dict[str, int] = {
-    "psnr": 2,
-    "ssim": 4,
-    "ber": 4,
-    "ncc": 4,
-    "bpp": 5,
-    "embed_time_s": 4,
-    "extract_time_s": 4,
-}
 MISSING_VALUE: str = "—"
 
 USER_INPUT_ERRORS: tuple[type[Exception], ...] = (

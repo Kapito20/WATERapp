@@ -64,7 +64,10 @@ WATERapp/
 │
 ├── gui/
 │   ├── app.py                   # Nawigacja 6 zakładek
+│   ├── .streamlit/
+│   │   └── config.toml          # Motyw (gui.md §2); Streamlit wczytuje go z katalogu skryptu gui/app.py
 │   └── views/
+│       ├── __init__.py          # Wspólne komponenty widoków (kontrolki parametrów, tabele, podglądy)
 │       ├── home.py              # Sesja: stan, zapis, czyszczenie
 │       ├── embedding.py         # Etap embed
 │       ├── attacks.py           # Etap attack

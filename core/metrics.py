@@ -1,11 +1,14 @@
-"""Metryki niewidoczności i odporności, progi robocze oraz raport zbiorczy.
+"""Metryki niewidoczności i odporności, progi robocze, raport zbiorczy i mapa różnic.
 
 Specyfikacja: ``03_TOOLS_AND_ENV.md`` §3.1 (definicje), §3.2 (progi) oraz
 ``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``). PSNR i SSIM liczone
-są na obrazach RGB ``uint8``, BER i NCC na wektorach bitów ``{0, 1}``.
+są na obrazach RGB ``uint8``, BER i NCC na wektorach bitów ``{0, 1}``. Mapa różnic
+jest podglądem GUI (``agents/prompts/gui.md`` §6) i nie trafia do ``results.csv``.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
@@ -25,6 +28,18 @@ SUMMARY_GROUP_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payloa
 SUMMARY_VALUE_COLUMNS: tuple[str, ...] = ("psnr", "ssim", "ber", "ncc", "embed_time_s", "extract_time_s")
 SUMMARY_STATISTICS: tuple[str, ...] = ("mean", "std")
 SUMMARY_COUNT_COLUMN: str = "n"
+
+METRIC_DECIMALS: Mapping[str, int] = MappingProxyType(
+    {
+        "psnr": 2,
+        "ssim": 4,
+        "ber": 4,
+        "ncc": 4,
+        "bpp": 5,
+        "embed_time_s": 4,
+        "extract_time_s": 4,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -66,6 +81,25 @@ def ssim(cover: np.ndarray, watermarked: np.ndarray) -> float:
     """
     _require_rgb_pair(cover, watermarked)
     return float(structural_similarity(cover, watermarked, channel_axis=2, data_range=PIXEL_DATA_RANGE))
+
+
+def difference_map(reference: np.ndarray, compared: np.ndarray) -> np.ndarray:
+    """Mapa różnic ``max_c |B − A|``: największa bezwzględna różnica kanałów RGB w każdym pikselu.
+
+    Args:
+        reference: Obraz odniesienia ``A`` (nośnik albo obraz ze znakiem przed atakiem).
+        compared: Obraz porównywany ``B`` (obraz ze znakiem albo obraz po ataku).
+
+    Returns:
+        Macierz ``uint8`` o kształcie ``(H, W)`` z wartościami ``0–255``.
+
+    Raises:
+        TypeError: Obraz nie jest ``np.ndarray`` typu ``uint8``.
+        ValueError: Obraz nie jest RGB ``(H, W, 3)`` lub kształty są różne.
+    """
+    _require_rgb_pair(reference, compared)
+    channel_differences = np.abs(compared.astype(np.int16) - reference.astype(np.int16))
+    return channel_differences.max(axis=2).astype(np.uint8)
 
 
 def ber(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> float:

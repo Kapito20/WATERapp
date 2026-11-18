@@ -35,7 +35,9 @@ def test_unit_error_on_every_pixel_gives_psnr_of_unit_mse(random_rgb: np.ndarray
     assert metrics.ssim(random_rgb, shifted) < 1.0
 
 
-@pytest.mark.parametrize("metric", [metrics.psnr, metrics.ssim], ids=["psnr", "ssim"])
+@pytest.mark.parametrize(
+    "metric", [metrics.psnr, metrics.ssim, metrics.difference_map], ids=["psnr", "ssim", "difference_map"]
+)
 def test_image_metrics_reject_non_rgb_input(metric, random_rgb: np.ndarray) -> None:
     gray = random_rgb[:, :, 0]
 
@@ -45,6 +47,33 @@ def test_image_metrics_reject_non_rgb_input(metric, random_rgb: np.ndarray) -> N
         metric(random_rgb, random_rgb[:256])
     with pytest.raises(TypeError):
         metric(random_rgb.astype(np.float64), random_rgb)
+
+
+def test_difference_map_of_identical_images_is_all_zeros(random_rgb: np.ndarray) -> None:
+    difference = metrics.difference_map(random_rgb, random_rgb.copy())
+
+    assert difference.shape == random_rgb.shape[:2]
+    assert difference.dtype == np.uint8
+    assert not difference.any()
+
+
+def test_difference_map_of_unit_change_is_all_ones(random_rgb: np.ndarray) -> None:
+    signs = np.random.default_rng(2).choice(np.array([-1, 1], dtype=np.int16), random_rgb.shape)
+    changed = (random_rgb.astype(np.int16) + signs).astype(np.uint8)
+    all_ones = np.ones(random_rgb.shape[:2], dtype=np.uint8)
+
+    assert np.array_equal(metrics.difference_map(random_rgb, changed), all_ones)
+    assert np.array_equal(metrics.difference_map(changed, random_rgb), all_ones)
+
+
+def test_difference_map_takes_largest_channel_difference() -> None:
+    reference = np.full((4, 4, 3), 100, dtype=np.uint8)
+    changed = reference.copy()
+    changed[1, 2] = (101, 93, 100)
+    expected = np.zeros((4, 4), dtype=np.uint8)
+    expected[1, 2] = 7
+
+    assert np.array_equal(metrics.difference_map(reference, changed), expected)
 
 
 @pytest.mark.parametrize("length", [PROFILE_A_BITS, PROFILE_B_BITS])

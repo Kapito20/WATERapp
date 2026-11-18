@@ -30,10 +30,20 @@ class AttackSpec:
     defaults: Mapping[str, Any]
 
 
+PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType(
+    {
+        "jpeg": MappingProxyType({"quality": (1, 100)}),
+        "salt_pepper": MappingProxyType({"amount": (0.0, 1.0)}),
+        "cropping": MappingProxyType({"fraction": (0.0, 1.0)}),
+    }
+)
+"""Domknięte zakresy ``(min, max)`` parametrów ataków z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
+
+
 def jpeg(image: np.ndarray, quality: int = 75) -> np.ndarray:
     """Kompresja JPEG o jakości ``quality`` (1–100) i dekompresja w pamięci."""
     _require_attack_input(image)
-    _require_int_in_range("quality", quality, 1, 100)
+    _require_int_in_range("quality", quality, *PARAM_RANGES["jpeg"]["quality"])
     is_rgb = image.ndim == 3
     encoder_input = cv2.cvtColor(image, cv2.COLOR_RGB2BGR) if is_rgb else image
     encoded_ok, buffer = cv2.imencode(".jpg", encoder_input, [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -59,7 +69,7 @@ def salt_pepper(image: np.ndarray, amount: float = 0.01, seed: int = 42) -> np.n
     Na obrazie RGB zakłócony piksel zmienia wszystkie kanały naraz (czarny lub biały).
     """
     _require_attack_input(image)
-    _require_float_in_range("amount", amount, 0.0, 1.0)
+    _require_float_in_range("amount", amount, *PARAM_RANGES["salt_pepper"]["amount"])
     rng = np.random.default_rng(seed)
     corrupted = rng.random(COVER_SHAPE_Y) < amount
     salt = rng.random(COVER_SHAPE_Y) < 0.5
@@ -116,7 +126,7 @@ def cropping(image: np.ndarray, fraction: float = 0.1) -> np.ndarray:
     ``fraction`` jest udziałem utraconej powierzchni, a położenie treści się nie zmienia.
     """
     _require_attack_input(image)
-    _require_float_in_range("fraction", fraction, 0.0, 1.0)
+    _require_float_in_range("fraction", fraction, *PARAM_RANGES["cropping"]["fraction"])
     kept_side = round(COVER_SIZE * np.sqrt(1.0 - fraction))
     border = (COVER_SIZE - kept_side) // 2
     attacked = np.zeros_like(image)
@@ -246,7 +256,7 @@ def _require_attack_input(image: np.ndarray) -> None:
         raise ValueError(f"Atak przyjmuje obraz {COVER_SHAPE_Y} lub {COVER_SHAPE_RGB}, otrzymano: {image.shape}.")
 
 
-def _require_int_in_range(name: str, value: int, low: int, high: int) -> None:
+def _require_int_in_range(name: str, value: int, low: float, high: float) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or not low <= value <= high:
         raise ValueError(f"Parametr {name} musi być liczbą całkowitą z [{low}, {high}], otrzymano: {value!r}.")
 
