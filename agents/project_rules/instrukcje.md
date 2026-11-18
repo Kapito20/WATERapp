@@ -7,7 +7,7 @@ Jedyne źródło celów i zadań projektu.
 2. Zadanie spoza tej listy nie jest wykonywane: agent odmawia i pyta użytkownika, czy dopisać je do listy.
 3. Agent tworzy i zmienia wyłącznie pliki wymienione w zadaniu. Plik spoza `05_PROJECT_STRUCTURE.md` nie powstaje.
 4. Po zadaniu agent oznacza je `[wykonane]` i dopisuje wpis do `logs/dev_journal.md`, także dla każdej decyzji nierozstrzygniętej przez specyfikację (format: `CLAUDE.md` §4).
-5. Ścieżki dokumentów w promptach są względne wobec `agents/project_rules/`.
+5. Ścieżki dokumentów w promptach są względne wobec `agents/project_rules/`. Sekcje `plik.md §n` czytaj przez `agents/tool/doc_section.py`, wtyczki weryfikuj zbiorczo przez `agents/tool/check_plugins.py`, a po zmianie dokumentacji uruchom `agents/tool/check_docs.py` (`CLAUDE.md` §2).
 6. `test.py` jest narzędziem deweloperskim; wyniki pracy pochodzą wyłącznie z silnika (`results.csv`).
 
 ## Cele (wymierne)
@@ -43,9 +43,9 @@ cel2
  Napisz testy: rozmiar 512x512 dla wejścia szarego i RGB, round-trip YCbCr z błędem ≤ 1 poziom, bezstratny round-trip obrazu szarego, długości ładunku 1024 i 4096, round-trip logo↔bity, determinizm i różnica ładunku random dla dwóch nazw obrazów. Uruchom pytest tests/test_core.py i pokaż wynik.
 
 cel3
-3.1. Utworzyć `core/metrics.py` i `tests/test_metrics.py`.
+3.1. Utworzyć `core/metrics.py` i `tests/test_metrics.py`. [wykonane]
  Przeczytaj 03_TOOLS_AND_ENV.md §3. Zaimplementuj PSNR i SSIM na RGB (scikit-image), BER, NCC według wzoru z §3.1 (NCC = 0 przy mianowniku 0), ocenę progów z §3.2 oraz raport zbiorczy (średnia, odchylenie standardowe, n) według 02_ARCHITECTURE.md §3. Testy na przypadkach o znanym wyniku: identyczne obrazy, odwrócone bity, same zera, losowe bity. Uruchom pytest tests/test_metrics.py i pokaż wynik.
-3.2. Utworzyć `plugins/classic/lsb_plugin.py`.
+3.2. Utworzyć `plugins/classic/lsb_plugin.py`. [wykonane]
  Przeczytaj plugin.md i projekt.md. Zaimplementuj LSB według szablonu z projekt.md §4 jako punkt odniesienia. Weryfikacja: python test.py --plugin plugins/classic/lsb_plugin.py dla --profile A oraz --profile B, kod wyjścia 0.
 
 cel4

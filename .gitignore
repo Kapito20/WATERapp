@@ -155,6 +155,7 @@ workspace/logs/*
 
 # --- Dokumentacja dla agenta ---
 !agents/
+agents/scratchpad/
 !CLAUDE.md
 
 # --- Dziennik dydaktyczny (tylko katalog główny; workspace/logs/ obsługuje sekcja Workspace) ---
