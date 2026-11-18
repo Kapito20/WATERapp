@@ -18,8 +18,8 @@
 * **Deep Learning (Dodatek D3):** Wagi `.pt` ładowane jednorazowo w `__init__()`, inferencja zawsze w bloku `with torch.no_grad():`.
 
 ## 2. Mapa Dokumentacji (`agents/project_rules/`) – Zasada Lazy Loading
-Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_rules/` . **Nie wczytuj wszystkich plików naraz**, aby oszczędzać tokeny. Sięgaj po nie selektywnie – każde zadanie w `instrukcje.md` wskazuje, co przeczytać. Każdy element specyfikacji jest opisany w dokładnie jednym pliku, a pozostałe pliki tylko się do niego odwołują (pełna mapa źródeł: `aplikacja.md` §1):
-* `agents/project_rules/instrukcje.md` – **OBOWIĄZKOWY** przed każdym zadaniem: cele wymierne i zamknięta lista zadań z promptami.
+Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_rules/` . **Nie wczytuj wszystkich plików naraz**, aby oszczędzać tokeny. Sięgaj po nie selektywnie – każde zadanie w `agents/prompts/instrukcje.md` wskazuje, co przeczytać. Każdy element specyfikacji jest opisany w dokładnie jednym pliku, a pozostałe pliki tylko się do niego odwołują (pełna mapa źródeł: `aplikacja.md` §1):
+* `agents/prompts/instrukcje.md` – **OBOWIĄZKOWY** przed każdym zadaniem: cele wymierne i zamknięta lista zadań z promptami.
 * `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` – cel, obrazy 512x512, pomost YCbCr, profile ładunku, etapy, lista 8 ataków, zakres bazowy. Czytaj przy `image_mgr.py`, `payload_mgr.py` i `attack_mgr.py`.
 * `agents/project_rules/02_ARCHITECTURE.md` – warstwy, etapy silnika, sesja robocza, `manifest.json`, `results.csv`, równoważność GUI i CLI. Czytaj przy celach 5–7.
 * `agents/project_rules/03_TOOLS_AND_ENV.md` – biblioteki, inicjalizacja `.venv`, metryki i progi sukcesu.
@@ -46,7 +46,7 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 * Po zakończeniu każdego zadania dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Problem (Root Cause) lub decyzja | Rozwiązanie lub uzasadnienie`. Osobny wpis należy się każdemu nieoczywistemu błędowi logicznemu lub matematycznemu oraz każdej decyzji, której nie rozstrzyga specyfikacja: wybór wariantu algorytmu, wartość parametru (np. kalibracja siły z wartościami odrzuconymi), odrzucona alternatywa. Dziennik jest źródłem uzasadnień dla dokumentacji końcowej (zadanie 7.4).
 
 ## 5. Plan Realizacji (Task-Driven Development)
-Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wykonuj tylko jedno zadanie na raz, w kolejności numerów. Po weryfikacji w terminalu oznacz zadanie jako `[wykonane]`, zatrzymaj się i czekaj na potwierdzenie użytkownika.
+Jedynym źródłem celów i zadań jest `agents/prompts/instrukcje.md`. Wykonuj tylko jedno zadanie na raz, w kolejności numerów. Po weryfikacji w terminalu oznacz zadanie jako `[wykonane]`, zatrzymaj się i czekaj na potwierdzenie użytkownika.
 
 **Blokada scope creep:** zadania, pliku, ataku, komendy ani zależności spoza `instrukcje.md` i `05_PROJECT_STRUCTURE.md` nie dodawaj. Jeśli polecenie wykracza poza listę, odmów i zapytaj, czy dopisać je do `instrukcje.md`.
 

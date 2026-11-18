@@ -4,8 +4,8 @@ Uruchomienie:
     python agents/tool/check_docs.py [--only refs|terms|tree]
 
 Sprawdza trzy rzeczy i wypisuje wyłącznie problemy:
-1. `refs`  – każde odwołanie `plik.md §n` w CLAUDE.md i agents/project_rules/ wskazuje istniejącą sekcję;
-2. `terms` – w repozytorium nie ma pojęć usuniętych ze specyfikacji (cel 1 w instrukcje.md);
+1. `refs`  – każde odwołanie `plik.md §n` w CLAUDE.md, agents/project_rules/ i agents/prompts/ wskazuje istniejącą sekcję;
+2. `terms` – w repozytorium nie ma pojęć usuniętych ze specyfikacji (cel 1 w agents/prompts/instrukcje.md);
 3. `tree`  – każdy plik repozytorium (śledzony lub nieignorowany) mieści się w drzewie z 05_PROJECT_STRUCTURE.md.
 Kod wyjścia 0 oznacza brak problemów.
 """
@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from doc_section import PROJECT_ROOT, RULES_DIR, find_section, resolve_document, use_utf8_console_streams  # noqa: E402
+from doc_section import PROJECT_ROOT, PROMPTS_DIR, RULES_DIR, find_section, resolve_document, use_utf8_console_streams  # noqa: E402
 
 STRUCTURE_DOC = RULES_DIR / "05_PROJECT_STRUCTURE.md"
 REFERENCE = re.compile(r"`?([\w-]+\.md)`?((?:\s*(?:,|\bi\b|\boraz\b)?\s*§[\w.]*\w)+)")
@@ -28,14 +28,14 @@ SECTION_ID = re.compile(r"§([\w.]*\w)")
 FORBIDDEN_TERMS = re.compile(r"(?i)fastapi|uvicorn|status\.json|workspace/temp|evidence/|BackgroundTasks|(?<![\w/])api/")
 PLACEHOLDER_DOCUMENTS = {"plik.md"}
 TERM_SCAN_SUFFIXES ={".py", ".md", ".txt", ".yaml", ".yml", ".toml", ".cfg", ".gitignore"}
-TERM_SCAN_EXCLUDED = {"agents/project_rules/instrukcje.md", "agents/tool/check_docs.py"}
+TERM_SCAN_EXCLUDED = {"agents/prompts/instrukcje.md", "agents/tool/check_docs.py"}
 TREE_ENTRY = re.compile(r"^(?P<prefix>(?:│   |    )*)(?:├── |└── )(?P<name>[^\s#]+)")
 ALWAYS_ALLOWED_NAMES = {"__init__.py", ".gitkeep"}
 IGNORED_DIR_NAMES = {"__pycache__"}
 
 
 def documentation_files() -> list[Path]:
-    return [PROJECT_ROOT / "CLAUDE.md", *sorted(RULES_DIR.glob("*.md"))]
+    return [PROJECT_ROOT / "CLAUDE.md", *sorted(RULES_DIR.glob("*.md")), *sorted(PROMPTS_DIR.glob("*.md"))]
 
 
 def broken_references() -> list[str]:
