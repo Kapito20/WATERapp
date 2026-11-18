@@ -63,7 +63,7 @@ cel4
 cel5
 5.1. Utworzyć `core/attack_mgr.py`. [wykonane]
  Przeczytaj 01_PROJECT_ASSUMPTIONS.md §4.3. Zaimplementuj dokładnie 8 ataków z tabeli jako deterministyczne funkcje ndarray → ndarray działające w RAM (ataki losowe z parametrem seed, rotation z parametrem oracle_resync), rejestr nazwa → funkcja z parametrami domyślnymi oraz kaskadę jako listę. Żadnych innych ataków. Dopisz do tests/test_core.py test determinizmu i rozmiaru wyjścia każdego ataku.
-5.2. Utworzyć `core/storage_mgr.py`.
+5.2. Utworzyć `core/storage_mgr.py`. [wykonane]
  Przeczytaj 02_ARCHITECTURE.md §3. Zaimplementuj zwykłe funkcje: czyszczenie current/, zapis i odczyt manifest.json (z sekcją environment), zapis obrazów etapów według konwencji nazw z hashem parametrów, dopisanie wiersza results.csv (16 kolumn), zapis, lista i usuwanie zapisanych sesji, wpis do app_errors.jsonl. Bez klas abstrakcyjnych. Zmieniaj tylko ten plik.
 5.3. Utworzyć `core/engine.py`.
  Przeczytaj 02_ARCHITECTURE.md §2 i §3 oraz plugin.md §1. Zaimplementuj wykrywanie wtyczek oraz funkcje embed(), attack(), extract(), evaluate(), run() i benchmark() zgodnie z regułami sesji: etap przetwarza cały katalog poprzedniego etapu, wariant none jest oceniany zawsze, obraz referencyjny pochodzi z 0_cover/, benchmark() przyjmuje on_progress. run() i benchmark() składają się wyłącznie z wywołań czterech etapów. Błędy wtyczek zapisuj do app_errors.jsonl, benchmark() kontynuuje. Zmieniaj tylko ten plik.
