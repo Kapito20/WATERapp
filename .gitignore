@@ -146,13 +146,16 @@ workspace/temp/*
 workspace/evidence/*
 workspace/results/*
 workspace/logs/*
+workspace/datasets/*    
 !workspace/temp/.gitkeep
 !workspace/evidence/.gitkeep
 !workspace/results/.gitkeep
 !workspace/logs/.gitkeep
+!workspace/datasets/.gitkeep
 
 # --- Środowisko Agentów AI (Prywatny mózg i promptbook) ---
 !agents/
+agents/scratchpad/
 !claude.md
 
 # --- Dziennik Dydaktyczny i Logi Agenta ---
