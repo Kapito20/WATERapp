@@ -1,11 +1,11 @@
-"""Testy rdzenia: konwersja YCbCr, rzutowanie ładunku na bity i wymiary macierzy."""
+"""Testy rdzenia: konwersja YCbCr, rzutowanie ładunku na bity, wymiary macierzy i ataki."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from core import image_mgr, payload_mgr
+from core import attack_mgr, image_mgr, payload_mgr
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
@@ -106,3 +106,61 @@ def test_random_payload_differs_between_image_names() -> None:
     second = payload_mgr.random_bits("2.pgm", profile)
 
     assert 0.4 < np.mean(first != second) < 0.6
+
+
+ATTACK_CASES: list[tuple[str, dict[str, object]]] = [
+    ("jpeg", {}),
+    ("gaussian_noise", {}),
+    ("salt_pepper", {}),
+    ("gaussian_blur", {}),
+    ("median", {}),
+    ("rotation", {}),
+    ("rotation", {"oracle_resync": True}),
+    ("scaling", {}),
+    ("cropping", {}),
+]
+
+
+def test_attack_registry_is_closed_list_of_eight() -> None:
+    assert attack_mgr.attack_names() == [
+        "jpeg",
+        "gaussian_noise",
+        "salt_pepper",
+        "gaussian_blur",
+        "median",
+        "rotation",
+        "scaling",
+        "cropping",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("attack_name", "params"),
+    ATTACK_CASES,
+    ids=[f"{name}{'-oracle' if params else ''}" for name, params in ATTACK_CASES],
+)
+@pytest.mark.parametrize("channels", ["rgb", "y"])
+def test_attack_is_deterministic_and_keeps_shape(
+    example_cover: np.ndarray, attack_name: str, params: dict[str, object], channels: str
+) -> None:
+    image = example_cover if channels == "rgb" else image_mgr.split_luminance(example_cover)[0]
+    original = image.copy()
+
+    first = attack_mgr.apply_attack(image, attack_name, params)
+    repeated = attack_mgr.apply_attack(image, attack_name, params)
+
+    assert first.shape == image.shape
+    assert first.dtype == np.uint8
+    np.testing.assert_array_equal(first, repeated)
+    np.testing.assert_array_equal(image, original)
+
+
+def test_attack_cascade_is_deterministic_and_keeps_shape(example_cover: np.ndarray) -> None:
+    cascade = [("jpeg", {"quality": "50"}), ("gaussian_noise", {"sigma": 5})]
+
+    first = attack_mgr.apply_cascade(example_cover, cascade)
+    repeated = attack_mgr.apply_cascade(example_cover, cascade)
+
+    assert first.shape == image_mgr.COVER_SHAPE_RGB
+    assert first.dtype == np.uint8
+    np.testing.assert_array_equal(first, repeated)

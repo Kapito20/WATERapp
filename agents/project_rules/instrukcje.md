@@ -57,11 +57,11 @@ cel4
  Przeczytaj plugin.md §2, §3, §4.3 i projekt.md. Punkt wyjścia: example/DWT.py i example/DWT.md (Kundur, Hatzinakos 1998). Skalibruj domyślną siłę do PSNR 40 ± 1 dB. Weryfikacja: test.py kod 0 oraz progi z celu 4.
 4.3. Utworzyć `plugins/classic/dwt_dct_plugin.py`. [wykonane]
  Przeczytaj plugin.md §2, §3, §4.4 i projekt.md. Zaimplementuj hybrydę według wskazanego przez użytkownika artykułu. Skalibruj domyślną siłę do PSNR 40 ± 1 dB. Weryfikacja: test.py kod 0 oraz progi z celu 4.
-4.4. Utworzyć `plugins/classic/dwt_svd_plugin.py`.
+4.4. Utworzyć `plugins/classic/dwt_svd_plugin.py`. [wykonane]
  Przeczytaj plugin.md §1.4, §2, §3, §4.5 i projekt.md. Źródło wskazuje użytkownik (kandydat: Begum i in., Algorithms 2024). Jeśli artykuł wymaga danych pomocniczych z ładunku (U_w, V_w, S_w), zaimplementuj wariant ślepy QIM z §4.5 i opisz to w "Odstępstwach od artykułu". Skalibruj domyślną siłę do PSNR 40 ± 1 dB. Weryfikacja: test.py kod 0 oraz progi z celu 4.
 
 cel5
-5.1. Utworzyć `core/attack_mgr.py`.
+5.1. Utworzyć `core/attack_mgr.py`. [wykonane]
  Przeczytaj 01_PROJECT_ASSUMPTIONS.md §4.3. Zaimplementuj dokładnie 8 ataków z tabeli jako deterministyczne funkcje ndarray → ndarray działające w RAM (ataki losowe z parametrem seed, rotation z parametrem oracle_resync), rejestr nazwa → funkcja z parametrami domyślnymi oraz kaskadę jako listę. Żadnych innych ataków. Dopisz do tests/test_core.py test determinizmu i rozmiaru wyjścia każdego ataku.
 5.2. Utworzyć `core/storage_mgr.py`.
  Przeczytaj 02_ARCHITECTURE.md §3. Zaimplementuj zwykłe funkcje: czyszczenie current/, zapis i odczyt manifest.json (z sekcją environment), zapis obrazów etapów według konwencji nazw z hashem parametrów, dopisanie wiersza results.csv (16 kolumn), zapis, lista i usuwanie zapisanych sesji, wpis do app_errors.jsonl. Bez klas abstrakcyjnych. Zmieniaj tylko ten plik.
