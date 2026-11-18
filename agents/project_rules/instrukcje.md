@@ -53,7 +53,7 @@ cel4
  Przeczytaj plugin.md §2, §3, §4.2 i projekt.md. Zaimplementuj algorytm ze wskazanego przez użytkownika artykułu, z sekcją "Odstępstwa od artykułu" w docstringu. Skalibruj domyślną siłę do PSNR 40 ± 1 dB na src/example.png. Weryfikacja: test.py kod 0 oraz progi z celu 4.
 4.1a. Ograniczyć progi jakości w `test.py` do profilu kalibracji. [wykonane]
  Przeczytaj plugin.md §5 i 01_PROJECT_ASSUMPTIONS.md §4.4. Siła skalibrowana do PSNR 40 dB dla profilu A daje dla profilu B ok. 6 dB mniej (DCT: PSNR 34,37 dB, SSIM 0,930), więc stała kontrola SSIM ≥ 0.95 odrzuca profil B każdej skalibrowanej wtyczki. W test.py kontrola SSIM ≥ 0.95 obowiązuje tylko razem z --psnr-range; bez tej opcji SSIM jest metryką informacyjną. W agents/tool/check_plugins.py opcja --calibration dodaje --psnr-range wyłącznie dla profilu A. Popraw plugin.md §5 (ZALICZONO dla każdego profilu, progi jakości tylko dla profilu A). Zmieniaj tylko test.py, check_plugins.py i plugin.md. Weryfikacja: check_plugins.py --calibration dla lsb_plugin.py i dct_plugin.py (A i B) kod 0, check_docs.py bez błędów.
-4.2. Utworzyć `plugins/classic/dwt_plugin.py`.
+4.2. Utworzyć `plugins/classic/dwt_plugin.py`. [wykonane]
  Przeczytaj plugin.md §2, §3, §4.3 i projekt.md. Punkt wyjścia: example/DWT.py i example/DWT.md (Kundur, Hatzinakos 1998). Skalibruj domyślną siłę do PSNR 40 ± 1 dB. Weryfikacja: test.py kod 0 oraz progi z celu 4.
 4.3. Utworzyć `plugins/classic/dwt_dct_plugin.py`.
  Przeczytaj plugin.md §2, §3, §4.4 i projekt.md. Zaimplementuj hybrydę według wskazanego przez użytkownika artykułu. Skalibruj domyślną siłę do PSNR 40 ± 1 dB. Weryfikacja: test.py kod 0 oraz progi z celu 4.
