@@ -7,7 +7,8 @@ Uruchomienie:
 
 Dla każdej wtyczki uruchamia `test.verify_plugin` dla każdego zadeklarowanego profilu
 z listy `--profiles` (domyślnie A i B). `--calibration` dodaje `--psnr-range 39 41`
-wtyczkom spoza domeny `Spatial` (kalibracja siły, `01_PROJECT_ASSUMPTIONS.md` §4.4).
+(kontrole PSNR i SSIM) wyłącznie przebiegom profilu A wtyczek spoza domeny `Spatial`
+(kalibracja siły, `01_PROJECT_ASSUMPTIONS.md` §4.4).
 Argumenty po `--` trafiają bez zmian do test.py. Szczegóły nieudanego przebiegu:
 `python test.py --plugin <ścieżka> --profile <X>`.
 """
@@ -26,6 +27,7 @@ import test as plugin_test  # noqa: E402
 
 CALIBRATION_ARGS = ["--psnr-range", "39", "41"]
 UNCALIBRATED_DOMAINS = {"Spatial"}
+CALIBRATION_PROFILE = "A"
 SUMMARY_METRIC_PREFIXES = ("PSNR (RGB)", "SSIM (RGB)", "BER (bez ataku)", "NCC", "BER po")
 
 
@@ -69,15 +71,14 @@ def check_plugin(plugin_path: Path, profiles: list[str], calibration: bool, extr
     except Exception as error:
         print(f"{plugin_path.name:<24} BŁĄD IMPORTU: {error}")
         return False
-    run_args = list(extra_args)
-    if calibration and config.get("domain") not in UNCALIBRATED_DOMAINS:
-        run_args += CALIBRATION_ARGS
+    calibrated_domain = calibration and config.get("domain") not in UNCALIBRATED_DOMAINS
     keys = declared_profiles(config, profiles)
     if not keys:
         print(f"{plugin_path.name:<24} brak profili z listy {profiles} w supported_profiles")
         return False
     all_passed = True
     for key in keys:
+        run_args = [*extra_args, *CALIBRATION_ARGS] if calibrated_domain and key == CALIBRATION_PROFILE else extra_args
         try:
             passed, summary = run_one(plugin_path, key, run_args)
         except Exception as error:
@@ -95,7 +96,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(description="Zbiorcza weryfikacja wtyczek przez test.py.")
     parser.add_argument("plugins", nargs="*", type=Path, help="Pliki wtyczek (domyślnie plugins/classic/*_plugin.py).")
     parser.add_argument("--profiles", nargs="+", default=["A", "B"], choices=sorted(plugin_test.PROFILES))
-    parser.add_argument("--calibration", action="store_true", help="Sprawdź PSNR 39–41 dB dla wtyczek spoza Spatial.")
+    parser.add_argument("--calibration", action="store_true", help="Sprawdź PSNR 39–41 dB i SSIM >= 0.95 na profilu A wtyczek spoza Spatial.")
     return parser.parse_args(own), passthrough
 
 

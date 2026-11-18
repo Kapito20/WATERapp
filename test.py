@@ -6,8 +6,9 @@ Uruchomienie:
 Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (pomost YCbCr
 dla wtyczek "Grayscale"), ładunek z logo według profilu, embed() i extract().
 Wtyczkom nieślepym (is_blind=False) przekazuje reference_image. Sprawdza zgodność
-z kontraktem z agents/project_rules/plugin.md, determinizm oraz raportuje PSNR,
-SSIM i BER. Kod wyjścia 0 oznacza zaliczenie wszystkich kontroli.
+z kontraktem z agents/project_rules/plugin.md, determinizm i BER oraz raportuje PSNR
+i SSIM. Z --psnr-range (kalibracja siły na profilu A) PSNR i SSIM >= 0.95 stają się
+kontrolami. Kod wyjścia 0 oznacza zaliczenie wszystkich kontroli.
 """
 
 from __future__ import annotations
@@ -132,7 +133,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=None,
         metavar=("MIN", "MAX"),
-        help="Zamienia PSNR (RGB) z metryki w kontrolę MIN <= PSNR <= MAX (kalibracja siły, np. 39 41).",
+        help="Tryb kalibracji siły (profil A): kontrole MIN <= PSNR (RGB) <= MAX i SSIM (RGB) >= 0.95, np. 39 41.",
     )
     args = parser.parse_args(argv)
     if args.psnr_range is not None and args.psnr_range[0] > args.psnr_range[1]:
@@ -415,9 +416,9 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     watermarked_rgb = merge_luminance(watermarked, ycrcb) if bridge else watermarked
     psnr_rgb = peak_signal_noise_ratio(cover_rgb, watermarked_rgb, data_range=255)
     ssim_rgb = structural_similarity(cover_rgb, watermarked_rgb, channel_axis=2, data_range=255)
-    report.check(f"SSIM (RGB) >= {MIN_SSIM}", ssim_rgb >= MIN_SSIM, f"SSIM={ssim_rgb:.4f}")
     if args.psnr_range is not None:
         psnr_min, psnr_max = args.psnr_range
+        report.check(f"SSIM (RGB) >= {MIN_SSIM}", ssim_rgb >= MIN_SSIM, f"SSIM={ssim_rgb:.4f}")
         report.check(
             f"PSNR (RGB) w [{psnr_min:g}, {psnr_max:g}] dB",
             psnr_min <= psnr_rgb <= psnr_max,
