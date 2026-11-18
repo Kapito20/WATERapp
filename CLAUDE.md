@@ -28,6 +28,12 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 * `agents/project_rules/plugin.md` – **OBOWIĄZKOWY** razem z `projekt.md`: kontrakt plug and play, `PLUGIN_CONFIG`, metodologia przenoszenia algorytmu z artykułu oraz reguły rodzin DCT, DWT, DWT-DCT, DWT-SVD i DL (HiDDeN, Dodatek D3).
 * `agents/project_rules/aplikacja.md` – mapa źródeł oraz specyfikacja dodatków D1–D4. Czytaj wyłącznie przy zleconym dodatku.
 
+**Narzędzia agenta (`agents/tool/`) – używaj zamiast czytania całych plików:**
+* `python agents/tool/doc_section.py plugin.md 1.4 4.5` – tylko wskazane sekcje (`--list` – spis nagłówków z długością). Odwołanie `plik.md §n` w zadaniu czytaj tym narzędziem.
+* `python agents/tool/check_plugins.py [--calibration]` – `test.py` dla wszystkich wtyczek, jeden wiersz na przebieg; pełny raport tylko dla przebiegu z FAIL.
+* `python agents/tool/check_docs.py` – martwe odsyłacze §, usunięte pojęcia, pliki spoza drzewa `05_PROJECT_STRUCTURE.md`. Uruchom po każdej zmianie dokumentacji lub struktury.
+* `python agents/tool/pdf2txt.py <plik.pdf> [--toc] [--pages 3-7]` – artykuł PDF jako oczyszczony tekst w `agents/scratchpad/`. Nie czytaj PDF bezpośrednio: najpierw `--toc`, potem tylko potrzebne strony.
+
 ## 3. Styl Kodu (Self-Documenting Code)
 * **Brak śladów AI:** Zakaz komentarzy konwersacyjnych.
 * **Czytelność:** Kod ma być samowyjaśniający poprzez precyzyjne nazewnictwo i podział na małe metody pomocnicze. Zakaz trywialnych komentarzy *inline* opisujących składnię.
@@ -37,7 +43,7 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 ## 4. Weryfikacja i Dziennik Dydaktyczny (`logs/`)
 * Domyślne obrazy testowe znajdują się w `src/example.png` oraz `src/logo.png`.
 * Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
-* Po zakończeniu każdego zadania (lub napotkaniu i rozwiązaniu nieoczywistego błędu logicznego/matematycznego w trakcie testów) dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Napotkany problem/błąd (Root Cause) | Rozwiązanie`.
+* Po zakończeniu każdego zadania dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Problem (Root Cause) lub decyzja | Rozwiązanie lub uzasadnienie`. Osobny wpis należy się każdemu nieoczywistemu błędowi logicznemu lub matematycznemu oraz każdej decyzji, której nie rozstrzyga specyfikacja: wybór wariantu algorytmu, wartość parametru (np. kalibracja siły z wartościami odrzuconymi), odrzucona alternatywa. Dziennik jest źródłem uzasadnień dla dokumentacji końcowej (zadanie 7.4).
 
 ## 5. Plan Realizacji (Task-Driven Development)
 Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wykonuj tylko jedno zadanie na raz, w kolejności numerów. Po weryfikacji w terminalu oznacz zadanie jako `[wykonane]`, zatrzymaj się i czekaj na potwierdzenie użytkownika.
@@ -45,11 +51,11 @@ Jedynym źródłem celów i zadań jest `agents/project_rules/instrukcje.md`. Wy
 **Blokada scope creep:** zadania, pliku, ataku, komendy ani zależności spoza `instrukcje.md` i `05_PROJECT_STRUCTURE.md` nie dodawaj. Jeśli polecenie wykracza poza listę, odmów i zapytaj, czy dopisać je do `instrukcje.md`.
 
 - [x] **ETAP 0:** struktura projektu i `test.py`.
-- [ ] **CEL 1:** spójna dokumentacja i struktura repozytorium.
-- [ ] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
-- [ ] **CEL 3:** `core/metrics.py`, `tests/test_metrics.py`, `plugins/classic/lsb_plugin.py`.
-- [ ] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.
+- [x] **CEL 1:** spójna dokumentacja i struktura repozytorium.
+- [x] **CEL 2:** `plugins/base_plugin.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `tests/test_core.py`.
+- [x] **CEL 3:** `core/metrics.py`, `tests/test_metrics.py`, `plugins/classic/lsb_plugin.py`.
+- [x] **CEL 4:** `plugins/classic/dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py`.
 - [ ] **CEL 5:** `core/attack_mgr.py`, `core/storage_mgr.py`, `core/engine.py`.
 - [ ] **CEL 6:** `cli/cli_app.py`.
-- [ ] **CEL 7:** `gui/` (6 zakładek) i `README.md`.
+- [ ] **CEL 7:** `gui/` (6 zakładek), `README.md` i `docs/dokumentacja.md`.
 - [ ] **DODATKI D1–D4:** wyłącznie na wyraźne polecenie użytkownika.
