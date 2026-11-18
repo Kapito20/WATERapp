@@ -25,4 +25,5 @@ plotly>=5.19.0                 # Interaktywne wykresy w zakładce Dashboard
 
 # --- Testy Jednostkowe, Integracyjne i Czystość Kodu ---
 pytest>=8.1.0                  # Framework testowy (test_core.py, test_metrics.py)
+pypdf>=4.0.0                   # agents/tool/pdf2txt.py: ekstrakcja tekstu artykułów PDF
 pre-commit>=3.6.0              # Automatyczne hooki weryfikujące brak artefaktów AI w kodzie

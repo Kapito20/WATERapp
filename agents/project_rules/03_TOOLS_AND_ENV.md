@@ -50,4 +50,5 @@ Czas wykonania osobno dla `embed()` i `extract()`. Parametry sprzętu i wersje b
 ## 4. Narzędzia Deweloperskie
 - Testy: `pytest`.
 - Kontrola czystości kodu: `pre-commit` (hooki blokujące `print`, operacje dyskowe i importy GUI we wtyczkach oraz komentarze konwersacyjne).
+- Narzędzia agenta w `agents/tool/` (opis: `CLAUDE.md` §2); `pdf2txt.py` wymaga `pypdf` albo programu `pdftotext` (Poppler).
 - Szybka weryfikacja kontraktu wtyczki: `python test.py --plugin <ścieżka>`. `test.py` jest narzędziem deweloperskim: liczy BER w kanale Y bez przejścia przez RGB i nie jest źródłem wyników pracy.
