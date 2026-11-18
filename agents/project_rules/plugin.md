@@ -219,9 +219,9 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
    * kontrakt typów i kształtów, brak modyfikacji wejścia, determinizm,
    * dozwolone wartości pól `PLUGIN_CONFIG` (`domain`, `supported_colorspaces`, `is_blind`, `requires_gpu`) według §1.3,
    * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji oraz `ValueError` przy `reference_image=None`,
-   * BER bez ataku (domyślnie ≤ 0.01; cel: 0) oraz SSIM ≥ 0.95,
-   * metryki informacyjne: NCC oraz BER po ścieżce aplikacji (scalenie Y do RGB i ponowne rozdzielenie).
-2. Kalibracja siły: `python test.py --plugin ... --param <nazwa>=<wartość> --psnr-range 39 41`; opcja `--psnr-range` zamienia PSNR (RGB) z metryki w kontrolę. Wartość domyślna parametru siły daje na `src/example.png` **PSNR 40 ± 1 dB** (RGB) przy **SSIM ≥ 0.95** (`01_PROJECT_ASSUMPTIONS.md` §4.4); nie dotyczy LSB.
+   * BER bez ataku (domyślnie ≤ 0.01; cel: 0),
+   * metryki informacyjne: PSNR i SSIM (RGB), NCC oraz BER po ścieżce aplikacji (scalenie Y do RGB i ponowne rozdzielenie).
+2. Kalibracja siły (wyłącznie profil A): `python test.py --plugin ... --profile A --param <nazwa>=<wartość> --psnr-range 39 41`; opcja `--psnr-range` zamienia PSNR (RGB) i SSIM (RGB) z metryk w kontrole. Wartość domyślna parametru siły daje na `src/example.png` dla profilu A **PSNR 40 ± 1 dB** (RGB) przy **SSIM ≥ 0.95** (`01_PROJECT_ASSUMPTIONS.md` §4.4); nie dotyczy LSB. Progi jakości nie obowiązują profilu B: ta sama siła osadza w nim 4× więcej bitów, co obniża PSNR o ok. 6 dB (np. DCT: 34,37 dB, SSIM 0,930), a PSNR i SSIM profilu B są metrykami raportowanymi. Zbiorczo: `python agents/tool/check_plugins.py --calibration` (kontrole jakości tylko w przebiegach profilu A).
 
 `test.py` liczy BER w kanale Y z pominięciem scalenia do RGB, więc jest kontrolą kontraktu, a nie wynikiem pracy. BER w silniku może być nieznacznie wyższy (`01_PROJECT_ASSUMPTIONS.md` §2).
 3. `pre-commit run --all-files` → wszystkie hooki `Passed`.

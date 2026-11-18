@@ -2,12 +2,6 @@
 # WMBench-ET - Zależności Projektu (Python 3.12, środowisko lokalne .venv)
 # =====================================================================
 
-# --- Lokalny Serwer REST API (Backend) ---
-fastapi>=0.110.0
-uvicorn[standard]>=0.29.0
-pydantic>=2.6.0
-python-multipart>=0.0.9        # Wymagane przez FastAPI do przesyłania plików obrazów (UploadFile)
-
 # --- Interfejs Wiersza Poleceń (CLI) ---
 typer>=0.12.0
 rich>=13.7.0                   # Formatowanie logów i tabel w terminalu
@@ -24,13 +18,12 @@ Pillow>=10.2.0                 # Bezstratna obsługa formatów graficznych (PNG,
 torch>=2.2.0                   # Główny silnik tensorowy (wsparcie Python 3.12 od wersji 2.2)
 torchvision>=0.17.0            # Transformacje tensorowe dla modeli wizyjnych
 
-# --- Frontend (Lokalny Cienki Klient Web GUI i Wizualizacja) ---
-streamlit>=1.32.0              # Interfejs 6 zakładek oraz asynchroniczne powiadomienia (st.toast)
-requests>=2.31.0               # Komunikacja HTTP klienta GUI z lokalnym serwerem FastAPI
-pandas>=2.2.0                  # Obsługa i agregacja raportów wynikowych (.csv)
-plotly>=5.19.0                 # Interaktywne wykresy porównawcze w zakładce Dashboard Wyników
+# --- GUI (Streamlit, 6 zakładek wywołujących bezpośrednio core.engine) i Wizualizacja ---
+streamlit>=1.32.0              # Interfejs 6 zakładek, pasek postępu benchmarku
+pandas>=2.2.0                  # Odczyt i agregacja results.csv (raport zbiorczy)
+plotly>=5.19.0                 # Interaktywne wykresy w zakładce Dashboard
 
 # --- Testy Jednostkowe, Integracyjne i Czystość Kodu ---
-pytest>=8.1.0                  # Framework testowy (test_core.py, test_metrics.py, test_api.py)
-httpx>=0.27.0                  # Wymagane przez FastAPI TestClient do testowania endpointów API
+pytest>=8.1.0                  # Framework testowy (test_core.py, test_metrics.py)
+pypdf>=4.0.0                   # agents/tool/pdf2txt.py: ekstrakcja tekstu artykułów PDF
 pre-commit>=3.6.0              # Automatyczne hooki weryfikujące brak artefaktów AI w kodzie

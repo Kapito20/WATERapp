@@ -1,0 +1,1096 @@
+"""Silnik potoku: wykrywanie wtyczek oraz etapy ``embed``, ``attack``, ``extract``, ``evaluate``.
+
+Specyfikacja: ``02_ARCHITECTURE.md`` §2–3, kontrakt wtyczek: ``plugin.md`` §1.
+Każdy etap czyta cały katalog etapu poprzedniego w ``workspace/current/`` i zapisuje
+wynik do własnego katalogu; ``run()`` i ``benchmark()`` są wyłącznie złożeniem tych
+etapów. Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
+``workspace/logs/app_errors.jsonl``, a etap przechodzi do następnej kombinacji.
+Błędne dane wejściowe (nieznana wtyczka, parametr, atak, profil) zgłaszają wyjątek
+przed rozpoczęciem pracy.
+
+Poza układem z §3 manifest przechowuje klucz ``timings`` z czasami ``embed()``
+i ``extract()`` każdej kombinacji, bo etapy są osobnymi wywołaniami (osobnymi
+komendami CLI), a kolumny czasów wypełnia dopiero ``evaluate()``.
+"""
+
+import importlib
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from core import attack_mgr, metrics, payload_mgr, storage_mgr
+from core.image_mgr import COVER_SIZE, load_image, merge_luminance, split_luminance
+from core.payload_mgr import DEFAULT_RANDOM_SEED, PayloadProfile
+from core.storage_mgr import (
+    ATTACKED_STAGE,
+    COVER_STAGE,
+    EMBEDDED_STAGE,
+    EXTRACTED_STAGE,
+    PROJECT_ROOT,
+    RESULT_COLUMNS,
+    WORKSPACE_DIR,
+)
+from plugins.base_plugin import BasePlugin
+
+PLUGINS_DIR: Path = PROJECT_ROOT / "plugins"
+PLUGIN_FILE_SUFFIX: str = "_plugin.py"
+PLUGIN_CLASS_NAME: str = "WatermarkPlugin"
+PLUGIN_CONFIG_NAME: str = "PLUGIN_CONFIG"
+REQUIRED_CONFIG_KEYS: tuple[str, ...] = (
+    "name",
+    "domain",
+    "supported_colorspaces",
+    "supported_profiles",
+    "max_capacity_bits",
+    "is_blind",
+    "params",
+)
+LUMINANCE_COLORSPACE: str = "Grayscale"
+
+DEFAULT_PROFILE: str = "A"
+DEFAULT_LOGO: Path = PROJECT_ROOT / "src" / "logo.png"
+PAYLOAD_LOGO: str = "logo"
+PAYLOAD_RANDOM: str = "random"
+LOGO_BIT_THRESHOLD: int = 128
+
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm", ".ppm", ".webp"})
+
+MODE_SINGLE: str = "single"
+MODE_BENCHMARK: str = "benchmark"
+
+STAGE_EMBED: str = "embed"
+STAGE_ATTACK: str = "attack"
+STAGE_EXTRACT: str = "extract"
+STAGE_EVALUATE: str = "evaluate"
+STAGE_ORDER: tuple[str, ...] = (STAGE_EMBED, STAGE_ATTACK, STAGE_EXTRACT, STAGE_EVALUATE)
+
+TIMINGS_KEY: str = "timings"
+EMBED_TIMES_KEY: str = "embed_time_s"
+EXTRACT_TIMES_KEY: str = "extract_time_s"
+
+ATTACK_STEP_SEPARATOR: str = "+"
+ATTACK_NAME_SEPARATOR: str = ":"
+ATTACK_PARAM_SEPARATOR: str = ","
+ATTACK_VALUE_SEPARATOR: str = "="
+
+ProgressCallback = Callable[[int, int], None]
+PluginRequest = str | tuple[str, Mapping[str, Any]] | Mapping[str, Any]
+AttackRequest = str | attack_mgr.Cascade
+PathLike = str | Path
+
+
+@dataclass(frozen=True)
+class PluginInfo:
+    """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG`` i klasa."""
+
+    key: str
+    path: str
+    config: Mapping[str, Any]
+    plugin_class: type[BasePlugin]
+
+    @property
+    def is_blind(self) -> bool:
+        """``False``, gdy ekstrakcja wymaga obrazu referencyjnego z ``0_cover/``."""
+        return bool(self.config["is_blind"])
+
+    @property
+    def uses_luminance(self) -> bool:
+        """``True`` dla wtyczek ``"Grayscale"``: silnik przekazuje kanał Y (pomost YCbCr)."""
+        return self.config["supported_colorspaces"][0] == LUMINANCE_COLORSPACE
+
+    @property
+    def max_capacity_bits(self) -> int:
+        """Pojemność zadeklarowana w ``PLUGIN_CONFIG``."""
+        return int(self.config["max_capacity_bits"])
+
+    def default_params(self) -> dict[str, Any]:
+        """Wartości domyślne wszystkich hiperparametrów z ``PLUGIN_CONFIG["params"]``."""
+        return {name: spec["default"] for name, spec in self.config["params"].items()}
+
+    def supports(self, profile: PayloadProfile) -> bool:
+        """Czy profil ładunku jest zadeklarowany w ``supported_profiles``."""
+        return profile.config_key in self.config["supported_profiles"]
+
+
+@dataclass(frozen=True)
+class PluginEntry:
+    """Pozycja kolejki algorytmów: wtyczka z kompletem rozwiązanych hiperparametrów."""
+
+    info: PluginInfo
+    params: Mapping[str, Any]
+
+    @property
+    def params_json(self) -> str:
+        """Wartość kolumny ``params`` w ``results.csv``."""
+        return storage_mgr.canonical_json(dict(self.params))
+
+    def manifest_entry(self) -> dict[str, Any]:
+        """Wpis listy ``plugins`` w ``manifest.json``."""
+        return {"path": self.info.path, "params": dict(self.params)}
+
+    def create(self) -> BasePlugin:
+        """Nowa instancja ``WatermarkPlugin(**params)``."""
+        return self.info.plugin_class(**self.params)
+
+
+@dataclass(frozen=True)
+class PayloadSpec:
+    """Źródło bitów ładunku (``01_PROJECT_ASSUMPTIONS.md`` §3.2)."""
+
+    mode: str
+    seed: int | None = None
+    logo: str | None = None
+
+    @property
+    def label(self) -> str:
+        """Wartość kolumny ``payload``: ``random:seed=<seed>`` albo ``logo:<plik>``."""
+        if self.mode == PAYLOAD_RANDOM:
+            return f"{PAYLOAD_RANDOM}:seed={self.seed}"
+        return f"{PAYLOAD_LOGO}:{Path(self.logo or '').name}"
+
+    def manifest_entry(self) -> dict[str, Any]:
+        """Sekcja ``payload`` w ``manifest.json``."""
+        return {"mode": self.mode, "seed": self.seed, "logo": self.logo}
+
+    def bits(self, image_name: str, profile: PayloadProfile) -> np.ndarray:
+        """Ładunek dla obrazu ``image_name`` (tryb ``random``) lub wspólny ładunek logo."""
+        if self.mode == PAYLOAD_RANDOM:
+            return payload_mgr.random_bits(image_name, profile, int(self.seed or 0))
+        return payload_mgr.logo_to_bits(payload_mgr.load_logo(_from_stored_path(self.logo or "")), profile)
+
+
+@dataclass
+class StageReport:
+    """Wynik etapu: zapisane pliki, opisy błędów kombinacji i (po ocenie) wiersze ``results.csv``."""
+
+    stage: str
+    outputs: list[Path] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    results: pd.DataFrame | None = None
+
+
+@dataclass
+class PipelineReport:
+    """Wynik ``run()`` lub ``benchmark()``: raporty kolejnych etapów."""
+
+    stages: list[StageReport]
+
+    @property
+    def results(self) -> pd.DataFrame:
+        """Wiersze ``results.csv`` z ostatniej oceny."""
+        for report in reversed(self.stages):
+            if report.results is not None:
+                return report.results
+        return _empty_results()
+
+    @property
+    def errors(self) -> list[str]:
+        """Błędy wszystkich etapów w kolejności wystąpienia."""
+        return [error for report in self.stages for error in report.errors]
+
+
+@dataclass(frozen=True)
+class FileExtraction:
+    """Ekstrakcja ze wskazanego pliku spoza sesji (``extract_file()``)."""
+
+    plugin: str
+    params: Mapping[str, Any]
+    profile: str
+    bits: np.ndarray
+    logo: np.ndarray
+    capacity_bits: int
+    ber: float
+    ncc: float
+    extract_time_s: float
+
+
+@dataclass(frozen=True)
+class _Combination:
+    image_name: str
+    plugin: PluginEntry
+    cascade: attack_mgr.Cascade
+
+    @property
+    def image_stem(self) -> str:
+        return storage_mgr.cover_stem(self.image_name)
+
+    @property
+    def embedded_stem(self) -> str:
+        return storage_mgr.embedded_stem(self.image_name, self.plugin.info.key, self.plugin.params)
+
+    @property
+    def source_stem(self) -> str:
+        """Nazwa pliku wejściowego ekstrakcji: obraz ze znakiem (``none``) albo zaatakowany."""
+        if not self.cascade:
+            return self.embedded_stem
+        return storage_mgr.attacked_stem(self.embedded_stem, self.cascade)
+
+    @property
+    def extracted_stem(self) -> str:
+        return storage_mgr.attacked_stem(self.embedded_stem, self.cascade)
+
+    @property
+    def attack_label(self) -> str:
+        return storage_mgr.cascade_label(self.cascade)
+
+    def context(self, stage: str) -> dict[str, Any]:
+        return {
+            "stage": stage,
+            "image": self.image_name,
+            "plugin": self.plugin.info.key,
+            "params": self.plugin.params_json,
+            "attack": self.attack_label,
+            "attack_params": storage_mgr.cascade_params_json(self.cascade),
+        }
+
+
+class _Progress:
+    def __init__(self, total: int, callback: ProgressCallback | None) -> None:
+        self.total = total
+        self.done = 0
+        self.callback = callback
+
+    def step(self, count: int = 1) -> None:
+        self.done += count
+        if self.callback is not None:
+            self.callback(self.done, self.total)
+
+
+class _PluginPool:
+    """Jedna instancja wtyczki na pozycję kolejki w obrębie etapu (wagi DL ładowane raz)."""
+
+    def __init__(self) -> None:
+        self._instances: dict[tuple[str, str], BasePlugin] = {}
+
+    def get(self, entry: PluginEntry) -> BasePlugin:
+        key = (entry.info.path, entry.params_json)
+        if key not in self._instances:
+            self._instances[key] = entry.create()
+        return self._instances[key]
+
+
+def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
+    """Wykrywa wtyczki ``plugins/<podkatalog>/*_plugin.py`` (``plugin.md`` §1.1).
+
+    Wtyczka, której nie da się zaimportować lub której ``PLUGIN_CONFIG`` jest niekompletny,
+    jest pomijana, a błąd trafia do ``app_errors.jsonl``.
+
+    Returns:
+        Słownik klucz → ``PluginInfo`` posortowany po ścieżce pliku.
+    """
+    discovered: dict[str, PluginInfo] = {}
+    for path in _plugin_files():
+        try:
+            info = _load_plugin_file(path)
+        except Exception as error:
+            storage_mgr.log_error(error, {"stage": "discover", "plugin": _display_path(path)}, workspace)
+            continue
+        discovered[info.key] = info
+    return discovered
+
+
+def get_plugin(identifier: str) -> PluginInfo:
+    """Zwraca wtyczkę po kluczu (``dct``) lub ścieżce (``plugins/classic/dct_plugin.py``).
+
+    Raises:
+        KeyError: Brak wtyczki o tym kluczu.
+        ValueError: Ścieżka spoza ``plugins/<podkatalog>/`` lub niezgodna ze wzorcem ``*_plugin.py``.
+        FileNotFoundError: Plik wtyczki nie istnieje.
+    """
+    if identifier.endswith(".py") or "/" in identifier or "\\" in identifier:
+        return _load_plugin_file(_plugin_path_from_identifier(identifier))
+    matches = [path for path in _plugin_files() if _plugin_key(path) == identifier]
+    if not matches:
+        available = sorted(_plugin_key(path) for path in _plugin_files())
+        raise KeyError(f"Nieznana wtyczka {identifier!r}; dostępne: {available}.")
+    if len(matches) > 1:
+        raise ValueError(f"Klucz {identifier!r} jest niejednoznaczny: {[_display_path(path) for path in matches]}.")
+    return _load_plugin_file(matches[0])
+
+
+def resolve_plugin_params(info: PluginInfo, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Komplet hiperparametrów: wartości domyślne nadpisane i zwalidowane według ``PLUGIN_CONFIG["params"]``.
+
+    Wartości tekstowe (np. z CLI) są rzutowane na zadeklarowany typ.
+
+    Raises:
+        KeyError: Parametr nieobecny w ``PLUGIN_CONFIG["params"]``.
+        ValueError: Wartość niezgodna z typem, zakresem ``min``/``max`` lub ``choices``.
+    """
+    schema: Mapping[str, Mapping[str, Any]] = info.config["params"]
+    unknown = sorted(set(overrides or {}) - set(schema))
+    if unknown:
+        raise KeyError(f"Wtyczka {info.key!r} nie ma parametrów {unknown}; dozwolone: {sorted(schema)}.")
+    resolved = info.default_params()
+    for name, value in (overrides or {}).items():
+        resolved[name] = _coerce_plugin_param(info.key, name, value, schema[name])
+    return resolved
+
+
+def resolve_plugins(requests: Sequence[PluginRequest], profile: PayloadProfile) -> list[PluginEntry]:
+    """Zamienia kolejkę algorytmów na wtyczki z rozwiązanymi parametrami (bez powtórzeń).
+
+    Raises:
+        ValueError: Pusta kolejka lub wtyczka nie obsługuje profilu.
+    """
+    entries: list[PluginEntry] = []
+    seen: set[tuple[str, str]] = set()
+    for request in requests:
+        identifier, overrides = _split_plugin_request(request)
+        info = get_plugin(identifier)
+        if not info.supports(profile):
+            raise ValueError(
+                f"Wtyczka {info.key!r} nie obsługuje profilu {profile.name}; "
+                f"zadeklarowane: {list(info.config['supported_profiles'])}."
+            )
+        entry = PluginEntry(info, resolve_plugin_params(info, overrides))
+        if (info.path, entry.params_json) not in seen:
+            seen.add((info.path, entry.params_json))
+            entries.append(entry)
+    if not entries:
+        raise ValueError("Kolejka algorytmów jest pusta.")
+    return entries
+
+
+def parse_attack_spec(text: str) -> list[attack_mgr.AttackStep]:
+    """Parsuje składnię ``jpeg:quality=50+gaussian_noise:sigma=5`` (``02_ARCHITECTURE.md`` §2).
+
+    Kolejne parametry kroku oddziela przecinek (``rotation:angle=10,oracle_resync=true``).
+    ``none`` oznacza brak ataku i daje pustą kaskadę.
+
+    Raises:
+        ValueError: Pusty krok lub parametr bez znaku ``=``.
+    """
+    if text.strip() == metrics.NO_ATTACK:
+        return []
+    return [_parse_attack_step(step) for step in text.split(ATTACK_STEP_SEPARATOR)]
+
+
+def resolve_cascades(attacks: Sequence[AttackRequest]) -> list[attack_mgr.Cascade]:
+    """Lista kaskad z kompletem parametrów; bez ``none`` (oceniany zawsze) i bez powtórzeń.
+
+    Każdy element to tekst w składni ``parse_attack_spec`` albo lista kroków ``(nazwa, parametry)``.
+
+    Raises:
+        KeyError: Nieznany atak lub parametr ataku.
+        ValueError: Wartości parametru nie da się rzutować na jego typ.
+    """
+    cascades: list[attack_mgr.Cascade] = []
+    seen: set[str] = set()
+    for request in attacks:
+        steps = parse_attack_spec(request) if isinstance(request, str) else request
+        cascade = tuple((name, attack_mgr.resolve_params(name, params)) for name, params in steps)
+        identity = storage_mgr.attacked_stem("", cascade)
+        if cascade and identity not in seen:
+            seen.add(identity)
+            cascades.append(cascade)
+    return cascades
+
+
+def resolve_images(source: PathLike | Sequence[PathLike]) -> list[Path]:
+    """Lista obrazów wejściowych: plik, folder (bez podkatalogów) albo lista plików.
+
+    Raises:
+        FileNotFoundError: Ścieżka nie istnieje.
+        ValueError: Brak obrazów lub dwa obrazy o tym samym rdzeniu nazwy (kolizja w ``0_cover/``).
+    """
+    sources = [source] if isinstance(source, (str, Path)) else list(source)
+    images: list[Path] = []
+    for item in sources:
+        path = Path(item).resolve()
+        if path.is_dir():
+            images.extend(sorted(child for child in path.iterdir() if child.suffix.lower() in IMAGE_EXTENSIONS))
+        elif path.is_file():
+            images.append(path)
+        else:
+            raise FileNotFoundError(f"Nie znaleziono obrazu ani folderu: {item}")
+    if not images:
+        raise ValueError(f"Brak obrazów ({', '.join(sorted(IMAGE_EXTENSIONS))}) w: {source}")
+    stems = [storage_mgr.cover_stem(image.name) for image in images]
+    duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
+    if duplicates:
+        raise ValueError(f"Obrazy o tym samym rdzeniu nazwy kolidują w 0_cover/: {duplicates}.")
+    return images
+
+
+def make_payload(mode: str, logo: PathLike | None = None, seed: int = DEFAULT_RANDOM_SEED) -> PayloadSpec:
+    """Specyfikacja ładunku: ``logo`` (domyślnie ``src/logo.png``) albo ``random`` z ziarnem.
+
+    Raises:
+        ValueError: Nieznany tryb lub ujemne ziarno.
+        FileNotFoundError: Plik logo nie istnieje.
+    """
+    if mode == PAYLOAD_RANDOM:
+        if seed < 0:
+            raise ValueError(f"Ziarno ładunku musi być nieujemne, otrzymano: {seed}.")
+        return PayloadSpec(mode=PAYLOAD_RANDOM, seed=int(seed))
+    if mode == PAYLOAD_LOGO:
+        logo_path = Path(logo).resolve() if logo is not None else DEFAULT_LOGO
+        if not logo_path.is_file():
+            raise FileNotFoundError(f"Nie znaleziono pliku logo: {logo_path}")
+        return PayloadSpec(mode=PAYLOAD_LOGO, logo=_display_path(logo_path))
+    raise ValueError(f"Tryb ładunku musi być {PAYLOAD_LOGO!r} albo {PAYLOAD_RANDOM!r}, otrzymano: {mode!r}.")
+
+
+def embed(
+    source: PathLike | Sequence[PathLike],
+    plugins: Sequence[PluginRequest],
+    profile: str = DEFAULT_PROFILE,
+    payload_mode: str = PAYLOAD_LOGO,
+    logo: PathLike | None = None,
+    seed: int = DEFAULT_RANDOM_SEED,
+    mode: str | None = None,
+    workspace: Path = WORKSPACE_DIR,
+    on_progress: ProgressCallback | None = None,
+) -> StageReport:
+    """Etap ``embed``: nowa analiza, ``0_cover/``, ``1_embedded/`` i nowy ``manifest.json``.
+
+    Czyści ``current/``, sprowadza każdy obraz do nośnika RGB 512x512 i osadza ładunek
+    każdą wtyczką z kolejki (wtyczki ``"Grayscale"`` dostają kanał Y).
+
+    Args:
+        source: Obraz, folder obrazów lub lista obrazów.
+        plugins: Kolejka algorytmów: klucz/ścieżka wtyczki albo ``(klucz, {param: wartość})``.
+        profile: Profil ładunku ``"A"`` lub ``"B"``.
+        payload_mode: ``"logo"`` albo ``"random"``.
+        logo: Plik logo dla trybu ``logo`` (domyślnie ``src/logo.png``).
+        seed: Ziarno trybu ``random``.
+        mode: ``"single"`` lub ``"benchmark"``; domyślnie według liczby obrazów.
+        workspace: Katalog ``workspace/``.
+        on_progress: Funkcja ``(done, total)`` wywoływana po każdej kombinacji obraz × wtyczka.
+
+    Raises:
+        ValueError: Błędne dane wejściowe (profil, tryb, wtyczka, parametry, obrazy).
+    """
+    images = resolve_images(source)
+    payload_profile = payload_mgr.get_profile(profile)
+    entries = resolve_plugins(plugins, payload_profile)
+    payload = make_payload(payload_mode, logo, seed)
+    analysis_mode = _analysis_mode(mode, images)
+
+    storage_mgr.clear_current(workspace)
+    storage_mgr.reset_stage(COVER_STAGE, workspace)
+    storage_mgr.reset_stage(EMBEDDED_STAGE, workspace)
+    manifest = storage_mgr.new_manifest(
+        analysis_mode,
+        [_display_path(image) for image in images],
+        payload_profile.name,
+        payload.manifest_entry(),
+        [entry.manifest_entry() for entry in entries],
+        [],
+    )
+    manifest[TIMINGS_KEY] = {EMBED_TIMES_KEY: {}, EXTRACT_TIMES_KEY: {}}
+
+    report = StageReport(STAGE_EMBED)
+    progress = _Progress(len(images) * len(entries), on_progress)
+    pool = _PluginPool()
+    for image in images:
+        try:
+            cover = load_image(image)
+            storage_mgr.write_stage_image(cover, COVER_STAGE, storage_mgr.cover_stem(image.name), workspace)
+            payload_bits = payload.bits(image.name, payload_profile)
+        except Exception as error:
+            _record_error(report, error, {"stage": STAGE_EMBED, "image": image.name}, workspace)
+            progress.step(len(entries))
+            continue
+        for entry in entries:
+            combination = _Combination(image.name, entry, ())
+            try:
+                embedded, seconds = _embed_one(pool.get(entry), entry.info, cover, payload_bits)
+                stem = combination.embedded_stem
+                report.outputs.append(storage_mgr.write_stage_image(embedded, EMBEDDED_STAGE, stem, workspace))
+                manifest[TIMINGS_KEY][EMBED_TIMES_KEY][stem] = seconds
+            except Exception as error:
+                _record_error(report, error, combination.context(STAGE_EMBED), workspace)
+            progress.step()
+
+    _mark_stage_done(manifest, STAGE_EMBED)
+    storage_mgr.write_manifest(manifest, workspace)
+    return report
+
+
+def attack(
+    attacks: Sequence[AttackRequest],
+    source: PathLike | None = None,
+    workspace: Path = WORKSPACE_DIR,
+    on_progress: ProgressCallback | None = None,
+) -> StageReport:
+    """Etap ``attack``: każdy obraz z ``1_embedded/`` (lub wskazany plik) × każda kaskada → ``2_attacked/``.
+
+    Nadpisuje ``2_attacked/`` i usuwa ``3_extracted/`` oraz ``results.csv``. Lista kaskad
+    z kompletem parametrów zastępuje sekcję ``attacks`` manifestu.
+
+    Args:
+        attacks: Kaskady w składni ``parse_attack_spec`` albo listy kroków ``(nazwa, parametry)``.
+        source: Pojedynczy plik do zaatakowania zamiast całego ``1_embedded/``.
+        workspace: Katalog ``workspace/``.
+        on_progress: Funkcja ``(done, total)`` wywoływana po każdej kombinacji obraz × kaskada.
+
+    Raises:
+        ValueError: Lista ataków nie zawiera żadnego ataku.
+        FileNotFoundError: Brak manifestu sesji (bez ``source``) lub brak wskazanego pliku.
+    """
+    cascades = resolve_cascades(attacks)
+    if not cascades:
+        raise ValueError("Lista ataków jest pusta; wariant none jest oceniany zawsze bez etapu attack.")
+    session = storage_mgr.current_dir(workspace)
+    if source is None:
+        manifest: dict[str, Any] | None = storage_mgr.read_manifest(session)
+        inputs = {path.stem: path for path in storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace)}
+        preloaded: dict[str, np.ndarray] = {}
+    else:
+        manifest = _read_manifest_if_present(session)
+        source_path = Path(source).resolve()
+        preloaded = {source_path.stem: load_image(source_path)}
+        inputs = {source_path.stem: source_path}
+
+    storage_mgr.reset_stage(ATTACKED_STAGE, workspace)
+    report = StageReport(STAGE_ATTACK)
+    if not inputs:
+        report.errors.append(f"Katalog {EMBEDDED_STAGE}/ jest pusty; brak obrazów do ataku.")
+    progress = _Progress(len(inputs) * len(cascades), on_progress)
+    for stem, path in inputs.items():
+        try:
+            image = preloaded[stem] if stem in preloaded else load_image(path)
+        except Exception as error:
+            _record_error(report, error, {"stage": STAGE_ATTACK, "image": path.name}, workspace)
+            progress.step(len(cascades))
+            continue
+        for cascade in cascades:
+            target = storage_mgr.attacked_stem(stem, cascade)
+            try:
+                attacked = attack_mgr.apply_cascade(image, cascade)
+                report.outputs.append(storage_mgr.write_stage_image(attacked, ATTACKED_STAGE, target, workspace))
+            except Exception as error:
+                context = {
+                    "stage": STAGE_ATTACK,
+                    "image": path.name,
+                    "attack": storage_mgr.cascade_label(cascade),
+                    "attack_params": storage_mgr.cascade_params_json(cascade),
+                }
+                _record_error(report, error, context, workspace)
+            progress.step()
+
+    if manifest is not None:
+        manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
+        manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
+        _mark_stage_done(manifest, STAGE_ATTACK)
+        storage_mgr.write_manifest(manifest, workspace)
+    return report
+
+
+def extract(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | None = None) -> StageReport:
+    """Etap ``extract``: wszystkie pliki ``1_embedded/`` (jako ``none``) i ``2_attacked/`` → ``3_extracted/``.
+
+    Wtyczkę, ``params`` i profil bierze z ``manifest.json``, obraz referencyjny wtyczek
+    nieślepych z ``0_cover/``. Odzyskane bity zapisuje jako logo PNG, a na końcu wywołuje
+    ``evaluate()``. Ekstrakcję ze wskazanego pliku spoza sesji wykonuje ``extract_file()``.
+
+    Raises:
+        FileNotFoundError: Brak manifestu sesji.
+    """
+    session = storage_mgr.current_dir(workspace)
+    manifest = storage_mgr.read_manifest(session)
+    payload_profile = payload_mgr.get_profile(manifest["profile"])
+    combinations = {combination.source_stem: combination for combination in _session_combinations(manifest)}
+    inputs = storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace) + storage_mgr.list_stage_images(
+        ATTACKED_STAGE, workspace
+    )
+
+    storage_mgr.reset_stage(EXTRACTED_STAGE, workspace)
+    report = StageReport(STAGE_EXTRACT)
+    if not inputs:
+        report.errors.append(f"Katalogi {EMBEDDED_STAGE}/ i {ATTACKED_STAGE}/ są puste; brak obrazów do ekstrakcji.")
+    extract_times: dict[str, float] = {}
+    references: dict[tuple[str, bool], np.ndarray] = {}
+    progress = _Progress(len(inputs), on_progress)
+    pool = _PluginPool()
+    for path in inputs:
+        combination = combinations.get(path.stem)
+        if combination is None:
+            error = LookupError(f"Plik {path.name} nie odpowiada żadnej kombinacji z manifest.json.")
+            _record_error(report, error, {"stage": STAGE_EXTRACT, "image": path.name}, workspace)
+            progress.step()
+            continue
+        try:
+            info = combination.plugin.info
+            reference = None if info.is_blind else _session_reference(combination, references, workspace)
+            bits, seconds = _extract_one(pool.get(combination.plugin), info, load_image(path), payload_profile, reference)
+            logo = payload_mgr.bits_to_logo(bits, payload_profile)
+            stem = combination.extracted_stem
+            report.outputs.append(storage_mgr.write_stage_image(logo, EXTRACTED_STAGE, stem, workspace))
+            extract_times[stem] = seconds
+        except Exception as error:
+            _record_error(report, error, combination.context(STAGE_EXTRACT), workspace)
+        progress.step()
+
+    manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = extract_times
+    _mark_stage_done(manifest, STAGE_EXTRACT)
+    storage_mgr.write_manifest(manifest, workspace)
+
+    evaluation = evaluate(workspace)
+    report.errors.extend(evaluation.errors)
+    report.results = evaluation.results
+    return report
+
+
+def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
+    """Etap ``evaluate``: wiersze ``results.csv`` dla każdego pliku ``3_extracted/`` z manifestu.
+
+    Nadpisuje ``results.csv``. PSNR i SSIM porównują ``0_cover/`` z ``1_embedded/`` (RGB),
+    BER i NCC – ładunek odniesienia z bitami odzyskanego logo na ``capacity_bits`` bitach.
+
+    Raises:
+        FileNotFoundError: Brak manifestu sesji.
+    """
+    session = storage_mgr.current_dir(workspace)
+    manifest = storage_mgr.read_manifest(session)
+    payload_profile = payload_mgr.get_profile(manifest["profile"])
+    payload = PayloadSpec(**manifest["payload"])
+    timings = manifest.get(TIMINGS_KEY, {})
+    storage_mgr.results_path(session).unlink(missing_ok=True)
+
+    report = StageReport(STAGE_EVALUATE)
+    rows_written = 0
+    quality: dict[str, tuple[float, float]] = {}
+    reference_bits: dict[str, np.ndarray] = {}
+    extracted_dir = storage_mgr.stage_dir(EXTRACTED_STAGE, workspace)
+    for combination in _session_combinations(manifest):
+        extracted_path = extracted_dir / f"{combination.extracted_stem}{storage_mgr.IMAGE_SUFFIX}"
+        if not extracted_path.is_file():
+            continue
+        try:
+            if combination.embedded_stem not in quality:
+                quality[combination.embedded_stem] = _embedding_quality(combination, workspace)
+            if combination.image_stem not in reference_bits:
+                reference_bits[combination.image_stem] = payload.bits(combination.image_name, payload_profile)
+            row = _result_row(
+                combination,
+                payload_profile,
+                payload,
+                quality[combination.embedded_stem],
+                reference_bits[combination.image_stem],
+                _read_extracted_bits(extracted_path, payload_profile),
+                timings,
+            )
+            storage_mgr.append_result_row(row, workspace)
+            rows_written += 1
+        except Exception as error:
+            _record_error(report, error, combination.context(STAGE_EVALUATE), workspace)
+
+    _mark_stage_done(manifest, STAGE_EVALUATE)
+    storage_mgr.write_manifest(manifest, workspace)
+    if rows_written:
+        report.outputs.append(storage_mgr.results_path(session))
+        report.results = storage_mgr.read_results(session)
+    else:
+        report.results = _empty_results()
+    return report
+
+
+def run(
+    image: PathLike,
+    plugins: Sequence[PluginRequest],
+    attacks: Sequence[AttackRequest] = (),
+    profile: str = DEFAULT_PROFILE,
+    payload_mode: str = PAYLOAD_LOGO,
+    logo: PathLike | None = None,
+    seed: int = DEFAULT_RANDOM_SEED,
+    workspace: Path = WORKSPACE_DIR,
+) -> PipelineReport:
+    """Analiza pojedyncza: ``embed`` → ``attack`` (gdy podano ataki) → ``extract`` (z ``evaluate``)."""
+    stages = [embed(image, plugins, profile, payload_mode, logo, seed, mode=MODE_SINGLE, workspace=workspace)]
+    if resolve_cascades(attacks):
+        stages.append(attack(attacks, workspace=workspace))
+    stages.append(extract(workspace=workspace))
+    return PipelineReport(stages)
+
+
+def benchmark(
+    folder: PathLike,
+    plugins: Sequence[PluginRequest],
+    attacks: Sequence[AttackRequest] = (),
+    profile: str = DEFAULT_PROFILE,
+    payload_mode: str = PAYLOAD_RANDOM,
+    logo: PathLike | None = None,
+    seed: int = DEFAULT_RANDOM_SEED,
+    workspace: Path = WORKSPACE_DIR,
+    on_progress: ProgressCallback | None = None,
+) -> PipelineReport:
+    """Analiza statystyczna: folder obrazów × kolejka wtyczek × lista ataków.
+
+    Składa się z wywołań ``embed``, ``attack`` (gdy podano ataki) i ``extract`` (z ``evaluate``).
+    Błąd kombinacji jest zapisywany w ``app_errors.jsonl``, a potok przechodzi do następnej.
+
+    Args:
+        on_progress: Funkcja ``(done, total)`` dla paska postępu; ``total`` obejmuje
+            osadzenia, ataki i ekstrakcje wszystkich kombinacji.
+    """
+    cascade_count = len(resolve_cascades(attacks))
+    embed_units = len(resolve_images(folder)) * len(plugins)
+    attack_units = embed_units * cascade_count
+    extract_units = embed_units * (cascade_count + 1)
+    total = embed_units + attack_units + extract_units
+
+    stages = [
+        embed(
+            folder,
+            plugins,
+            profile,
+            payload_mode,
+            logo,
+            seed,
+            mode=MODE_BENCHMARK,
+            workspace=workspace,
+            on_progress=_progress_span(on_progress, 0, embed_units, total),
+        )
+    ]
+    if cascade_count:
+        stages.append(
+            attack(attacks, workspace=workspace, on_progress=_progress_span(on_progress, embed_units, attack_units, total))
+        )
+    stages.append(
+        extract(
+            workspace=workspace,
+            on_progress=_progress_span(on_progress, embed_units + attack_units, extract_units, total),
+        )
+    )
+    return PipelineReport(stages)
+
+
+def extract_file(
+    source: PathLike,
+    plugin: PluginRequest,
+    profile: str,
+    logo: PathLike,
+    cover: PathLike | None = None,
+) -> FileExtraction:
+    """Ekstrakcja ze wskazanego pliku spoza sesji; nie zmienia ``workspace/current/``.
+
+    Użytkownik podaje jawnie wtyczkę (z ``params``), profil i plik logo (tryb ``logo``),
+    a dla wtyczki nieślepej także oryginalny obraz nośny ``cover``.
+
+    Raises:
+        ValueError: Wtyczka nieślepa bez ``cover`` lub wtyczka nie obsługuje profilu.
+        FileNotFoundError: Brak pliku obrazu, logo lub nośnika.
+    """
+    payload_profile = payload_mgr.get_profile(profile)
+    entry = resolve_plugins([plugin], payload_profile)[0]
+    if not entry.info.is_blind and cover is None:
+        raise ValueError(f"Wtyczka nieślepa {entry.info.key!r} wymaga oryginalnego obrazu nośnego (cover).")
+    reference = None if cover is None or entry.info.is_blind else _to_plugin_space(load_image(cover), entry.info)[0]
+    bits, seconds = _extract_one(entry.create(), entry.info, load_image(source), payload_profile, reference)
+    recovered_logo = payload_mgr.bits_to_logo(bits, payload_profile)
+    expected = payload_mgr.logo_to_bits(payload_mgr.load_logo(logo), payload_profile)
+    capacity = _capacity_bits(entry.info, payload_profile)
+    return FileExtraction(
+        plugin=entry.info.key,
+        params=dict(entry.params),
+        profile=payload_profile.name,
+        bits=bits,
+        logo=recovered_logo,
+        capacity_bits=capacity,
+        ber=metrics.ber(expected[:capacity], bits[:capacity]),
+        ncc=metrics.ncc(expected[:capacity], bits[:capacity]),
+        extract_time_s=seconds,
+    )
+
+
+def _embed_one(
+    plugin: BasePlugin, info: PluginInfo, cover_rgb: np.ndarray, payload_bits: np.ndarray
+) -> tuple[np.ndarray, float]:
+    plugin_input, chroma = _to_plugin_space(cover_rgb, info)
+    start = time.perf_counter()
+    marked = plugin.embed(plugin_input, payload_bits)
+    seconds = time.perf_counter() - start
+    _require_plugin_image(marked, plugin_input.shape, info)
+    return (marked if chroma is None else merge_luminance(marked, chroma)), seconds
+
+
+def _extract_one(
+    plugin: BasePlugin,
+    info: PluginInfo,
+    image_rgb: np.ndarray,
+    profile: PayloadProfile,
+    reference: np.ndarray | None,
+) -> tuple[np.ndarray, float]:
+    plugin_input, _ = _to_plugin_space(image_rgb, info)
+    start = time.perf_counter()
+    bits = plugin.extract(plugin_input, expected_length=profile.n_bits, reference_image=reference)
+    seconds = time.perf_counter() - start
+    return np.asarray(bits), seconds
+
+
+def _to_plugin_space(image_rgb: np.ndarray, info: PluginInfo) -> tuple[np.ndarray, np.ndarray | None]:
+    if info.uses_luminance:
+        return split_luminance(image_rgb)
+    return image_rgb, None
+
+
+def _require_plugin_image(marked: Any, expected_shape: tuple[int, ...], info: PluginInfo) -> None:
+    if not isinstance(marked, np.ndarray) or marked.dtype != np.uint8 or marked.shape != expected_shape:
+        description = f"{type(marked).__name__} {getattr(marked, 'dtype', '')} {getattr(marked, 'shape', '')}"
+        raise TypeError(f"Wtyczka {info.key!r}: embed() musi zwrócić uint8 {expected_shape}, otrzymano: {description}.")
+
+
+def _session_reference(
+    combination: _Combination, cache: dict[tuple[str, bool], np.ndarray], workspace: Path
+) -> np.ndarray:
+    key = (combination.image_stem, combination.plugin.info.uses_luminance)
+    if key not in cache:
+        cover = _load_cover(combination, workspace)
+        cache[key] = _to_plugin_space(cover, combination.plugin.info)[0]
+    return cache[key]
+
+
+def _load_cover(combination: _Combination, workspace: Path) -> np.ndarray:
+    return load_image(storage_mgr.stage_dir(COVER_STAGE, workspace) / f"{combination.image_stem}{storage_mgr.IMAGE_SUFFIX}")
+
+
+def _embedding_quality(combination: _Combination, workspace: Path) -> tuple[float, float]:
+    cover = _load_cover(combination, workspace)
+    embedded_path = storage_mgr.stage_dir(EMBEDDED_STAGE, workspace) / f"{combination.embedded_stem}{storage_mgr.IMAGE_SUFFIX}"
+    embedded = load_image(embedded_path)
+    return metrics.psnr(cover, embedded), metrics.ssim(cover, embedded)
+
+
+def _read_extracted_bits(path: Path, profile: PayloadProfile) -> np.ndarray:
+    logo = payload_mgr.load_logo(path)
+    if logo.shape != (profile.side, profile.side):
+        raise ValueError(f"Odzyskane logo {path.name} ma kształt {logo.shape}, oczekiwano {(profile.side, profile.side)}.")
+    return (logo >= LOGO_BIT_THRESHOLD).astype(np.uint8).ravel()
+
+
+def _result_row(
+    combination: _Combination,
+    profile: PayloadProfile,
+    payload: PayloadSpec,
+    quality: tuple[float, float],
+    reference_bits: np.ndarray,
+    extracted_bits: np.ndarray,
+    timings: Mapping[str, Mapping[str, float]],
+) -> dict[str, Any]:
+    psnr_db, ssim_value = quality
+    capacity = _capacity_bits(combination.plugin.info, profile)
+    ber_value = metrics.ber(reference_bits[:capacity], extracted_bits[:capacity])
+    ncc_value = metrics.ncc(reference_bits[:capacity], extracted_bits[:capacity])
+    thresholds = metrics.evaluate_thresholds(psnr_db, ssim_value, ber_value, ncc_value, combination.attack_label)
+    return {
+        "image": combination.image_name,
+        "plugin": combination.plugin.info.key,
+        "params": combination.plugin.params_json,
+        "profile": profile.name,
+        "payload": payload.label,
+        "attack": combination.attack_label,
+        "attack_params": storage_mgr.cascade_params_json(combination.cascade),
+        "capacity_bits": capacity,
+        "bpp": capacity / (COVER_SIZE * COVER_SIZE),
+        "psnr": psnr_db,
+        "ssim": ssim_value,
+        "ber": ber_value,
+        "ncc": ncc_value,
+        "embed_time_s": timings.get(EMBED_TIMES_KEY, {}).get(combination.embedded_stem, float("nan")),
+        "extract_time_s": timings.get(EXTRACT_TIMES_KEY, {}).get(combination.extracted_stem, float("nan")),
+        "passed": thresholds.passed,
+    }
+
+
+def _capacity_bits(info: PluginInfo, profile: PayloadProfile) -> int:
+    return min(profile.n_bits, info.max_capacity_bits)
+
+
+def _session_combinations(manifest: Mapping[str, Any]) -> list[_Combination]:
+    entries = [_manifest_plugin_entry(plugin) for plugin in manifest["plugins"]]
+    cascades: list[attack_mgr.Cascade] = [(), *resolve_cascades(_manifest_cascades(manifest))]
+    return [
+        _Combination(Path(image).name, entry, cascade)
+        for image in manifest["images"]
+        for entry in entries
+        for cascade in cascades
+    ]
+
+
+def _manifest_plugin_entry(plugin: Mapping[str, Any]) -> PluginEntry:
+    info = get_plugin(plugin["path"])
+    return PluginEntry(info, resolve_plugin_params(info, plugin["params"]))
+
+
+def _manifest_cascades(manifest: Mapping[str, Any]) -> list[list[attack_mgr.AttackStep]]:
+    return [[(step["name"], step["params"]) for step in cascade] for cascade in manifest.get("attacks", [])]
+
+
+def _cascade_manifest_entry(cascade: attack_mgr.Cascade) -> list[dict[str, Any]]:
+    return [{"name": name, "params": dict(params)} for name, params in cascade]
+
+
+def _mark_stage_done(manifest: dict[str, Any], stage: str) -> None:
+    position = STAGE_ORDER.index(stage)
+    earlier = [done for done in manifest.get("stages_done", []) if STAGE_ORDER.index(done) < position]
+    manifest["stages_done"] = [*earlier, stage]
+
+
+def _read_manifest_if_present(session: Path) -> dict[str, Any] | None:
+    if not storage_mgr.manifest_path(session).is_file():
+        return None
+    return storage_mgr.read_manifest(session)
+
+
+def _analysis_mode(mode: str | None, images: Sequence[Path]) -> str:
+    if mode is None:
+        return MODE_SINGLE if len(images) == 1 else MODE_BENCHMARK
+    if mode == MODE_SINGLE and len(images) != 1:
+        raise ValueError(f"Analiza pojedyncza wymaga jednego obrazu, otrzymano: {len(images)}.")
+    return mode
+
+
+def _progress_span(callback: ProgressCallback | None, start: int, span: int, total: int) -> ProgressCallback | None:
+    """Przelicza postęp etapu ``(done, stage_total)`` na wspólną skalę ``(start + część span, total)``.
+
+    Etap może mieć mniej jednostek niż przewidziano (np. pominięte nieudane osadzenia),
+    dlatego postęp jest skalowany proporcjonalnie, a nie dodawany wprost.
+    """
+    if callback is None:
+        return None
+
+    def report(done: int, stage_total: int) -> None:
+        share = span if stage_total == 0 else round(span * done / stage_total)
+        callback(start + share, total)
+
+    return report
+
+
+def _record_error(report: StageReport, error: Exception, context: Mapping[str, Any], workspace: Path) -> None:
+    storage_mgr.log_error(error, context, workspace)
+    where = ", ".join(f"{key}={value}" for key, value in context.items() if key != "stage")
+    report.errors.append(f"[{context.get('stage', report.stage)}] {where}: {type(error).__name__}: {error}")
+
+
+def _plugin_files() -> list[Path]:
+    return sorted(PLUGINS_DIR.glob(f"*/*{PLUGIN_FILE_SUFFIX}"))
+
+
+def _plugin_key(path: Path) -> str:
+    return path.name.removesuffix(PLUGIN_FILE_SUFFIX)
+
+
+def _plugin_path_from_identifier(identifier: str) -> Path:
+    path = Path(identifier)
+    resolved = (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
+    if resolved.parent.parent != PLUGINS_DIR.resolve() or not resolved.name.endswith(PLUGIN_FILE_SUFFIX):
+        raise ValueError(f"Wtyczka musi leżeć w plugins/<podkatalog>/ i pasować do *{PLUGIN_FILE_SUFFIX}: {identifier}")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Nie znaleziono pliku wtyczki: {identifier}")
+    return resolved
+
+
+def _load_plugin_file(path: Path) -> PluginInfo:
+    module = _import_plugin_module(path)
+    config = getattr(module, PLUGIN_CONFIG_NAME, None)
+    plugin_class = getattr(module, PLUGIN_CLASS_NAME, None)
+    if not isinstance(config, dict):
+        raise TypeError(f"{_display_path(path)}: brak słownika {PLUGIN_CONFIG_NAME}.")
+    missing = [key for key in REQUIRED_CONFIG_KEYS if key not in config]
+    if missing:
+        raise KeyError(f"{_display_path(path)}: {PLUGIN_CONFIG_NAME} nie zawiera kluczy {missing}.")
+    if not (isinstance(plugin_class, type) and issubclass(plugin_class, BasePlugin)):
+        raise TypeError(f"{_display_path(path)}: brak klasy {PLUGIN_CLASS_NAME} dziedziczącej po BasePlugin.")
+    return PluginInfo(key=_plugin_key(path), path=_display_path(path), config=config, plugin_class=plugin_class)
+
+
+def _import_plugin_module(path: Path) -> ModuleType:
+    dotted_name = ".".join(path.resolve().relative_to(PROJECT_ROOT).with_suffix("").parts)
+    return importlib.import_module(dotted_name)
+
+
+def _split_plugin_request(request: PluginRequest) -> tuple[str, Mapping[str, Any]]:
+    if isinstance(request, str):
+        return request, {}
+    if isinstance(request, Mapping):
+        identifier = request.get("path") or request.get("plugin")
+        if not isinstance(identifier, str):
+            raise ValueError(f"Pozycja kolejki musi zawierać klucz 'path' lub 'plugin': {request!r}.")
+        return identifier, request.get("params") or {}
+    identifier, overrides = request
+    return identifier, overrides or {}
+
+
+def _coerce_plugin_param(plugin_key: str, name: str, value: Any, spec: Mapping[str, Any]) -> Any:
+    label = f"{plugin_key}.{name}"
+    coerced = _coerce_to_declared_type(label, value, spec["type"])
+    if "choices" in spec and coerced not in spec["choices"]:
+        raise ValueError(f"Parametr {label} musi być jedną z wartości {list(spec['choices'])}, otrzymano: {coerced!r}.")
+    if "min" in spec and coerced < spec["min"]:
+        raise ValueError(f"Parametr {label} musi być ≥ {spec['min']}, otrzymano: {coerced!r}.")
+    if "max" in spec and coerced > spec["max"]:
+        raise ValueError(f"Parametr {label} musi być ≤ {spec['max']}, otrzymano: {coerced!r}.")
+    return coerced
+
+
+def _coerce_to_declared_type(label: str, value: Any, declared_type: str) -> Any:
+    try:
+        if declared_type == "bool":
+            return _coerce_bool(value)
+        if declared_type == "int":
+            return _coerce_int(value)
+        if declared_type == "float":
+            if isinstance(value, bool):
+                raise ValueError
+            return float(value)
+        if declared_type == "str":
+            return str(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Parametr {label} musi być typu {declared_type}, otrzymano: {value!r}.") from error
+    raise ValueError(f"Parametr {label} ma nieobsługiwany typ {declared_type!r} w PLUGIN_CONFIG.")
+
+
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower() == "true"
+    raise ValueError
+
+
+def _coerce_int(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError
+    as_float = float(value)
+    if not as_float.is_integer():
+        raise ValueError
+    return int(as_float)
+
+
+def _parse_attack_step(step: str) -> attack_mgr.AttackStep:
+    name, _, raw_params = step.strip().partition(ATTACK_NAME_SEPARATOR)
+    if not name:
+        raise ValueError(f"Pusty krok w specyfikacji ataku: {step!r}.")
+    params: dict[str, str] = {}
+    for assignment in filter(None, (part.strip() for part in raw_params.split(ATTACK_PARAM_SEPARATOR))):
+        key, separator, value = assignment.partition(ATTACK_VALUE_SEPARATOR)
+        if not separator or not key.strip():
+            raise ValueError(f"Parametr ataku musi mieć postać nazwa=wartość, otrzymano: {assignment!r}.")
+        params[key.strip()] = value.strip()
+    return name.strip(), params
+
+
+def _display_path(path: Path) -> str:
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(PROJECT_ROOT).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
+def _from_stored_path(stored: str) -> Path:
+    path = Path(stored)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def _empty_results() -> pd.DataFrame:
+    return pd.DataFrame(columns=list(RESULT_COLUMNS))

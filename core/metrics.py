@@ -1,0 +1,158 @@
+"""Metryki niewidoczności i odporności, progi robocze oraz raport zbiorczy.
+
+Specyfikacja: ``03_TOOLS_AND_ENV.md`` §3.1 (definicje), §3.2 (progi) oraz
+``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``). PSNR i SSIM liczone
+są na obrazach RGB ``uint8``, BER i NCC na wektorach bitów ``{0, 1}``.
+"""
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from skimage.metrics import peak_signal_noise_ratio, structural_similarity
+
+PIXEL_DATA_RANGE: int = 255
+
+PSNR_MIN_DB: float = 38.0
+SSIM_MIN: float = 0.95
+BER_MAX_ATTACKED: float = 0.15
+BER_MAX_UNATTACKED: float = 0.01
+NCC_MIN: float = 0.85
+
+NO_ATTACK: str = "none"
+
+SUMMARY_GROUP_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payload", "attack", "attack_params")
+SUMMARY_VALUE_COLUMNS: tuple[str, ...] = ("psnr", "ssim", "ber", "ncc", "embed_time_s", "extract_time_s")
+SUMMARY_STATISTICS: tuple[str, ...] = ("mean", "std")
+SUMMARY_COUNT_COLUMN: str = "n"
+
+
+@dataclass(frozen=True)
+class ThresholdResult:
+    """Wynik oceny progów roboczych dla jednego wiersza ``results.csv``."""
+
+    psnr_ok: bool
+    ssim_ok: bool
+    ber_ok: bool
+    ncc_ok: bool
+
+    @property
+    def passed(self) -> bool:
+        """Wartość kolumny ``passed``: spełnienie wszystkich progów naraz."""
+        return self.psnr_ok and self.ssim_ok and self.ber_ok and self.ncc_ok
+
+
+def psnr(cover: np.ndarray, watermarked: np.ndarray) -> float:
+    """PSNR w dB między nośnikiem a obrazem ze znakiem, liczony na RGB.
+
+    Dla obrazów identycznych (MSE = 0) zwraca ``inf``.
+
+    Raises:
+        TypeError: Obraz nie jest ``np.ndarray`` typu ``uint8``.
+        ValueError: Obraz nie jest RGB ``(H, W, 3)`` lub kształty są różne.
+    """
+    _require_rgb_pair(cover, watermarked)
+    if np.array_equal(cover, watermarked):
+        return float("inf")
+    return float(peak_signal_noise_ratio(cover, watermarked, data_range=PIXEL_DATA_RANGE))
+
+
+def ssim(cover: np.ndarray, watermarked: np.ndarray) -> float:
+    """SSIM między nośnikiem a obrazem ze znakiem, liczony na RGB z uśrednieniem kanałów.
+
+    Raises:
+        TypeError: Obraz nie jest ``np.ndarray`` typu ``uint8``.
+        ValueError: Obraz nie jest RGB ``(H, W, 3)`` lub kształty są różne.
+    """
+    _require_rgb_pair(cover, watermarked)
+    return float(structural_similarity(cover, watermarked, channel_axis=2, data_range=PIXEL_DATA_RANGE))
+
+
+def ber(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> float:
+    """Bitowa stopa błędów ``(1/K) · Σ [w_i ≠ w'_i]``.
+
+    Raises:
+        ValueError: Wektory puste, o różnej długości lub z wartościami spoza ``{0, 1}``.
+    """
+    w, w_prime = _require_bit_pair(reference_bits, extracted_bits)
+    return float(np.mean(w != w_prime))
+
+
+def ncc(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> float:
+    """Znormalizowana korelacja ``Σ w_i·w'_i / sqrt(Σ w_i² · Σ w'_i²)`` na bitach ``{0, 1}``.
+
+    Gdy jeden z wektorów składa się z samych zer, mianownik jest zerowy, a NCC = 0.
+
+    Raises:
+        ValueError: Wektory puste, o różnej długości lub z wartościami spoza ``{0, 1}``.
+    """
+    w, w_prime = (bits.astype(np.float64) for bits in _require_bit_pair(reference_bits, extracted_bits))
+    denominator = float(np.sqrt(np.sum(w * w) * np.sum(w_prime * w_prime)))
+    if denominator == 0.0:
+        return 0.0
+    return float(np.sum(w * w_prime) / denominator)
+
+
+def evaluate_thresholds(psnr_db: float, ssim_value: float, ber_value: float, ncc_value: float, attack: str) -> ThresholdResult:
+    """Ocenia progi robocze z ``03_TOOLS_AND_ENV.md`` §3.2.
+
+    Dla ``attack == "none"`` próg BER zaostrza się do 0.01 (wymóg poprawności metody
+    bez ataku), dla pozostałych wariantów wynosi 0.15.
+    """
+    ber_limit = BER_MAX_UNATTACKED if attack == NO_ATTACK else BER_MAX_ATTACKED
+    return ThresholdResult(
+        psnr_ok=bool(psnr_db >= PSNR_MIN_DB),
+        ssim_ok=bool(ssim_value >= SSIM_MIN),
+        ber_ok=bool(ber_value <= ber_limit),
+        ncc_ok=bool(ncc_value >= NCC_MIN),
+    )
+
+
+def summarize_results(results: pd.DataFrame) -> pd.DataFrame:
+    """Raport zbiorczy: średnia, odchylenie standardowe i liczebność ``n`` w grupach.
+
+    Grupowanie po ``plugin, params, profile, payload, attack, attack_params``. Odchylenie
+    standardowe jest próbkowe (``ddof=1``), bo obrazy zbioru testowego są próbą; dla
+    grupy z ``n = 1`` ma wartość ``NaN``.
+
+    Returns:
+        Ramka z kolumnami grupującymi, kolumnami ``<metryka>_mean`` i ``<metryka>_std``
+        dla PSNR, SSIM, BER, NCC i obu czasów oraz kolumną ``n``.
+
+    Raises:
+        ValueError: Brak wymaganej kolumny ``results.csv``.
+    """
+    group_columns = list(SUMMARY_GROUP_COLUMNS)
+    value_columns = list(SUMMARY_VALUE_COLUMNS)
+    missing = [column for column in group_columns + value_columns if column not in results.columns]
+    if missing:
+        raise ValueError(f"Brak kolumn w wynikach: {', '.join(missing)}.")
+
+    grouped = results.groupby(group_columns, sort=True, dropna=False)
+    statistics = grouped[value_columns].agg(list(SUMMARY_STATISTICS))
+    statistics.columns = [f"{metric}_{statistic}" for metric, statistic in statistics.columns]
+    statistics[SUMMARY_COUNT_COLUMN] = grouped.size()
+    return statistics.reset_index()
+
+
+def _require_rgb_pair(cover: np.ndarray, watermarked: np.ndarray) -> None:
+    for image in (cover, watermarked):
+        if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
+            raise TypeError("Obraz musi być obiektem numpy.ndarray typu uint8.")
+        if image.ndim != 3 or image.shape[2] != 3:
+            raise ValueError(f"Oczekiwano obrazu RGB (H, W, 3), otrzymano: {image.shape}.")
+    if cover.shape != watermarked.shape:
+        raise ValueError(f"Różne kształty obrazów: {cover.shape} i {watermarked.shape}.")
+
+
+def _require_bit_pair(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    w = np.asarray(reference_bits).ravel()
+    w_prime = np.asarray(extracted_bits).ravel()
+    if w.size == 0:
+        raise ValueError("Wektor bitów nie może być pusty.")
+    if w.size != w_prime.size:
+        raise ValueError(f"Różne długości wektorów bitów: {w.size} i {w_prime.size}.")
+    for bits in (w, w_prime):
+        if not np.isin(bits, (0, 1)).all():
+            raise ValueError("Wektor bitów może zawierać wyłącznie wartości 0 i 1.")
+    return w.astype(np.uint8), w_prime.astype(np.uint8)

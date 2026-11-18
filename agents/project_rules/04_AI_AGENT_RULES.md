@@ -1,1 +1,0 @@
-W pliku claude.md

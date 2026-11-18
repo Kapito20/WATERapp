@@ -7,6 +7,8 @@ Pliki spoza tego drzewa nie powstają bez zmiany tego dokumentu i zgody użytkow
 ```text
 WATERapp/
 ├── .gitignore
+├── .gitattributes
+├── LICENSE
 ├── .pre-commit-config.yaml      # Hooki czystości kodu
 ├── requirements.txt             # Jedyne źródło zależności (Python 3.12)
 ├── CLAUDE.md                    # Konstytucja projektu dla agenta
@@ -15,12 +17,20 @@ WATERapp/
 │
 ├── src/                         # Domyślne pliki testowe dla test.py
 │   ├── example.png              # Domyślny obraz nośny (kalibracja siły wtyczek)
-│   └── logo.png                 # Domyślne logo znaku wodnego
+│   ├── logo.png                 # Domyślne logo znaku wodnego
+│   ├── lena_color.png           # Tylko testy deweloperskie (01_PROJECT_ASSUMPTIONS.md §4.5)
+│   └── lena_gray.png            # Tylko testy deweloperskie
 │
 ├── example/                     # Samodzielne demonstracje algorytmów i opis projektu do przeglądu literatury
 │
 ├── agents/
-│   └── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md, instrukcje.md
+│   ├── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md, instrukcje.md
+│   ├── tool/                    # Narzędzia agenta ograniczające zużycie tokenów (CLAUDE.md §2)
+│   │   ├── doc_section.py       # Wybrane sekcje dokumentu zamiast całego pliku
+│   │   ├── check_plugins.py     # test.py dla wszystkich wtyczek, jeden wiersz na przebieg
+│   │   ├── check_docs.py        # Odsyłacze §, usunięte pojęcia, pliki spoza drzewa
+│   │   └── pdf2txt.py           # PDF artykułu -> oczyszczony tekst w agents/scratchpad/
+│   └── scratchpad/              # Pliki robocze agenta (ignorowane przez Git)
 │
 ├── core/                        # SILNIK
 │   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie wtyczek
@@ -68,7 +78,10 @@ WATERapp/
 │       └── app_errors.jsonl     # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
 │
 ├── logs/
-│   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Root Cause | Rozwiązanie
+│   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Problem lub decyzja | Rozwiązanie lub uzasadnienie
+│
+├── docs/
+│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie 7.4), materiał do pracy inżynierskiej
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika
