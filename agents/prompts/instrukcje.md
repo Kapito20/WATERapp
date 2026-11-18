@@ -71,7 +71,7 @@ cel5
  Dopisz testy: embed(), attack(jpeg), extract() jako trzy osobne wywołania dają te same metryki co run(); nowy embed() czyści current/; zapis sesji tworzy saved/<nazwa>/ z 0_cover/; dwie siły tej samej wtyczki nie kolidują nazwami plików; results.csv ma 16 kolumn i wiersz none. Uruchom pytest i pokaż wynik.
 
 cel6
-6.1. Utworzyć `cli/cli_app.py`.
+6.1. Utworzyć `cli/cli_app.py`. [wykonane]
  Przeczytaj 02_ARCHITECTURE.md §2 i §4. Zaimplementuj w Typer dokładnie komendy z celu 6 jako cienkie wywołania core.engine i core.storage_mgr, ze składnią --attack z §2 i opcjami --plugin, --profile, --logo dla pliku spoza sesji; wyniki w tabelach Rich. Zero logiki obliczeniowej w CLI. Weryfikacja: wykonaj potok trzema komendami (embed, attack, extract) oraz komendą run na src/example.png i src/logo.png i porównaj metryki w results.csv.
 
 cel7

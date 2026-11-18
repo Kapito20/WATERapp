@@ -24,7 +24,9 @@ WATERapp/
 ├── example/                     # Samodzielne demonstracje algorytmów i opis projektu do przeglądu literatury
 │
 ├── agents/
-│   ├── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md, instrukcje.md
+│   ├── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md
+│   ├── prompts/
+│   │   └── instrukcje.md        # Cele wymierne i zamknięta lista zadań z promptami
 │   ├── tool/                    # Narzędzia agenta ograniczające zużycie tokenów (CLAUDE.md §2)
 │   │   ├── doc_section.py       # Wybrane sekcje dokumentu zamiast całego pliku
 │   │   ├── check_plugins.py     # test.py dla wszystkich wtyczek, jeden wiersz na przebieg

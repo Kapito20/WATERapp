@@ -5,8 +5,8 @@ Uruchomienie:
     python agents/tool/doc_section.py aplikacja.md D3
     python agents/tool/doc_section.py 02_ARCHITECTURE.md --list
 
-Plik bez ścieżki szukany jest w `agents/project_rules/`, a `CLAUDE.md` w korzeniu
-repozytorium. Identyfikator sekcji to początek tekstu nagłówka Markdown
+Plik bez ścieżki szukany jest w `agents/project_rules/`, potem w `agents/prompts/`
+(`instrukcje.md`), a `CLAUDE.md` w korzeniu repozytorium. Identyfikator sekcji to początek tekstu nagłówka Markdown
 (`### 4.5. DWT-SVD` → `4.5`, `### D3. HiDDeN` → `D3`). Sekcja kończy się przed
 następnym nagłówkiem tego samego lub wyższego poziomu, więc obejmuje podsekcje.
 """
@@ -21,6 +21,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RULES_DIR = PROJECT_ROOT / "agents" / "project_rules"
+PROMPTS_DIR = PROJECT_ROOT / "agents" / "prompts"
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FENCE = re.compile(r"^\s*```")
 
@@ -39,8 +40,8 @@ class Heading:
 
 
 def resolve_document(name: str) -> Path:
-    """Zamienia nazwę dokumentu na ścieżkę: najpierw dosłownie, potem w project_rules i w korzeniu."""
-    for candidate in (Path(name), RULES_DIR / name, PROJECT_ROOT / name):
+    """Zamienia nazwę dokumentu na ścieżkę: dosłownie, w project_rules, w prompts, w korzeniu."""
+    for candidate in (Path(name), RULES_DIR / name, PROMPTS_DIR / name, PROJECT_ROOT / name):
         if candidate.is_file():
             return candidate
     raise FileNotFoundError(f"Nie znaleziono dokumentu: {name}")
