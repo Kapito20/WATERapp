@@ -67,7 +67,7 @@ cel5
  Przeczytaj 02_ARCHITECTURE.md §3. Zaimplementuj zwykłe funkcje: czyszczenie current/, zapis i odczyt manifest.json (z sekcją environment), zapis obrazów etapów według konwencji nazw z hashem parametrów, dopisanie wiersza results.csv (16 kolumn), zapis, lista i usuwanie zapisanych sesji, wpis do app_errors.jsonl. Bez klas abstrakcyjnych. Zmieniaj tylko ten plik.
 5.3. Utworzyć `core/engine.py`. [wykonane]
  Przeczytaj 02_ARCHITECTURE.md §2 i §3 oraz plugin.md §1. Zaimplementuj wykrywanie wtyczek oraz funkcje embed(), attack(), extract(), evaluate(), run() i benchmark() zgodnie z regułami sesji: etap przetwarza cały katalog poprzedniego etapu, wariant none jest oceniany zawsze, obraz referencyjny pochodzi z 0_cover/, benchmark() przyjmuje on_progress. run() i benchmark() składają się wyłącznie z wywołań czterech etapów. Błędy wtyczek zapisuj do app_errors.jsonl, benchmark() kontynuuje. Zmieniaj tylko ten plik.
-5.4. Dopisać testy integracyjne silnika w `tests/test_core.py`.
+5.4. Dopisać testy integracyjne silnika w `tests/test_core.py`. [wykonane]
  Dopisz testy: embed(), attack(jpeg), extract() jako trzy osobne wywołania dają te same metryki co run(); nowy embed() czyści current/; zapis sesji tworzy saved/<nazwa>/ z 0_cover/; dwie siły tej samej wtyczki nie kolidują nazwami plików; results.csv ma 16 kolumn i wiersz none. Uruchom pytest i pokaż wynik.
 
 cel6
