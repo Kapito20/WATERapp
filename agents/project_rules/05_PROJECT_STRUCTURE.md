@@ -26,7 +26,8 @@ WATERapp/
 ├── agents/
 │   ├── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md
 │   ├── prompts/
-│   │   └── instrukcje.md        # Cele wymierne i zamknięta lista zadań z promptami
+│   │   ├── instrukcje.md        # Cele wymierne i zamknięta lista zadań z promptami
+│   │   └── gui.md               # Przewodnik stylu GUI uzupełniany przez użytkownika (zadania 7.1–7.2)
 │   ├── tool/                    # Narzędzia agenta ograniczające zużycie tokenów (CLAUDE.md §2)
 │   │   ├── doc_section.py       # Wybrane sekcje dokumentu zamiast całego pliku
 │   │   ├── check_plugins.py     # test.py dla wszystkich wtyczek, jeden wiersz na przebieg

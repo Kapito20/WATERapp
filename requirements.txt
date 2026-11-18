@@ -19,7 +19,7 @@ torch>=2.2.0                   # Główny silnik tensorowy (wsparcie Python 3.12
 torchvision>=0.17.0            # Transformacje tensorowe dla modeli wizyjnych
 
 # --- GUI (Streamlit, 6 zakładek wywołujących bezpośrednio core.engine) i Wizualizacja ---
-streamlit>=1.32.0              # Interfejs 6 zakładek, pasek postępu benchmarku
+streamlit>=1.46.0              # Interfejs 6 zakładek, pasek postępu benchmarku; od 1.46 config.toml z gui/.streamlit/
 pandas>=2.2.0                  # Odczyt i agregacja results.csv (raport zbiorczy)
 plotly>=5.19.0                 # Interaktywne wykresy w zakładce Dashboard
 
