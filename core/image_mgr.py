@@ -4,9 +4,12 @@ Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §2. Obraz nośny w aplikacji to zaw
 macierz RGB ``uint8`` o kształcie ``(512, 512, 3)``; obraz szary jest powielany do
 trzech równych kanałów, co czyni pomost YCbCr dla niego bezstratnym. Obraz innego
 rozmiaru jest kadrowany centralnie (oba boki ≥ 512) albo najpierw powiększany tak,
-by krótszy bok miał 512 px – proporcje treści nie zmieniają się.
+by krótszy bok miał 512 px – proporcje treści nie zmieniają się. Przy wczytywaniu
+z dysku regułę można zastosować do wskazanego obszaru obrazu (``CropRegion``), tak
+jak do fragmentu w ataku ``cropping``.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,18 +22,38 @@ COVER_SHAPE_Y: tuple[int, int] = (COVER_SIZE, COVER_SIZE)
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm", ".ppm", ".webp"})
 
+# Atrybuty plików zastępczych dostawców chmury (Windows: Phone Link/CrossDevice, OneDrive „tylko online”):
+# FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.
+CLOUD_PLACEHOLDER_ATTRIBUTES: int = 0x1000 | 0x40000 | 0x400000
+
 OPERATION_UNCHANGED: str = "unchanged"
 OPERATION_CROP: str = "crop"
 OPERATION_UPSCALE: str = "upscale"
 UPSCALE_INTERPOLATION: int = cv2.INTER_LINEAR
+THUMBNAIL_INTERPOLATION: int = cv2.INTER_AREA
+
+
+@dataclass(frozen=True)
+class CropRegion:
+    """Obszar ``obraz[y : y + height, x : x + width]`` obrazu pierwotnego w pikselach."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+    def describe(self) -> str:
+        """Obszar w postaci do opisu operacji."""
+        return f"obszar {self.width}x{self.height} px (x={self.x}, y={self.y})"
 
 
 @dataclass(frozen=True)
 class CoverOperation:
     """Operacja sprowadzenia obrazu ``(height, width)`` do 512x512 (``01_PROJECT_ASSUMPTIONS.md`` §2).
 
-    ``scaled_*`` to rozmiar po ewentualnym powiększeniu, a ``top``/``left`` – przesunięcie
-    środkowego kadru 512x512 w obrazie po powiększeniu.
+    Reguła działa na obszarze ``region`` (``None`` – cały obraz). ``scaled_*`` to rozmiar
+    obszaru po ewentualnym powiększeniu, a ``top``/``left`` – przesunięcie środkowego kadru
+    512x512 w obszarze po powiększeniu.
     """
 
     height: int
@@ -40,21 +63,49 @@ class CoverOperation:
     scaled_width: int
     top: int
     left: int
+    region: CropRegion | None = None
 
     @property
     def scale(self) -> float:
-        """Współczynnik powiększenia (1.0 bez skalowania)."""
-        return self.scaled_height / self.height
+        """Współczynnik powiększenia obszaru (1.0 bez skalowania)."""
+        source_height = self.height if self.region is None else self.region.height
+        return self.scaled_height / source_height
 
     def describe(self) -> str:
-        """Opis operacji do podglądu przed wczytaniem pliku: rozmiar pierwotny i wykonane kroki."""
+        """Opis operacji do podglądu przed wczytaniem pliku: rozmiar pierwotny, obszar i wykonane kroki."""
         original = f"{self.width}x{self.height} px"
         if self.kind == OPERATION_UNCHANGED:
             return f"{original}: bez zmian"
+        steps = [] if self.region is None else [self.region.describe()]
         crop = f"kadr środkowy {COVER_SIZE}x{COVER_SIZE} (x={self.left}, y={self.top})"
-        if self.kind == OPERATION_CROP:
-            return f"{original}: {crop}, bez skalowania"
-        return f"{original}: powiększenie ×{self.scale:.3f} do {self.scaled_width}x{self.scaled_height} px, {crop}"
+        if self.kind == OPERATION_UPSCALE:
+            steps += [f"powiększenie ×{self.scale:.3f} do {self.scaled_width}x{self.scaled_height} px", crop]
+        elif (self.scaled_height, self.scaled_width) == COVER_SHAPE_Y:
+            steps.append("bez skalowania")
+        else:
+            steps += [crop, "bez skalowania"]
+        return f"{original}: {', '.join(steps)}"
+
+
+@dataclass(frozen=True)
+class Thumbnail:
+    """Pomniejszony podgląd obrazu pierwotnego do zaznaczania obszaru myszą.
+
+    ``scale_x`` i ``scale_y`` to stosunek boku podglądu do boku obrazu pierwotnego (1.0 bez pomniejszenia).
+    """
+
+    pixels: np.ndarray
+    scale_x: float
+    scale_y: float
+
+    def to_original(self, x_range: Sequence[float], y_range: Sequence[float]) -> tuple[list[float], list[float]]:
+        """Granice zaznaczenia na podglądzie → granice w pikselach obrazu pierwotnego."""
+        # Środek piksela j podglądu odpowiada punktowi (j + 0,5) / skala − 0,5 obrazu pierwotnego;
+        # to samo przekształcenie afiniczne przenosi krawędzie pikseli (j ± 0,5).
+        return (
+            [(value + 0.5) / self.scale_x - 0.5 for value in x_range],
+            [(value + 0.5) / self.scale_y - 0.5 for value in y_range],
+        )
 
 
 def load_image(path: str | Path) -> np.ndarray:
@@ -62,7 +113,7 @@ def load_image(path: str | Path) -> np.ndarray:
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
-        ValueError: Pliku nie da się zdekodować jako obrazu.
+        ValueError: Pliku nie da się zdekodować jako obrazu albo jego zawartość nie jest dostępna lokalnie.
     """
     return to_cover(load_original_rgb(path))
 
@@ -72,31 +123,37 @@ def load_original_rgb(path: str | Path) -> np.ndarray:
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
-        ValueError: Pliku nie da się zdekodować jako obrazu.
+        ValueError: Pliku nie da się zdekodować jako obrazu albo jego zawartość nie jest dostępna
+            lokalnie (plik zastępczy dostawcy chmury).
     """
     return cv2.cvtColor(_decode_image_file(Path(path)), cv2.COLOR_BGR2RGB)
 
 
-def cover_operation(shape: tuple[int, ...]) -> CoverOperation:
+def cover_operation(shape: tuple[int, ...], region: CropRegion | None = None) -> CoverOperation:
     """Wyznacza operację reguły 512x512 dla obrazu o kształcie ``(H, W)`` lub ``(H, W, C)``.
 
-    O wyborze decyduje krótszy bok ``S``: ``S ≥ 512`` – kadr bez skalowania; ``S < 512`` –
-    powiększenie do ``S = 512`` (dłuższy bok ``round(L · 512 / S)``) i kadr. Przesunięcie
-    kadru wynosi ``(bok − 512) // 2``.
+    Reguła działa na obszarze ``region`` obrazu (``None`` – cały obraz). O wyborze decyduje
+    krótszy bok ``S`` obszaru: ``S ≥ 512`` – kadr bez skalowania; ``S < 512`` – powiększenie
+    do ``S = 512`` (dłuższy bok ``round(L · 512 / S)``) i kadr. Przesunięcie kadru wynosi
+    ``(bok − 512) // 2``.
 
     Raises:
-        ValueError: Kształt ma mniej niż dwa wymiary albo zerowy bok.
+        ValueError: Kształt ma mniej niż dwa wymiary albo zerowy bok; obszar nie ma dodatnich
+            wymiarów albo wychodzi poza obraz.
     """
     if len(shape) < 2 or min(shape[:2]) < 1:
         raise ValueError(f"Oczekiwano kształtu obrazu (H, W[, C]) o dodatnich bokach, otrzymano: {shape}.")
     height, width = int(shape[0]), int(shape[1])
-    shorter = min(height, width)
+    if region is not None:
+        _require_region_inside(region, height, width)
+    source_height, source_width = (height, width) if region is None else (region.height, region.width)
+    shorter = min(source_height, source_width)
     if shorter >= COVER_SIZE:
-        scaled_height, scaled_width = height, width
+        scaled_height, scaled_width = source_height, source_width
     else:
-        scaled_height = _scaled_side(height, shorter)
-        scaled_width = _scaled_side(width, shorter)
-    if (height, width) == COVER_SHAPE_Y:
+        scaled_height = _scaled_side(source_height, shorter)
+        scaled_width = _scaled_side(source_width, shorter)
+    if (height, width) == COVER_SHAPE_Y and (source_height, source_width) == COVER_SHAPE_Y:
         kind = OPERATION_UNCHANGED
     elif shorter >= COVER_SIZE:
         kind = OPERATION_CROP
@@ -110,24 +167,50 @@ def cover_operation(shape: tuple[int, ...]) -> CoverOperation:
         scaled_width=scaled_width,
         top=(scaled_height - COVER_SIZE) // 2,
         left=(scaled_width - COVER_SIZE) // 2,
+        region=region,
     )
 
 
-def to_cover(image: np.ndarray) -> np.ndarray:
+def to_cover(image: np.ndarray, region: CropRegion | None = None) -> np.ndarray:
     """Sprowadza obraz szary ``(H, W)`` lub RGB ``(H, W, 3)`` do nośnika RGB 512x512 regułą z §2.
 
-    Operację opisuje ``cover_operation``. Wejście nie jest modyfikowane.
+    Przy podanym ``region`` reguła działa na fragmencie ``obraz[y : y + height, x : x + width]``,
+    jak fragment w ataku ``cropping``. Operację opisuje ``cover_operation``. Wejście nie jest
+    modyfikowane.
 
     Raises:
         TypeError: Obraz nie jest ``np.ndarray`` typu ``uint8``.
-        ValueError: Kształt nie odpowiada obrazowi szaremu ani RGB.
+        ValueError: Kształt nie odpowiada obrazowi szaremu ani RGB albo obszar wychodzi poza obraz.
     """
     rgb = _as_rgb(image)
-    operation = cover_operation(rgb.shape)
+    operation = cover_operation(rgb.shape, region)
+    if region is not None:
+        rgb = rgb[region.y : region.y + region.height, region.x : region.x + region.width]
     if operation.kind == OPERATION_UPSCALE:
         rgb = cv2.resize(rgb, (operation.scaled_width, operation.scaled_height), interpolation=UPSCALE_INTERPOLATION)
     window = rgb[operation.top : operation.top + COVER_SIZE, operation.left : operation.left + COVER_SIZE]
     return window.copy()
+
+
+def thumbnail(image: np.ndarray, max_side: int) -> Thumbnail:
+    """Podgląd obrazu pierwotnego o dłuższym boku ≤ ``max_side`` (``cv2.INTER_AREA``) do zaznaczania obszaru.
+
+    Obraz mieszczący się w limicie jest zwracany bez zmian (skala 1.0). Podgląd służy wyłącznie
+    do wyświetlenia; obszar jest wycinany z obrazu pierwotnego (``Thumbnail.to_original``).
+
+    Raises:
+        ValueError: ``max_side`` nie jest dodatni albo kształt nie odpowiada obrazowi.
+    """
+    if max_side < 1:
+        raise ValueError(f"Limit boku podglądu musi być dodatni, otrzymano: {max_side}.")
+    height, width = image.shape[:2]
+    longer = max(height, width)
+    if longer <= max_side:
+        return Thumbnail(image, 1.0, 1.0)
+    preview_width = max(1, round(width * max_side / longer))
+    preview_height = max(1, round(height * max_side / longer))
+    pixels = cv2.resize(image, (preview_width, preview_height), interpolation=THUMBNAIL_INTERPOLATION)
+    return Thumbnail(pixels, preview_width / width, preview_height / height)
 
 
 def split_luminance(cover_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -191,8 +274,33 @@ def _decode_image_file(path: Path) -> np.ndarray:
     raw = np.fromfile(path, dtype=np.uint8)
     bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
     if bgr is None:
+        if _is_unavailable_locally(path, raw):
+            raise ValueError(
+                "Zawartość pliku nie jest dostępna lokalnie (plik zastępczy dostawcy chmury, np. Phone Link "
+                f"albo OneDrive, którego nie pobrano) – skopiuj plik na dysk lokalny: {path}"
+            )
         raise ValueError(f"Plik nie jest obsługiwanym obrazem (dekodowanie nie powiodło się): {path}")
     return bgr
+
+
+def _is_unavailable_locally(path: Path, raw: np.ndarray) -> bool:
+    # Gdy dostawca chmury nie działa, odczyt pliku zastępczego zwraca same zera o rozmiarze oryginału
+    # zamiast błędu systemu plików; atrybuty istnieją tylko na Windows.
+    attributes = getattr(path.stat(), "st_file_attributes", 0)
+    return bool(attributes & CLOUD_PLACEHOLDER_ATTRIBUTES) or (raw.size > 0 and not raw.any())
+
+
+def _require_region_inside(region: CropRegion, height: int, width: int) -> None:
+    values = (region.x, region.y, region.width, region.height)
+    if any(isinstance(value, bool) or not isinstance(value, (int, np.integer)) for value in values):
+        raise ValueError(f"Obszar musi mieć całkowite x, y, width, height, otrzymano: {region}.")
+    if region.width < 1 or region.height < 1:
+        raise ValueError(f"Obszar musi mieć dodatnie wymiary, otrzymano: {region.width}x{region.height}.")
+    if region.x < 0 or region.y < 0 or region.x + region.width > width or region.y + region.height > height:
+        raise ValueError(
+            f"Obszar (x={region.x}, y={region.y}, width={region.width}, height={region.height}) "
+            f"musi mieścić się w obrazie {width}x{height}."
+        )
 
 
 def _scaled_side(side: int, shorter: int) -> int:

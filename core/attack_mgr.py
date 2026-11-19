@@ -4,7 +4,9 @@ Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §4.3. Każdy atak to funkcja
 ``ndarray -> ndarray`` działająca w RAM: przyjmuje obraz ``uint8`` o kształcie
 ``(512, 512)`` lub ``(512, 512, 3)`` (RGB) i zwraca obraz o tym samym kształcie
 i typie. Ataki losowe są deterministyczne dzięki jawnemu parametrowi ``seed``.
-Kaskada to lista kroków ``(nazwa, parametry)`` wykonywanych po kolei.
+Kaskada to lista kroków ``(nazwa, parametry)`` wykonywanych po kolei;
+``cascade_steps`` zwraca obraz po każdym kroku (łańcuch kaskady w GUI).
+Parametry liczbowe są walidowane w ``resolve_params`` według ``PARAM_RANGES``.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -15,7 +17,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from core.image_mgr import COVER_SHAPE_RGB, COVER_SHAPE_Y, COVER_SIZE
+from core.image_mgr import COVER_SHAPE_RGB, COVER_SHAPE_Y, COVER_SIZE, to_cover
 
 AttackParams = Mapping[str, Any]
 AttackStep = tuple[str, AttackParams]
@@ -30,14 +32,31 @@ class AttackSpec:
     defaults: Mapping[str, Any]
 
 
+SEED_RANGE: tuple[int, int] = (0, 2**31 - 1)
+KERNEL_RANGE: tuple[int, int] = (1, 31)
+ODD_PARAMS: frozenset[str] = frozenset({"kernel"})
+
 PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType(
     {
         "jpeg": MappingProxyType({"quality": (1, 100)}),
-        "salt_pepper": MappingProxyType({"amount": (0.0, 1.0)}),
-        "cropping": MappingProxyType({"fraction": (0.0, 1.0)}),
+        "gaussian_noise": MappingProxyType({"sigma": (0.0, 50.0), "seed": SEED_RANGE}),
+        "salt_pepper": MappingProxyType({"amount": (0.0, 1.0), "seed": SEED_RANGE}),
+        "gaussian_blur": MappingProxyType({"kernel": KERNEL_RANGE}),
+        "median": MappingProxyType({"kernel": KERNEL_RANGE}),
+        "rotation": MappingProxyType({"angle": (-180.0, 180.0)}),
+        "scaling": MappingProxyType({"factor": (0.1, 2.0)}),
+        "cropping": MappingProxyType(
+            {
+                "x": (0, COVER_SIZE - 1),
+                "y": (0, COVER_SIZE - 1),
+                "width": (0, COVER_SIZE),
+                "height": (0, COVER_SIZE),
+                "fraction": (0.0, 1.0),
+            }
+        ),
     }
 )
-"""Domknięte zakresy ``(min, max)`` parametrów ataków z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
+"""Domknięte zakresy ``(min, max)`` wszystkich parametrów liczbowych ataków z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
 
 
 def jpeg(image: np.ndarray, quality: int = 75) -> np.ndarray:
@@ -119,20 +138,35 @@ def scaling(image: np.ndarray, factor: float = 0.5) -> np.ndarray:
     return cv2.resize(scaled, (COVER_SIZE, COVER_SIZE), interpolation=_resize_interpolation(scaled_size, COVER_SIZE))
 
 
-def cropping(image: np.ndarray, fraction: float = 0.1) -> np.ndarray:
-    """Wyzerowanie brzegu obejmującego ułamek ``fraction`` powierzchni obrazu (rozmiar zachowany).
+def cropping(
+    image: np.ndarray,
+    x: int = 0,
+    y: int = 0,
+    width: int = 0,
+    height: int = 0,
+    oracle_resync: bool = False,
+    fraction: float = 0.1,
+) -> np.ndarray:
+    """Fragment ``obraz[y : y + height, x : x + width]`` jako nowy obraz (zrzut ekranu fragmentu).
 
-    Zachowany jest centralny kwadrat o boku ``512 * sqrt(1 - fraction)``, więc
-    ``fraction`` jest udziałem utraconej powierzchni, a położenie treści się nie zmienia.
+    Fragment jest sprowadzany do 512x512 regułą ``image_mgr.to_cover``. Przy
+    ``oracle_resync=True`` fragment zostaje w pierwotnym położeniu na wyzerowanym tle.
+    Pusty obszar (``width = height = 0``) oznacza wariant ``fraction``: wyzerowany brzeg
+    obejmujący ułamek ``fraction`` powierzchni, rozmiar i położenie treści zachowane.
     """
     _require_attack_input(image)
-    _require_float_in_range("fraction", fraction, *PARAM_RANGES["cropping"]["fraction"])
-    kept_side = round(COVER_SIZE * np.sqrt(1.0 - fraction))
-    border = (COVER_SIZE - kept_side) // 2
-    attacked = np.zeros_like(image)
-    kept = slice(border, border + kept_side)
-    attacked[kept, kept] = image[kept, kept]
-    return attacked
+    if not isinstance(oracle_resync, bool):
+        raise TypeError(f"Parametr oracle_resync musi być typu bool, otrzymano: {oracle_resync!r}.")
+    _require_crop_region(x, y, width, height)
+    if width == 0:
+        _require_float_in_range("fraction", fraction, *PARAM_RANGES["cropping"]["fraction"])
+        return _zero_border(image, fraction)
+    region = (slice(y, y + height), slice(x, x + width))
+    if oracle_resync:
+        attacked = np.zeros_like(image)
+        attacked[region] = image[region]
+        return attacked
+    return _fragment_as_image(image[region])
 
 
 ATTACKS: Mapping[str, AttackSpec] = MappingProxyType(
@@ -144,7 +178,12 @@ ATTACKS: Mapping[str, AttackSpec] = MappingProxyType(
         "median": AttackSpec(median, MappingProxyType({"kernel": 3})),
         "rotation": AttackSpec(rotation, MappingProxyType({"angle": 5.0, "oracle_resync": False})),
         "scaling": AttackSpec(scaling, MappingProxyType({"factor": 0.5})),
-        "cropping": AttackSpec(cropping, MappingProxyType({"fraction": 0.1})),
+        "cropping": AttackSpec(
+            cropping,
+            MappingProxyType(
+                {"x": 0, "y": 0, "width": 0, "height": 0, "oracle_resync": False, "fraction": 0.1}
+            ),
+        ),
     }
 )
 
@@ -158,11 +197,13 @@ def resolve_params(name: str, overrides: AttackParams | None = None) -> dict[str
     """Zwraca komplet parametrów ataku: domyślne nadpisane przez ``overrides``.
 
     Wartości tekstowe (np. z CLI) są rzutowane na typ wartości domyślnej;
-    ``"true"`` i ``"false"`` dla parametrów logicznych. Wynik trafia do manifestu ataków.
+    ``"true"`` i ``"false"`` dla parametrów logicznych. Wartości liczbowe muszą należeć
+    do ``PARAM_RANGES``. Wynik trafia do manifestu ataków.
 
     Raises:
         KeyError: Nieznana nazwa ataku lub parametru.
-        ValueError: Wartości nie da się rzutować na typ parametru.
+        ValueError: Wartości nie da się rzutować na typ parametru, wartość spoza zakresu,
+            parzyste ``kernel`` albo obszar ``cropping`` poza obrazem.
     """
     defaults = _get_spec(name).defaults
     unknown = set(overrides or {}) - set(defaults)
@@ -171,6 +212,7 @@ def resolve_params(name: str, overrides: AttackParams | None = None) -> dict[str
     resolved = dict(defaults)
     for param_name, value in (overrides or {}).items():
         resolved[param_name] = _coerce(param_name, value, defaults[param_name])
+    _validate_params(name, resolved)
     return resolved
 
 
@@ -185,12 +227,42 @@ def apply_cascade(image: np.ndarray, cascade: Cascade) -> np.ndarray:
     Raises:
         ValueError: Kaskada jest pusta.
     """
+    return cascade_steps(image, cascade)[-1]
+
+
+def cascade_steps(image: np.ndarray, cascade: Cascade) -> list[np.ndarray]:
+    """Obraz po każdym kroku kaskady; ostatni element jest równy ``apply_cascade(image, cascade)``.
+
+    Raises:
+        ValueError: Kaskada jest pusta.
+    """
     if not cascade:
         raise ValueError("Kaskada ataków nie może być pusta.")
+    steps: list[np.ndarray] = []
     attacked = image
     for name, params in cascade:
         attacked = apply_attack(attacked, name, params)
-    return attacked
+        steps.append(attacked)
+    return steps
+
+
+def region_from_box(
+    x_range: Sequence[float], y_range: Sequence[float], shape: tuple[int, int] = COVER_SHAPE_Y
+) -> dict[str, int]:
+    """Prostokąt zaznaczenia z wykresu → parametry ``x``, ``y``, ``width``, ``height`` obszaru.
+
+    ``x_range`` i ``y_range`` to granice zaznaczenia w pikselach (w dowolnej kolejności).
+    Granice są zaokrąglane do całkowitych i przycinane do obrazu o kształcie ``shape``
+    ``(height, width)``: domyślnie siatka 512x512 ataku ``cropping``, przy wczytywaniu
+    z dysku – obraz pierwotny. Zaznaczenie całkowicie poza obrazem daje obszar pusty
+    (w ataku ``cropping`` wariant ``fraction``).
+    """
+    height, width = shape
+    left, right = _clipped_span(x_range, width)
+    top, bottom = _clipped_span(y_range, height)
+    if right <= left or bottom <= top:
+        return {"x": 0, "y": 0, "width": 0, "height": 0}
+    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
 
 
 def _get_spec(name: str) -> AttackSpec:
@@ -226,6 +298,46 @@ def _coerce_int(param_name: str, value: Any) -> int:
     if isinstance(value, bool) or not as_float.is_integer():
         raise ValueError(f"Parametr {param_name} musi być liczbą całkowitą, otrzymano: {value!r}.")
     return int(as_float)
+
+
+def _validate_params(name: str, params: Mapping[str, Any]) -> None:
+    for param_name, (low, high) in PARAM_RANGES.get(name, {}).items():
+        value = params[param_name]
+        if not low <= value <= high:
+            raise ValueError(f"Parametr {name}.{param_name} musi należeć do [{low}, {high}], otrzymano: {value!r}.")
+        if param_name in ODD_PARAMS and value % 2 == 0:
+            raise ValueError(f"Parametr {name}.{param_name} musi być liczbą nieparzystą, otrzymano: {value!r}.")
+    if name == "cropping":
+        _require_crop_region(params["x"], params["y"], params["width"], params["height"])
+
+
+def _clipped_span(bounds: Sequence[float], limit: int) -> tuple[int, int]:
+    low, high = sorted(bounds)
+    return int(np.clip(round(low), 0, limit)), int(np.clip(round(high), 0, limit))
+
+
+def _zero_border(image: np.ndarray, fraction: float) -> np.ndarray:
+    # Zachowany centralny kwadrat ma bok 512·sqrt(1 − fraction), więc fraction to udział utraconej powierzchni.
+    kept_side = round(COVER_SIZE * np.sqrt(1.0 - fraction))
+    border = (COVER_SIZE - kept_side) // 2
+    attacked = np.zeros_like(image)
+    kept = slice(border, border + kept_side)
+    attacked[kept, kept] = image[kept, kept]
+    return attacked
+
+
+def _fragment_as_image(fragment: np.ndarray) -> np.ndarray:
+    cover = to_cover(fragment)
+    return cover[:, :, 0].copy() if fragment.ndim == 2 else cover
+
+
+def _require_crop_region(x: int, y: int, width: int, height: int) -> None:
+    if (width == 0) != (height == 0):
+        raise ValueError(f"Obszar cropping wymaga width i height obu zerowych albo obu dodatnich, otrzymano: {width}x{height}.")
+    if x < 0 or y < 0 or width < 0 or height < 0 or x + width > COVER_SIZE or y + height > COVER_SIZE:
+        raise ValueError(
+            f"Obszar cropping (x={x}, y={y}, width={width}, height={height}) musi mieścić się w obrazie {COVER_SIZE}x{COVER_SIZE}."
+        )
 
 
 def _rotate(image: np.ndarray, angle: float) -> np.ndarray:

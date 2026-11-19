@@ -1,4 +1,4 @@
-"""Zakładka Attacks: etap attack – obrazy z 1_embedded/ × ataki i kaskady → 2_attacked/.
+"""Zakładka Distortion (dawne Attacks): etap attack – obrazy z 1_embedded/ × ataki i kaskady → 2_attacked/.
 
 Odpowiednik CLI: ``attack`` (także ``attack --file``; ``02_ARCHITECTURE.md`` §4), funkcja silnika
 ``engine.attack()``. Zamknięta lista 8 ataków: ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
@@ -17,7 +17,7 @@ from gui import views as ui
 def render() -> None:
     """Układ studia: kreator ataków (1/3) | podgląd degradacji (2/3)."""
     ui.page_header(
-        "Attacks – Studio degradacji i ataków",
+        "Distortion – Studio ataków i zniekształceń",
         "Etap attack poddaje każdy obraz z 1_embedded/ każdemu atakowi lub kaskadzie z listy i zapisuje wyniki "
         "w 2_attacked/.",
     )
@@ -26,7 +26,7 @@ def render() -> None:
         _render_builder()
     with preview_column:
         if _render_preview():
-            st.page_link("views/extraction.py", label="Przejdź do zakładki Extraction", icon=":material/arrow_forward:")
+            st.page_link("views/extraction.py", label="Przejdź do zakładki Extraction")
 
 
 def _render_builder() -> None:

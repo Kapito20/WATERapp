@@ -41,6 +41,7 @@ WATERapp/
 │   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
 │   ├── attack_mgr.py            # 8 ataków i kaskada
 │   ├── metrics.py               # PSNR, SSIM, BER, NCC, progi robocze, raport zbiorczy
+│   ├── report_mgr.py            # Scenariusze analizy wyników (gui.md §8) i raport PDF sesji
 │   └── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, app_errors.jsonl
 │
 ├── plugins/                     # WTYCZKI
@@ -63,17 +64,19 @@ WATERapp/
 │   └── cli_app.py               # Komendy: plugins, embed, attack, extract, run, benchmark, report, session
 │
 ├── gui/
-│   ├── app.py                   # Nawigacja 6 zakładek
+│   ├── app.py                   # Nawigacja 7 zakładek, znacznik sesji, okno Pomoc
+│   ├── theme.css                # Role kafelków (selektory st-key-tile-*, gui.md §2)
 │   ├── .streamlit/
-│   │   └── config.toml          # Motyw (gui.md §2); Streamlit wczytuje go z katalogu skryptu gui/app.py
+│   │   └── config.toml          # Motyw ciemny i konfiguracja lokalna (gui.md §2); Streamlit wczytuje go z katalogu skryptu gui/app.py
 │   └── views/
-│       ├── __init__.py          # Wspólne komponenty widoków (kontrolki parametrów, tabele, podglądy)
-│       ├── home.py              # Sesja: stan, zapis, czyszczenie
+│       ├── __init__.py          # Wspólne komponenty widoków (kafelki, okna Eksploratora, kontrolki, tabele, podglądy)
+│       ├── home.py              # Idea i założenia protokołu, wtyczki, metryki
 │       ├── embedding.py         # Etap embed
-│       ├── attacks.py           # Etap attack
+│       ├── distortion.py        # Etap attack i ataki na pliku własnym
 │       ├── extraction.py        # Etap extract + metryki
 │       ├── lab.py               # Analiza pojedyncza z kolejką algorytmów
-│       └── dashboard.py         # Analiza statystyczna, raport zbiorczy i wykresy
+│       ├── analysis.py          # Analiza statystyczna, raport zbiorczy i wykresy
+│       └── session.py           # Sloty sesji: stan, zapis, przywracanie, eksport, usuwanie, czyszczenie
 │
 ├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
 │   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
@@ -93,5 +96,6 @@ WATERapp/
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika
-    └── test_metrics.py          # PSNR, SSIM, BER, NCC
+    ├── test_metrics.py          # PSNR, SSIM, BER, NCC
+    └── test_report.py           # Scenariusze, tabele scenariuszy, raport PDF
 ```

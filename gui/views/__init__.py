@@ -1,18 +1,27 @@
-"""Wspólne komponenty widoków GUI: kontrolki parametrów, tabele, podglądy i komunikaty.
+"""Wspólne komponenty widoków GUI: kafelki, nagłówek, okna Eksploratora, kontrolki, tabele i podglądy.
 
 Wygląd i dobór kontrolek: ``agents/prompts/gui.md`` §3–§6. Moduł zawiera wyłącznie
 prezentację oraz odczyt plików sesji; obliczenia na obrazach (mapa różnic, binaryzacja
-logo) i metrykach wykonuje ``core``. Kontrolki parametrów są przeznaczone do użycia
-wewnątrz ``st.form``, więc wartości trafiają do silnika dopiero po kliknięciu przycisku.
+logo, sprowadzenie do 512x512) i metrykach wykonuje ``core``. Kontrolki parametrów są
+przeznaczone do użycia wewnątrz ``st.form``, więc wartości trafiają do silnika dopiero
+po kliknięciu przycisku.
+
+Okna Eksploratora Windows (``tkinter.filedialog``) powstają na ukrytym oknie ``tk.Tk``
+z atrybutem ``-topmost`` w wątku skryptu Streamlit i są niszczone po wyborze; serwer
+działa wyłącznie na ``localhost``, więc okno otwiera się na komputerze użytkownika.
 """
 
 import json
 import math
 import os
+import re
+import threading
+import tkinter as tk
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tkinter import filedialog
 from typing import Any
 
 import numpy as np
@@ -24,6 +33,7 @@ from streamlit.delta_generator import DeltaGenerator
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
 
 DATASETS_DIR: Path = storage_mgr.WORKSPACE_DIR / "datasets"
+UPLOADS_DIR: Path = storage_mgr.uploads_dir()
 PAYLOADS_DIR: Path = storage_mgr.WORKSPACE_DIR / "payloads"
 CURRENT_SESSION_LABEL: str = storage_mgr.CURRENT_DIR_NAME
 SAVED_SESSION_PREFIX: str = f"{storage_mgr.SAVED_DIR_NAME}/"
@@ -41,6 +51,23 @@ DIFFERENCE_COLOR_SCALE: str = "inferno"
 DIFFERENCE_SCALE_TITLE: str = "|Δ| [poziomy jasności]"
 DIFFERENCE_CHART_HEIGHT: int = 300
 GRID_COLUMNS: int = 4
+
+TILE_NEUTRAL: str = "neutral"
+TILE_INPUT: str = "input"
+TILE_RESULT: str = "result"
+TILE_REFERENCE: str = "reference"
+TILE_ROLES: frozenset[str] = frozenset({TILE_NEUTRAL, TILE_INPUT, TILE_RESULT, TILE_REFERENCE})
+TILE_KEY_INVALID_CHARACTERS: re.Pattern[str] = re.compile(r"[^a-z0-9-]+")
+TILE_HEIGHT_CONTENT: str = "content"
+TILE_HEIGHT_FILL_ROW: str = "stretch"
+# st.error interpretuje Markdown: w ścieżce Windows "\_" staje się "_", a "_…_" kursywą.
+MARKDOWN_SPECIAL_CHARACTERS: re.Pattern[str] = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$:])")
+
+EXPLORER_LOCK: threading.Lock = threading.Lock()
+EXPLORER_IMAGE_FILETYPES: tuple[tuple[str, str], ...] = (
+    ("Obrazy", " ".join(f"*{extension}" for extension in sorted(image_mgr.IMAGE_EXTENSIONS))),
+)
+PDF_FILETYPES: tuple[tuple[str, str], ...] = (("Raport PDF", "*.pdf"),)
 
 YES: str = "tak"
 NO: str = "nie"
@@ -70,10 +97,133 @@ class PayloadSettings:
     seed: int
 
 
-def page_header(title: str, description: str) -> None:
-    """Nagłówek widoku i jednozdaniowy opis roli etapu w potoku."""
-    st.header(title)
-    st.caption(description)
+def page_header(title: str, description: str) -> DeltaGenerator:
+    """Nagłówek widoku (``gui.md`` §5): tytuł i jedno zdanie roli widoku | rząd przycisków.
+
+    Returns:
+        Poziomy kontener prawej kolumny na przyciski nawigacji i eksportu widoku.
+    """
+    title_column, actions_column = st.columns([3, 1], vertical_alignment="center")
+    with title_column:
+        st.header(title)
+        st.caption(description)
+    with actions_column:
+        return st.container(horizontal=True, horizontal_alignment="right")
+
+
+def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
+    """Kafelek ``st.container(border=True)`` z kluczem ``tile-<rola>-<identyfikator>`` (rola z ``gui.md`` §2).
+
+    Identyfikator jest sprowadzany do znaków ``[a-z0-9-]``, bo klucz staje się klasą CSS ``st-key-*``.
+    ``fill_row`` – kafelek w kolumnie siatki dorównuje wysokością najwyższemu kafelkowi wiersza
+    (``height="stretch"``, ``gui.md`` §6).
+
+    Raises:
+        ValueError: Nieznana rola kafelka.
+    """
+    if role not in TILE_ROLES:
+        raise ValueError(f"Nieznana rola kafelka {role!r}; dozwolone: {sorted(TILE_ROLES)}.")
+    slug = TILE_KEY_INVALID_CHARACTERS.sub("-", identifier.lower()).strip("-")
+    height = TILE_HEIGHT_FILL_ROW if fill_row else TILE_HEIGHT_CONTENT
+    return st.container(border=True, key=f"tile-{role}-{slug}", height=height)
+
+
+def explorer_open_images(title: str, multiple: bool = True) -> list[Path]:
+    """Okno Eksploratora „Otwórz” z filtrem ``image_mgr.IMAGE_EXTENSIONS``; anulowanie → pusta lista."""
+    with _explorer_root() as root:
+        if root is None:
+            return []
+        if multiple:
+            selected = filedialog.askopenfilenames(parent=root, title=title, filetypes=EXPLORER_IMAGE_FILETYPES)
+        else:
+            single = filedialog.askopenfilename(parent=root, title=title, filetypes=EXPLORER_IMAGE_FILETYPES)
+            selected = (single,) if single else ()
+    return [Path(path) for path in selected]
+
+
+def explorer_save_file(title: str, initial_name: str, filetypes: Sequence[tuple[str, str]]) -> Path | None:
+    """Okno Eksploratora „Zapisz jako”; ``None`` po anulowaniu."""
+    extension = Path(initial_name).suffix
+    with _explorer_root() as root:
+        if root is None:
+            return None
+        selected = filedialog.asksaveasfilename(
+            parent=root, title=title, initialfile=initial_name, defaultextension=extension, filetypes=list(filetypes)
+        )
+    return Path(selected) if selected else None
+
+
+def explorer_choose_folder(title: str) -> Path | None:
+    """Okno Eksploratora wyboru folderu; ``None`` po anulowaniu."""
+    with _explorer_root() as root:
+        if root is None:
+            return None
+        selected = filedialog.askdirectory(parent=root, title=title, mustexist=False)
+    return Path(selected) if selected else None
+
+
+def folder_choice_control(key: str, title: str) -> Path | None:
+    """Przycisk „Wybierz folder…” (poza formularzem) i wybrana ścieżka zapamiętana jako definicja formularza."""
+    if st.button("Wybierz folder…", key=f"{key}-button", type="secondary"):
+        chosen = explorer_choose_folder(title)
+        if chosen is not None:
+            st.session_state[key] = str(chosen)
+    stored = st.session_state.get(key)
+    return Path(stored) if stored else None
+
+
+def image_import_control(key: str, logo: bool = False) -> list[Path]:
+    """Wczytanie plików z dysku przez okno Eksploratora z podglądem przed zatwierdzeniem (``gui.md`` §6).
+
+    „Wczytaj z dysku…” zapamiętuje wybrane pliki. Obraz: na podglądzie obrazu oryginalnego
+    zaznacza się myszą obszar (pola ``x``, ``y``, szerokość, wysokość są widoczne i edytowalne),
+    a obok widać wynik reguły 512x512 dla obszaru (``image_mgr.to_cover``) i opis operacji;
+    bez obszaru – kadr środkowy całego obrazu. Logo – plik bez zmiany rozmiaru. „Zatwierdź”
+    wywołuje ``storage_mgr.import_files`` (obraz → ``workspace/uploads/``, logo → ``workspace/payloads/``).
+
+    Returns:
+        Ścieżki plików zapisanych w tym przebiegu skryptu (pusta lista bez zatwierdzenia).
+    """
+    pending_key = f"{key}-pending"
+    if st.button("Wczytaj z dysku…", key=f"{key}-open", type="secondary"):
+        selected = explorer_open_images("Wybierz logo" if logo else "Wybierz obrazy")
+        if selected:
+            _clear_import(key)
+            st.session_state[pending_key] = [str(path) for path in selected]
+    pending = [Path(path) for path in st.session_state.get(pending_key, [])]
+    if not pending:
+        return []
+    imported: list[Path] = []
+    with tile(TILE_INPUT, f"{key}-import"):
+        st.markdown("**Podgląd wczytania**")
+        regions: list[image_mgr.CropRegion | None] | None = None
+        preview_ready = False
+        with input_errors():
+            if logo:
+                _logo_import_preview(pending)
+            else:
+                regions = _image_import_preview(key, pending)
+            preview_ready = True
+        with st.container(horizontal=True):
+            confirm = st.button("Zatwierdź", key=f"{key}-confirm", type="primary", disabled=not preview_ready)
+            cancel = st.button("Anuluj", key=f"{key}-cancel", type="secondary")
+        if confirm:
+            with input_errors():
+                files = storage_mgr.import_files(pending, logo=logo, regions=regions)
+                imported = [file.target for file in files]
+                _clear_import(key)
+                st.success(
+                    "Wczytano: " + "; ".join(f"`{display_path(file.target)}` ({file.describe()})" for file in files)
+                )
+        if cancel:
+            _clear_import(key)
+            st.rerun()
+    return imported
+
+
+def role_caption(role: str, path: Path | str) -> None:
+    """Podpis obrazu nazwą roli (``gui.md`` §4) z pełną ścieżką pliku w dymku ikony ``?``."""
+    st.caption(role, help=display_path(path))
 
 
 def display_path(path: Path | str) -> str:
@@ -101,12 +251,14 @@ def image_files(folder: Path) -> list[Path]:
 
 
 def dataset_folders() -> list[Path]:
-    """Foldery ``workspace/datasets/`` (rekurencyjnie), które zawierają co najmniej jeden obraz."""
+    """Foldery ``workspace/datasets/`` (rekurencyjnie) i ``workspace/uploads/``, które zawierają obraz."""
     folders: list[Path] = []
     for root, subdirectories, files in os.walk(DATASETS_DIR):
         subdirectories.sort()
         if any(_is_image_name(name) for name in files):
             folders.append(Path(root))
+    if image_files(UPLOADS_DIR):
+        folders.append(UPLOADS_DIR)
     return folders
 
 
@@ -309,9 +461,9 @@ def dataset_folder_control(key: str) -> Path | None:
     """Wybór folderu obrazów z ``workspace/datasets/``; ``None`` (z komunikatem), gdy brak obrazów."""
     folders = {display_path(folder): folder for folder in dataset_folders()}
     if not folders:
-        st.info("Brak obrazów w workspace/datasets/. Umieść zbiór obrazów w podkatalogu workspace/datasets/.")
+        st.info("Brak obrazów w workspace/datasets/ i workspace/uploads/. Wczytaj obraz z dysku.")
         return None
-    return folders[st.selectbox("Folder obrazów (workspace/datasets/)", list(folders), key=key)]
+    return folders[st.selectbox("Folder obrazów (workspace/datasets/, workspace/uploads/)", list(folders), key=key)]
 
 
 def logo_control(key: str) -> Path:
@@ -497,7 +649,12 @@ def input_errors() -> Iterator[None]:
         yield
     except USER_INPUT_ERRORS as error:
         message = error.args[0] if isinstance(error, KeyError) and error.args else error
-        st.error(f"{type(error).__name__}: {message}")
+        st.error(f"{type(error).__name__}: {plain_text(str(message))}")
+
+
+def plain_text(text: str) -> str:
+    """Tekst wyświetlany dosłownie w elemencie Markdown (``st.error``): znaki specjalne poprzedzone ``\\``."""
+    return MARKDOWN_SPECIAL_CHARACTERS.sub(r"\\\1", text)
 
 
 @contextmanager
@@ -607,6 +764,45 @@ def preview_image_name(manifest: Mapping[str, Any], key: str) -> str:
     if len(names) == 1:
         return names[0]
     return st.selectbox("Obraz do podglądu", names, key=key)
+
+
+@contextmanager
+def _explorer_root() -> Iterator[tk.Tk | None]:
+    # Jedno okno naraz: kolejne kliknięcie podczas otwartego okna nie tworzy drugiego interpretera Tcl.
+    if not EXPLORER_LOCK.acquire(blocking=False):
+        yield None
+        return
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        root.attributes("-topmost", True)
+        root.update()
+        yield root
+    finally:
+        root.destroy()
+        EXPLORER_LOCK.release()
+
+
+def _import_preview_cell(source: Path, logo: bool) -> None:
+    if logo:
+        original = _original_image(str(source), source.stat().st_mtime_ns)
+        st.image(original, caption=source.name, width="stretch")
+        st.caption(f"`{original.shape[1]}x{original.shape[0]} px`: logo bez zmiany rozmiaru")
+        return
+    cover, description = _cover_preview(str(source), source.stat().st_mtime_ns)
+    st.image(cover, caption=source.name, width="stretch")
+    st.caption(f"`{description}`")
+
+
+@st.cache_data(show_spinner=False)
+def _original_image(path: str, mtime_ns: int) -> np.ndarray:
+    return image_mgr.load_original_rgb(path)
+
+
+@st.cache_data(show_spinner=False)
+def _cover_preview(path: str, mtime_ns: int) -> tuple[np.ndarray, str]:
+    original = image_mgr.load_original_rgb(path)
+    return image_mgr.to_cover(original), image_mgr.cover_operation(original.shape).describe()
 
 
 @st.cache_data(show_spinner=False)

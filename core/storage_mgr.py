@@ -27,7 +27,15 @@ import numpy as np
 import pandas as pd
 
 from core.attack_mgr import Cascade
-from core.image_mgr import IMAGE_EXTENSIONS, CoverOperation, cover_operation, load_original_rgb, save_png, to_cover
+from core.image_mgr import (
+    IMAGE_EXTENSIONS,
+    CoverOperation,
+    CropRegion,
+    cover_operation,
+    load_original_rgb,
+    save_png,
+    to_cover,
+)
 from core.metrics import NO_ATTACK
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
@@ -229,17 +237,25 @@ def export_session(slot: str, destination: str | Path, archive: bool = False, wo
     return target
 
 
-def import_files(paths: Sequence[str | Path], logo: bool = False, workspace: Path = WORKSPACE_DIR) -> list[ImportedFile]:
+def import_files(
+    paths: Sequence[str | Path],
+    logo: bool = False,
+    workspace: Path = WORKSPACE_DIR,
+    regions: Sequence[CropRegion | None] | None = None,
+) -> list[ImportedFile]:
     """Wczytuje pliki z dysku do katalogu roboczego (``02_ARCHITECTURE.md`` §3, reguła 7).
 
     Obraz jest sprowadzany do 512x512 (``image_mgr.to_cover``) i zapisywany jako
-    ``uploads/<nazwa>.png``; logo (``logo=True``) trafia do ``payloads/<nazwa>.png`` bez zmiany
-    rozmiaru. Wszystkie pliki są weryfikowane przed zapisem, więc błąd jednego pliku
-    przerywa import bez zapisu. Plik o tej samej nazwie w katalogu docelowym jest nadpisywany.
+    ``uploads/<nazwa>.png``; ``regions`` (jeden element na plik, ``None`` – cały obraz)
+    wskazuje obszar obrazu pierwotnego, do którego stosowana jest reguła 512x512. Logo
+    (``logo=True``) trafia do ``payloads/<nazwa>.png`` bez zmiany rozmiaru i bez obszaru.
+    Wszystkie pliki są weryfikowane przed zapisem, więc błąd jednego pliku przerywa import
+    bez zapisu. Plik o tej samej nazwie w katalogu docelowym jest nadpisywany.
 
     Raises:
-        ValueError: Brak plików, nieobsługiwane rozszerzenie, plik nie jest obrazem albo
-            dwa pliki o tej samej nazwie bez rozszerzenia.
+        ValueError: Brak plików, nieobsługiwane rozszerzenie, plik nie jest obrazem, dwa pliki
+            o tej samej nazwie bez rozszerzenia, liczba obszarów różna od liczby plików, obszar
+            dla logo albo obszar poza obrazem.
         FileNotFoundError: Plik nie istnieje.
     """
     sources = [Path(path) for path in paths]
@@ -249,7 +265,12 @@ def import_files(paths: Sequence[str | Path], logo: bool = False, workspace: Pat
     duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
     if duplicates:
         raise ValueError(f"Pliki o tej samej nazwie kolidują w katalogu docelowym: {duplicates}.")
-    prepared = [_prepare_import(source, logo) for source in sources]
+    file_regions = list(regions) if regions is not None else [None] * len(sources)
+    if len(file_regions) != len(sources):
+        raise ValueError(f"Liczba obszarów ({len(file_regions)}) musi być równa liczbie plików ({len(sources)}).")
+    if logo and any(region is not None for region in file_regions):
+        raise ValueError("Obszar dotyczy wyłącznie obrazów nośnych; logo jest wczytywane bez zmiany rozmiaru.")
+    prepared = [_prepare_import(source, logo, region) for source, region in zip(sources, file_regions)]
     target_dir = payloads_dir(workspace) if logo else uploads_dir(workspace)
     imported: list[ImportedFile] = []
     for source, (image, height, width, operation) in zip(sources, prepared):
@@ -637,14 +658,16 @@ def _write_zip(source: Path, target: Path, root_name: str) -> None:
                 archive.write(path, (Path(root_name) / path.relative_to(source)).as_posix())
 
 
-def _prepare_import(source: Path, logo: bool) -> tuple[np.ndarray, int, int, CoverOperation | None]:
+def _prepare_import(
+    source: Path, logo: bool, region: CropRegion | None
+) -> tuple[np.ndarray, int, int, CoverOperation | None]:
     if source.suffix.lower() not in IMAGE_EXTENSIONS:
         raise ValueError(f"Plik {source.name} ma nieobsługiwane rozszerzenie; dozwolone: {sorted(IMAGE_EXTENSIONS)}.")
     original = load_original_rgb(source)
     height, width = original.shape[:2]
     if logo:
         return original, height, width, None
-    return to_cover(original), height, width, cover_operation(original.shape)
+    return to_cover(original, region), height, width, cover_operation(original.shape, region)
 
 
 def _count_stage_images(directory: Path) -> int:

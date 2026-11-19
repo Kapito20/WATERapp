@@ -38,7 +38,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from core.engine import IMAGE_EXTENSIONS
+from core.image_mgr import IMAGE_EXTENSIONS
 from plugins.deep_learning.hidden_plugin import (
     CHECKPOINT_META,
     COLOR_CHANNELS,

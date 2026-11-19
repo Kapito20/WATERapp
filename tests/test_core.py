@@ -1,5 +1,8 @@
 """Testy rdzenia: reguła 512x512, YCbCr, ładunek, ataki, silnik potoku, sloty sesji i pliki własne."""
 
+import ctypes
+import functools
+import sys
 import zipfile
 from pathlib import Path
 
@@ -7,7 +10,9 @@ import cv2
 import numpy as np
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
+from cli import cli_app
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +97,84 @@ def test_to_cover_keeps_512_image_unchanged() -> None:
     assert image_mgr.cover_operation(image.shape).kind == image_mgr.OPERATION_UNCHANGED
     np.testing.assert_array_equal(cover, image)
     assert not np.shares_memory(cover, image)
+
+
+def test_to_cover_region_at_least_512_crops_region_center_without_scaling() -> None:
+    image = _random_image((900, 1200, 3))
+    region = image_mgr.CropRegion(x=100, y=50, width=700, height=600)
+
+    cover = image_mgr.to_cover(image, region)
+    operation = image_mgr.cover_operation(image.shape, region)
+
+    assert operation.kind == image_mgr.OPERATION_CROP
+    assert (operation.top, operation.left) == (44, 94)
+    np.testing.assert_array_equal(cover, image[50 + 44 : 50 + 44 + 512, 100 + 94 : 100 + 94 + 512])
+    assert operation.describe() == (
+        "1200x900 px: obszar 700x600 px (x=100, y=50), kadr środkowy 512x512 (x=94, y=44), bez skalowania"
+    )
+
+
+def test_to_cover_region_of_exactly_512_is_taken_without_further_crop() -> None:
+    image = _random_image((900, 1200, 3))
+    region = image_mgr.CropRegion(x=600, y=300, width=512, height=512)
+
+    cover = image_mgr.to_cover(image, region)
+
+    np.testing.assert_array_equal(cover, image[300:812, 600:1112])
+    assert image_mgr.cover_operation(image.shape, region).describe() == (
+        "1200x900 px: obszar 512x512 px (x=600, y=300), bez skalowania"
+    )
+
+
+def test_to_cover_region_smaller_than_512_is_upscaled_like_cropping_fragment() -> None:
+    image = _random_image((900, 1200, 3))
+    region = image_mgr.CropRegion(x=10, y=20, width=200, height=150)
+
+    cover = image_mgr.to_cover(image, region)
+    operation = image_mgr.cover_operation(image.shape, region)
+
+    assert operation.kind == image_mgr.OPERATION_UPSCALE
+    assert operation.scale == pytest.approx(512 / 150)
+    np.testing.assert_array_equal(cover, image_mgr.to_cover(image[20:170, 10:210]))
+
+
+def test_to_cover_without_region_is_unchanged_rule() -> None:
+    image = _random_image((300, 700, 3))
+
+    np.testing.assert_array_equal(image_mgr.to_cover(image, None), image_mgr.to_cover(image))
+    assert image_mgr.cover_operation(image.shape, None) == image_mgr.cover_operation(image.shape)
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        image_mgr.CropRegion(x=1100, y=0, width=200, height=200),
+        image_mgr.CropRegion(x=0, y=800, width=200, height=200),
+        image_mgr.CropRegion(x=-1, y=0, width=200, height=200),
+        image_mgr.CropRegion(x=0, y=0, width=0, height=200),
+    ],
+    ids=["right-edge", "bottom-edge", "negative-x", "zero-width"],
+)
+def test_to_cover_rejects_region_outside_image(region: image_mgr.CropRegion) -> None:
+    with pytest.raises(ValueError, match="Obszar"):
+        image_mgr.to_cover(_random_image((900, 1200, 3)), region)
+
+
+def test_thumbnail_maps_selection_back_to_original_pixels() -> None:
+    image = _random_image((1024, 2048, 3))
+
+    preview = image_mgr.thumbnail(image, max_side=1024)
+    x_range, y_range = preview.to_original([-0.5, 1023.5], [-0.5, 511.5])
+
+    assert preview.pixels.shape == (512, 1024, 3)
+    assert attack_mgr.region_from_box(x_range, y_range, shape=(1024, 2048)) == {
+        "x": 0,
+        "y": 0,
+        "width": 2048,
+        "height": 1024,
+    }
+    small = _random_image((300, 400, 3))
+    assert image_mgr.thumbnail(small, max_side=1024).pixels is small
 
 
 def test_load_image_forces_512_rgb(example_cover: np.ndarray) -> None:
@@ -226,6 +309,143 @@ def test_attack_cascade_is_deterministic_and_keeps_shape(example_cover: np.ndarr
     assert first.shape == image_mgr.COVER_SHAPE_RGB
     assert first.dtype == np.uint8
     np.testing.assert_array_equal(first, repeated)
+
+
+def test_param_ranges_cover_every_numeric_attack_param() -> None:
+    for name, spec in attack_mgr.ATTACKS.items():
+        numeric = {param for param, default in spec.defaults.items() if not isinstance(default, bool)}
+        assert set(attack_mgr.PARAM_RANGES[name]) == numeric
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    ["jpeg:quality=0", "gaussian_noise:sigma=50.5", "rotation:angle=-181", "scaling:factor=0.05", "median:kernel=4"],
+)
+def test_attack_param_outside_range_raises(request_text: str) -> None:
+    with pytest.raises(ValueError):
+        engine.resolve_cascades([request_text])
+
+
+CROP_REGION: dict[str, int] = {"x": 100, "y": 60, "width": 200, "height": 120}
+
+
+def test_cropping_region_becomes_new_512_image(example_cover: np.ndarray) -> None:
+    fragment = example_cover[60:180, 100:300]
+
+    attacked = attack_mgr.apply_attack(example_cover, "cropping", CROP_REGION)
+
+    np.testing.assert_array_equal(attacked, image_mgr.to_cover(fragment))
+
+
+def test_cropping_region_on_luminance_keeps_2d_shape(example_cover: np.ndarray) -> None:
+    luminance = image_mgr.split_luminance(example_cover)[0]
+
+    attacked = attack_mgr.apply_attack(luminance, "cropping", CROP_REGION)
+
+    np.testing.assert_array_equal(attacked, image_mgr.to_cover(luminance[60:180, 100:300])[:, :, 0])
+
+
+def test_cropping_oracle_resync_keeps_fragment_in_place_on_zero_background(example_cover: np.ndarray) -> None:
+    attacked = attack_mgr.apply_attack(example_cover, "cropping", {**CROP_REGION, "oracle_resync": True})
+
+    inside = (slice(60, 180), slice(100, 300))
+    outside = np.ones(image_mgr.COVER_SHAPE_Y, dtype=bool)
+    outside[inside] = False
+    np.testing.assert_array_equal(attacked[inside], example_cover[inside])
+    assert not attacked[outside].any()
+
+
+def test_cropping_without_region_keeps_fraction_variant(example_cover: np.ndarray) -> None:
+    kept_side = round(512 * np.sqrt(1.0 - 0.1))
+    border = (512 - kept_side) // 2
+    expected = np.zeros_like(example_cover)
+    kept = slice(border, border + kept_side)
+    expected[kept, kept] = example_cover[kept, kept]
+
+    np.testing.assert_array_equal(attack_mgr.apply_attack(example_cover, "cropping"), expected)
+    np.testing.assert_array_equal(attack_mgr.apply_attack(example_cover, "cropping", {"fraction": 0.1}), expected)
+
+
+@pytest.mark.parametrize(
+    "region",
+    [{"width": 10}, {"x": 500, "width": 20, "height": 20}, {"y": 400, "width": 10, "height": 113}],
+)
+def test_cropping_region_outside_image_raises(region: dict[str, int]) -> None:
+    with pytest.raises(ValueError):
+        attack_mgr.resolve_params("cropping", region)
+
+
+def test_cascade_steps_returns_image_after_each_step(example_cover: np.ndarray) -> None:
+    cascade = [("jpeg", {"quality": 50}), ("cropping", CROP_REGION), ("gaussian_noise", {"sigma": 5})]
+
+    steps = attack_mgr.cascade_steps(example_cover, cascade)
+
+    assert len(steps) == len(cascade)
+    np.testing.assert_array_equal(steps[0], attack_mgr.apply_attack(example_cover, "jpeg", {"quality": 50}))
+    np.testing.assert_array_equal(steps[-1], attack_mgr.apply_cascade(example_cover, cascade))
+
+
+def test_region_from_box_clips_selection_to_image() -> None:
+    assert attack_mgr.region_from_box([450.6, 700.0], [-30.0, 99.4]) == {"x": 451, "y": 0, "width": 61, "height": 99}
+    assert attack_mgr.region_from_box([300.0, 100.0], [200.0, 50.0]) == {"x": 100, "y": 50, "width": 200, "height": 150}
+    assert attack_mgr.region_from_box([600.0, 900.0], [0.0, 10.0]) == {"x": 0, "y": 0, "width": 0, "height": 0}
+
+
+def test_region_from_box_clips_to_larger_original_image() -> None:
+    assert attack_mgr.region_from_box([100.4, 1500.0], [-5.0, 700.6], shape=(900, 1200)) == {
+        "x": 100,
+        "y": 0,
+        "width": 1100,
+        "height": 701,
+    }
+    assert attack_mgr.region_from_box([600.0, 900.0], [0.0, 10.0], shape=(900, 1200)) == {
+        "x": 600,
+        "y": 0,
+        "width": 300,
+        "height": 10,
+    }
+
+
+def test_attack_range_expands_to_one_cascade_per_value() -> None:
+    cascades = engine.resolve_cascades(["jpeg:quality=30..90..20"])
+
+    assert [dict(cascade[0][1]) for cascade in cascades] == [{"quality": quality} for quality in (30, 50, 70, 90)]
+
+
+def test_float_range_with_negative_start_in_cascade() -> None:
+    cascades = engine.resolve_cascades(["rotation:angle=-1.5..1.5..0.75+jpeg:quality=50"])
+
+    assert [cascade[0][1]["angle"] for cascade in cascades] == [-1.5, -0.75, 0.0, 0.75, 1.5]
+    assert all(cascade[1] == ("jpeg", {"quality": 50}) for cascade in cascades)
+
+
+def test_plugin_range_expands_to_one_branch_per_value() -> None:
+    entries = engine.resolve_plugins([("dct", {"quant_scale": "0.5..1.5..0.25"})], payload_mgr.PROFILES["A"])
+
+    assert [entry.params["quant_scale"] for entry in entries] == [0.5, 0.75, 1.0, 1.25, 1.5]
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "jpeg:quality=30..90..20+gaussian_blur:kernel=1..5..2",
+        "gaussian_noise:sigma=1..5..1,seed=1..3..1",
+        "rotation:oracle_resync=0..1..1",
+        "jpeg:quality=1..100..1",
+        "jpeg:quality=30.5..90..20",
+        "jpeg:quality=90..30..20",
+        "jpeg:quality=30..90",
+    ],
+    ids=["two-ranges-cascade", "two-ranges-step", "bool", "limit", "int-fraction", "reversed", "two-parts"],
+)
+def test_invalid_attack_range_raises(request_text: str) -> None:
+    with pytest.raises(ValueError):
+        engine.resolve_cascades([request_text])
+
+
+def test_two_ranges_in_one_plugin_request_raise() -> None:
+    with pytest.raises(ValueError):
+        engine.resolve_plugins([("dct", {"quant_scale": "0.5..1.0..0.5", "seed": "1..3..1"})], payload_mgr.PROFILES["A"])
 
 
 ENGINE_PLUGINS: list[engine.PluginRequest] = [
@@ -444,3 +664,69 @@ def test_import_files_rejects_file_that_is_not_an_image(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="nieobsługiwane rozszerzenie"):
         storage_mgr.import_files([text_file], workspace=workspace)
     assert not storage_mgr.uploads_dir(workspace).exists()
+
+
+def test_import_files_with_region_saves_cover_of_fragment(tmp_path: Path) -> None:
+    original = _random_image((900, 1200, 3), seed=3)
+    source = image_mgr.save_png(original, tmp_path / "zdjecie.png")
+    region = image_mgr.CropRegion(x=300, y=100, width=400, height=300)
+
+    imported = storage_mgr.import_files([source], regions=[region], workspace=tmp_path / "workspace")[0]
+
+    np.testing.assert_array_equal(
+        image_mgr.load_original_rgb(imported.target), image_mgr.to_cover(original[100:400, 300:700])
+    )
+    assert imported.operation is not None and imported.operation.region == region
+    assert imported.describe().startswith("1200x900 px: obszar 400x300 px (x=300, y=100), powiększenie")
+
+
+def test_import_files_rejects_region_for_logo_and_mismatched_regions(tmp_path: Path) -> None:
+    source = image_mgr.save_png(_random_image((600, 800, 3)), tmp_path / "obraz.png")
+    region = image_mgr.CropRegion(x=0, y=0, width=100, height=100)
+    workspace = tmp_path / "workspace"
+
+    with pytest.raises(ValueError, match="logo"):
+        storage_mgr.import_files([EXAMPLE_LOGO], logo=True, regions=[region], workspace=workspace)
+    with pytest.raises(ValueError, match="Liczba obszarów"):
+        storage_mgr.import_files([source], regions=[region, None], workspace=workspace)
+    with pytest.raises(ValueError, match="mieścić się"):
+        storage_mgr.import_files([source], regions=[image_mgr.CropRegion(700, 0, 200, 100)], workspace=workspace)
+    assert not storage_mgr.uploads_dir(workspace).exists()
+
+
+def test_cli_import_region_matches_core_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _random_image((900, 1200, 3), seed=4)
+    source = image_mgr.save_png(original, tmp_path / "kadr.png")
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(storage_mgr, "import_files", functools.partial(storage_mgr.import_files, workspace=workspace))
+    runner = CliRunner()
+
+    result = runner.invoke(cli_app.app, ["import", str(source), "--region", "100,50,700,600"])
+    rejected = runner.invoke(cli_app.app, ["import", str(source), str(EXAMPLE_IMAGE), "--region", "0,0,10,10"])
+    malformed = runner.invoke(cli_app.app, ["import", str(source), "--region", "100,50,700"])
+
+    assert result.exit_code == 0, result.output
+    np.testing.assert_array_equal(
+        image_mgr.load_original_rgb(storage_mgr.uploads_dir(workspace) / "kadr.png"),
+        original[94:606, 194:706],
+    )
+    assert rejected.exit_code != 0 and malformed.exit_code != 0
+
+
+def test_import_files_reports_cloud_placeholder_with_zero_content(tmp_path: Path) -> None:
+    placeholder = tmp_path / "_DSC7280.JPG"
+    placeholder.write_bytes(bytes(4096))
+
+    with pytest.raises(ValueError, match="nie jest dostępna lokalnie"):
+        storage_mgr.import_files([placeholder], workspace=tmp_path / "workspace")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="atrybuty plików zastępczych istnieją tylko na Windows")
+def test_load_original_rgb_reports_offline_attribute(tmp_path: Path) -> None:
+    offline = tmp_path / "zdjecie.jpg"
+    offline.write_bytes(b"\x01\x02 niepobrana zawartosc")
+    file_attribute_offline = 0x1000
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(offline), file_attribute_offline)
+
+    with pytest.raises(ValueError, match="nie jest dostępna lokalnie"):
+        image_mgr.load_original_rgb(offline)

@@ -24,12 +24,16 @@ def render() -> None:
         _render_configuration()
     with preview_column:
         if _render_preview():
-            st.page_link("views/attacks.py", label="Przejdź do zakładki Attacks", icon=":material/arrow_forward:")
+            st.page_link("views/distortion.py", label="Przejdź do zakładki Distortion")
 
 
 def _render_configuration() -> None:
     with st.container(border=True):
         st.subheader("Konfiguracja osadzania")
+        imported = ui.image_import_control("embedding-import")
+        if imported:
+            st.session_state["embedding-folder"] = ui.display_path(ui.UPLOADS_DIR)
+            st.session_state["embedding-image"] = imported[0].name if len(imported) == 1 else WHOLE_FOLDER
         folder = ui.dataset_folder_control("embedding-folder")
         if folder is None:
             return

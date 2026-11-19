@@ -1,0 +1,27 @@
+[class*="st-key-tile-neutral-"] {
+  border: 1px solid #334155;
+  background-color: #1E293B;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+[class*="st-key-tile-input-"] {
+  border: 1px solid #3B82F6;
+  background-color: #1E293B;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+[class*="st-key-tile-result-"] {
+  border: 2px solid #22D3EE;
+  background-color: #0C2A36;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+[class*="st-key-tile-reference-"] {
+  border: 1px solid #F59E0B;
+  background-color: #1E293B;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}

@@ -16,7 +16,10 @@ komendami CLI), a kolumny czasów wypełnia dopiero ``evaluate()``.
 """
 
 import importlib
+import inspect
+import re
 import time
+from decimal import Decimal, InvalidOperation
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,6 +82,13 @@ ATTACK_NAME_SEPARATOR: str = ":"
 ATTACK_PARAM_SEPARATOR: str = ","
 ATTACK_VALUE_SEPARATOR: str = "="
 
+PLUGIN_DOC_LABEL: str = "Algorytm:"
+FIRST_SENTENCE_PATTERN: re.Pattern[str] = re.compile(r"^(.+?\.)(?:\s|$)")
+
+RANGE_SEPARATOR: str = ".."
+RANGE_PARTS: int = 3
+MAX_RANGE_VALUES: int = 50
+
 ProgressCallback = Callable[[int, int], None]
 PluginRequest = str | tuple[str, Mapping[str, Any]] | Mapping[str, Any]
 AttackRequest = str | attack_mgr.Cascade
@@ -87,12 +97,17 @@ PathLike = str | Path
 
 @dataclass(frozen=True)
 class PluginInfo:
-    """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG`` i klasa."""
+    """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG``, klasa i opis.
+
+    ``description`` to pierwsze zdanie docstringu modułu wtyczki bez etykiety ``Algorytm:``
+    (szablon ``projekt.md``), np. ``Chang-DCT-2007 (ukrywanie w ciągach zer ...).``.
+    """
 
     key: str
     path: str
     config: Mapping[str, Any]
     plugin_class: type[BasePlugin]
+    description: str = ""
 
     @property
     def is_blind(self) -> bool:
@@ -296,6 +311,11 @@ def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
     return discovered
 
 
+def plugin_keys() -> list[str]:
+    """Klucze wtyczek w kolejności rejestru (posortowane ścieżki plików), bez importu modułów."""
+    return [_plugin_key(path) for path in _plugin_files()]
+
+
 def get_plugin(identifier: str) -> PluginInfo:
     """Zwraca wtyczkę po kluczu (``dct``) lub ścieżce (``plugins/classic/dct_plugin.py``).
 
@@ -337,8 +357,11 @@ def resolve_plugin_params(info: PluginInfo, overrides: Mapping[str, Any] | None 
 def resolve_plugins(requests: Sequence[PluginRequest], profile: PayloadProfile) -> list[PluginEntry]:
     """Zamienia kolejkę algorytmów na wtyczki z rozwiązanymi parametrami (bez powtórzeń).
 
+    Parametr liczbowy zapisany jako zakres ``start..stop..step`` daje jedną gałąź na wartość.
+
     Raises:
-        ValueError: Pusta kolejka lub wtyczka nie obsługuje profilu.
+        ValueError: Pusta kolejka, wtyczka nie obsługuje profilu albo błędny zakres
+            (dwa zakresy w jednym żądaniu, parametr nieliczbowy, ponad ``MAX_RANGE_VALUES`` wartości).
     """
     entries: list[PluginEntry] = []
     seen: set[tuple[str, str]] = set()
@@ -350,10 +373,11 @@ def resolve_plugins(requests: Sequence[PluginRequest], profile: PayloadProfile) 
                 f"Wtyczka {info.key!r} nie obsługuje profilu {profile.name}; "
                 f"zadeklarowane: {list(info.config['supported_profiles'])}."
             )
-        entry = PluginEntry(info, resolve_plugin_params(info, overrides))
-        if (info.path, entry.params_json) not in seen:
-            seen.add((info.path, entry.params_json))
-            entries.append(entry)
+        for variant in _expand_plugin_overrides(info, overrides):
+            entry = PluginEntry(info, resolve_plugin_params(info, variant))
+            if (info.path, entry.params_json) not in seen:
+                seen.add((info.path, entry.params_json))
+                entries.append(entry)
     if not entries:
         raise ValueError("Kolejka algorytmów jest pusta.")
     return entries
@@ -377,21 +401,51 @@ def resolve_cascades(attacks: Sequence[AttackRequest]) -> list[attack_mgr.Cascad
     """Lista kaskad z kompletem parametrów; bez ``none`` (oceniany zawsze) i bez powtórzeń.
 
     Każdy element to tekst w składni ``parse_attack_spec`` albo lista kroków ``(nazwa, parametry)``.
+    Parametr liczbowy zapisany jako zakres ``start..stop..step`` daje jedną kaskadę na wartość.
 
     Raises:
         KeyError: Nieznany atak lub parametr ataku.
-        ValueError: Wartości parametru nie da się rzutować na jego typ.
+        ValueError: Wartości parametru nie da się rzutować na jego typ, wartość spoza zakresu
+            albo błędny zakres (dwa zakresy w jednej kaskadzie, parametr nieliczbowy, limit).
     """
     cascades: list[attack_mgr.Cascade] = []
     seen: set[str] = set()
     for request in attacks:
         steps = parse_attack_spec(request) if isinstance(request, str) else request
-        cascade = tuple((name, attack_mgr.resolve_params(name, params)) for name, params in steps)
-        identity = storage_mgr.attacked_stem("", cascade)
-        if cascade and identity not in seen:
-            seen.add(identity)
-            cascades.append(cascade)
+        for variant in _expand_cascade_steps(steps):
+            cascade = tuple((name, attack_mgr.resolve_params(name, params)) for name, params in variant)
+            identity = storage_mgr.attacked_stem("", cascade)
+            if cascade and identity not in seen:
+                seen.add(identity)
+                cascades.append(cascade)
     return cascades
+
+
+def range_values(text: str, value_type: type[int] | type[float]) -> list[int] | list[float]:
+    """Rozwija zakres ``start..stop..step`` (``02_ARCHITECTURE.md`` §2) do listy wartości.
+
+    Wartości ``start + k·step`` nie przekraczają ``stop`` (``stop`` włącznie, gdy osiągalny).
+    Dla ``int`` wszystkie trzy liczby muszą być całkowite; dla ``float`` wartości mają
+    najwyżej tyle miejsc po przecinku, ile najdłuższy z trzech literałów.
+
+    Raises:
+        ValueError: Błędna składnia, ``step ≤ 0``, ``start > stop``, liczby niecałkowite
+            dla ``int`` albo ponad ``MAX_RANGE_VALUES`` wartości.
+    """
+    start, stop, step = _range_literals(text)
+    if value_type is int and any(number != number.to_integral_value() for number in (start, stop, step)):
+        raise ValueError(f"Zakres {text!r} parametru całkowitego wymaga liczb całkowitych.")
+    if step <= 0 or start > stop:
+        raise ValueError(f"Zakres {text!r} wymaga step > 0 i start ≤ stop.")
+    count = int((stop - start) // step) + 1
+    if count > MAX_RANGE_VALUES:
+        raise ValueError(f"Zakres {text!r} daje {count} wartości; limit to {MAX_RANGE_VALUES}.")
+    return [value_type(start + index * step) for index in range(count)]
+
+
+def is_range(value: Any) -> bool:
+    """Czy wartość parametru jest tekstem zakresu ``start..stop..step``."""
+    return isinstance(value, str) and RANGE_SEPARATOR in value
 
 
 def resolve_images(source: PathLike | Sequence[PathLike]) -> list[Path]:
@@ -1066,12 +1120,83 @@ def _load_plugin_file(path: Path) -> PluginInfo:
         raise KeyError(f"{_display_path(path)}: {PLUGIN_CONFIG_NAME} nie zawiera kluczy {missing}.")
     if not (isinstance(plugin_class, type) and issubclass(plugin_class, BasePlugin)):
         raise TypeError(f"{_display_path(path)}: brak klasy {PLUGIN_CLASS_NAME} dziedziczącej po BasePlugin.")
-    return PluginInfo(key=_plugin_key(path), path=_display_path(path), config=config, plugin_class=plugin_class)
+    return PluginInfo(
+        key=_plugin_key(path),
+        path=_display_path(path),
+        config=config,
+        plugin_class=plugin_class,
+        description=_module_description(module),
+    )
+
+
+def _module_description(module: ModuleType) -> str:
+    text = " ".join((inspect.getdoc(module) or "").split()).removeprefix(PLUGIN_DOC_LABEL).strip()
+    match = FIRST_SENTENCE_PATTERN.match(text)
+    return match.group(1) if match else text
 
 
 def _import_plugin_module(path: Path) -> ModuleType:
     dotted_name = ".".join(path.resolve().relative_to(PROJECT_ROOT).with_suffix("").parts)
     return importlib.import_module(dotted_name)
+
+
+def _expand_plugin_overrides(info: PluginInfo, overrides: Mapping[str, Any]) -> list[dict[str, Any]]:
+    ranged = _single_range([name for name, value in overrides.items() if is_range(value)], info.key)
+    if ranged is None:
+        return [dict(overrides)]
+    schema: Mapping[str, Mapping[str, Any]] = info.config["params"]
+    if ranged not in schema:
+        raise KeyError(f"Wtyczka {info.key!r} nie ma parametru {ranged!r}; dozwolone: {sorted(schema)}.")
+    value_type = _numeric_type(f"{info.key}.{ranged}", schema[ranged]["type"])
+    return [{**overrides, ranged: value} for value in range_values(overrides[ranged], value_type)]
+
+
+def _expand_cascade_steps(steps: Sequence[attack_mgr.AttackStep]) -> list[list[attack_mgr.AttackStep]]:
+    ranged = [
+        (index, param_name)
+        for index, (_, params) in enumerate(steps)
+        for param_name, value in (params or {}).items()
+        if is_range(value)
+    ]
+    position = _single_range(ranged, ATTACK_STEP_SEPARATOR.join(name for name, _ in steps))
+    if position is None:
+        return [list(steps)]
+    index, param_name = position
+    name, params = steps[index]
+    defaults = attack_mgr.resolve_params(name)
+    if param_name not in defaults:
+        raise KeyError(f"Atak {name!r} nie ma parametru {param_name!r}; dozwolone: {sorted(defaults)}.")
+    default = defaults[param_name]
+    declared_type = "bool" if isinstance(default, bool) else type(default).__name__
+    value_type = _numeric_type(f"{name}.{param_name}", declared_type)
+    return [
+        [*steps[:index], (name, {**params, param_name: value}), *steps[index + 1 :]]
+        for value in range_values(params[param_name], value_type)
+    ]
+
+
+def _single_range(ranged: Sequence[Any], request_label: str) -> Any:
+    if len(ranged) > 1:
+        raise ValueError(f"Żądanie {request_label!r} może zawierać jeden zakres start..stop..step, otrzymano {len(ranged)}.")
+    return ranged[0] if ranged else None
+
+
+def _numeric_type(label: str, declared_type: str) -> type[int] | type[float]:
+    numeric_types: dict[str, type[int] | type[float]] = {"int": int, "float": float}
+    if declared_type not in numeric_types:
+        raise ValueError(f"Zakres start..stop..step dotyczy wyłącznie parametrów liczbowych; {label} ma typ {declared_type}.")
+    return numeric_types[declared_type]
+
+
+def _range_literals(text: str) -> tuple[Decimal, Decimal, Decimal]:
+    # Decimal zachowuje literały dokładnie, więc start + k·step ma co najwyżej tyle miejsc po przecinku co literały.
+    parts = text.split(RANGE_SEPARATOR)
+    if len(parts) != RANGE_PARTS:
+        raise ValueError(f"Zakres musi mieć postać start..stop..step, otrzymano: {text!r}.")
+    try:
+        return tuple(Decimal(part.strip()) for part in parts)  # type: ignore[return-value]
+    except InvalidOperation as error:
+        raise ValueError(f"Zakres musi składać się z trzech liczb, otrzymano: {text!r}.") from error
 
 
 def _split_plugin_request(request: PluginRequest) -> tuple[str, Mapping[str, Any]]:

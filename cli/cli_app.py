@@ -1,8 +1,8 @@
 """Interfejs wiersza poleceń WATERapp (Typer + Rich).
 
 Specyfikacja: ``02_ARCHITECTURE.md`` §2 (etapy, składnia ``--attack``, plik własny),
-§3 (sloty sesji, import plików) i §4 (równoważność GUI i CLI). Każda komenda to jedno
-wywołanie ``core.engine`` lub ``core.storage_mgr`` oraz prezentacja wyniku w tabelach Rich;
+§3 (sloty sesji, import plików, raport PDF) i §4 (równoważność GUI i CLI). Każda komenda to
+jedno wywołanie ``core.engine``, ``core.storage_mgr`` lub ``core.report_mgr`` oraz prezentacja wyniku w tabelach Rich;
 obliczenia wykonuje wyłącznie ``core``.
 
 Uruchomienie z korzenia repozytorium: ``python -m cli.cli_app <komenda>``.
@@ -15,7 +15,6 @@ Składnia opcji:
     i zapisują wynik do folderu ``--output``.
 """
 
-import math
 from enum import StrEnum
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -28,12 +27,19 @@ from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
-from core import attack_mgr, engine, metrics, payload_mgr, storage_mgr
+from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
 from core.metrics import METRIC_DECIMALS
 
 PLUGIN_NAME_SEPARATOR: str = ":"
 PLUGIN_PARAM_SEPARATOR: str = ","
 PLUGIN_VALUE_SEPARATOR: str = "="
+REGION_SEPARATOR: str = ","
+REGION_FIELDS: tuple[str, ...] = ("x", "y", "width", "height")
+REGION_HELP: str = (
+    "Obszar obrazu pierwotnego x,y,width,height w pikselach (np. 100,50,600,500), sprowadzany do 512x512 "
+    "regułą 512 jak fragment w ataku cropping; bez opcji – kadr środkowy całego obrazu. Tylko dla jednego "
+    "pliku obrazu."
+)
 
 RESULT_DISPLAY_COLUMNS: tuple[str, ...] = (
     "image",
@@ -48,8 +54,7 @@ RESULT_DISPLAY_COLUMNS: tuple[str, ...] = (
     "ncc",
     "passed",
 )
-SUMMARY_DISPLAY_METRICS: tuple[str, ...] = ("psnr", "ssim", "ber", "ncc", "embed_time_s", "extract_time_s")
-MISSING_VALUE: str = "—"
+MISSING_VALUE: str = report_mgr.MISSING_VALUE
 
 USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
     ValueError,
@@ -63,9 +68,14 @@ ProfileName = StrEnum("ProfileName", {name: name for name in sorted(payload_mgr.
 PayloadMode = StrEnum("PayloadMode", {mode: mode for mode in (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)})
 DEFAULT_PROFILE = ProfileName(engine.DEFAULT_PROFILE)
 
-PLUGIN_HELP = "Wtyczka: klucz (dct) lub ścieżka, opcjonalnie z parametrami: dct:quant_scale=1.0. Opcja powtarzalna."
+PLUGIN_HELP = (
+    "Wtyczka: klucz (dct) lub ścieżka, opcjonalnie z parametrami: dct:quant_scale=1.0. "
+    "Zakres start..stop..step daje gałąź na wartość: dct:quant_scale=0.5..1.5..0.25. Opcja powtarzalna."
+)
 ATTACK_HELP = (
-    "Atak lub kaskada: jpeg:quality=50, jpeg:quality=50+gaussian_noise:sigma=5. Opcja powtarzalna. "
+    "Atak lub kaskada: jpeg:quality=50, jpeg:quality=50+gaussian_noise:sigma=5. "
+    "Zakres start..stop..step daje kaskadę na wartość: jpeg:quality=30..90..20, rotation:angle=-10..10..5. "
+    "Opcja powtarzalna. "
     f"Ataki: {', '.join(attack_mgr.attack_names())}."
 )
 PROFILE_HELP = "Profil ładunku: A = 1024 bity (logo 32x32), B = 4096 bitów (logo 64x64)."
@@ -255,22 +265,37 @@ def report_command(
     session: Annotated[
         str | None, typer.Option("--session", "-s", help=f"{SLOT_HELP} Domyślnie current.")
     ] = None,
+    pdf: Annotated[Path | None, typer.Option("--pdf", help="Zapisz raport PDF sesji do pliku (np. raport.pdf).")] = None,
 ) -> None:
-    """Raport zbiorczy z results.csv: średnia, odchylenie standardowe i n w grupach."""
+    """Raport zbiorczy z results.csv: średnia, odchylenie standardowe i n w grupach; opcjonalnie raport PDF."""
     slot = session or storage_mgr.CURRENT_DIR_NAME
     with _user_errors():
-        summary = metrics.summarize_results(storage_mgr.read_results(_existing_slot(slot)))
+        session_dir = _existing_slot(slot)
+        summary = metrics.summarize_results(storage_mgr.read_results(session_dir))
     _print_summary(summary, f"Raport zbiorczy: {slot}")
+    if pdf is None:
+        return
+    with _user_errors(), console.status("Raport PDF…"):
+        document = report_mgr.export_pdf(session_dir)
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(document)
+    console.print(f"Raport PDF: {pdf.resolve()} ({len(document) // 1024} KiB)")
 
 
 @app.command("import")
 def import_command(
     files: Annotated[list[Path], typer.Argument(help="Pliki obrazów z dysku.")],
     logo: Annotated[bool, typer.Option("--logo", help="Pliki logo: do workspace/payloads/ bez zmiany rozmiaru.")] = False,
+    region: Annotated[str | None, typer.Option("--region", help=REGION_HELP)] = None,
 ) -> None:
     """Wczytuje pliki z dysku: obrazy do workspace/uploads/ (reguła 512x512), logo do workspace/payloads/."""
+    regions = None
+    if region is not None:
+        if logo or len(files) != 1:
+            raise typer.BadParameter("Opcja --region dotyczy wyłącznie jednego pliku obrazu (bez --logo).")
+        regions = [_parse_region(region)]
     with _user_errors():
-        imported = storage_mgr.import_files(files, logo=logo)
+        imported = storage_mgr.import_files(files, logo=logo, regions=regions)
     table = Table(title=f"Wczytane pliki ({len(imported)})")
     for column in ("plik źródłowy", "zapisano", "operacja"):
         table.add_column(column)
@@ -388,6 +413,14 @@ def _parse_plugin_option(option: str) -> tuple[str, dict[str, str]]:
     return identifier.strip(), overrides
 
 
+def _parse_region(text: str) -> image_mgr.CropRegion:
+    """Obszar ``x,y,width,height`` (cztery liczby całkowite w pikselach obrazu pierwotnego)."""
+    parts = [part.strip() for part in text.split(REGION_SEPARATOR)]
+    if len(parts) != len(REGION_FIELDS) or not all(part.lstrip("-").isdigit() for part in parts):
+        raise typer.BadParameter(f"Obszar musi mieć postać x,y,width,height (liczby całkowite), otrzymano: {text!r}.")
+    return image_mgr.CropRegion(*(int(part) for part in parts))
+
+
 def _existing_slot(slot: str) -> Path:
     session_dir = storage_mgr.session_slot_dir(slot)
     if not session_dir.is_dir():
@@ -456,16 +489,12 @@ def _print_summary(summary: pd.DataFrame, title: str) -> None:
         console.print("[yellow]Brak wierszy wyników do podsumowania.[/yellow]")
         return
     table = Table(title=f"{title}: średnia ± odchylenie standardowe (n)")
-    for column in metrics.SUMMARY_GROUP_COLUMNS:
-        table.add_column(column)
-    table.add_column(metrics.SUMMARY_COUNT_COLUMN, justify="right")
-    for metric in SUMMARY_DISPLAY_METRICS:
-        table.add_column(metric, justify="right")
-    for row in summary.to_dict(orient="records"):
-        cells = [str(row[column]) for column in metrics.SUMMARY_GROUP_COLUMNS]
-        cells.append(str(row[metrics.SUMMARY_COUNT_COLUMN]))
-        cells.extend(_format_mean_std(metric, row[f"{metric}_mean"], row[f"{metric}_std"]) for metric in SUMMARY_DISPLAY_METRICS)
-        table.add_row(*cells)
+    text = report_mgr.format_summary(summary)
+    for column in text.columns:
+        numeric = column == metrics.SUMMARY_COUNT_COLUMN or column in metrics.SUMMARY_VALUE_COLUMNS
+        table.add_column(column, justify="right" if numeric else "left")
+    for row in text.itertuples(index=False):
+        table.add_row(*row)
     console.print(table)
 
 
@@ -546,26 +575,12 @@ def _format_cell(column: str, value: Any) -> str:
     if column == "passed":
         return _yes_no(_as_bool(value))
     if column in METRIC_DECIMALS:
-        return _format_number(value, METRIC_DECIMALS[column])
+        return report_mgr.format_number(value, METRIC_DECIMALS[column])
     return str(value)
 
 
 def _format_optional_metric(column: str, value: float | None) -> str:
     return MISSING_VALUE if value is None else _format_cell(column, value)
-
-
-def _format_mean_std(metric: str, mean: Any, std: Any) -> str:
-    decimals = METRIC_DECIMALS[metric]
-    return f"{_format_number(mean, decimals)} ± {_format_number(std, decimals)}"
-
-
-def _format_number(value: Any, decimals: int) -> str:
-    number = float(value)
-    if math.isnan(number):
-        return MISSING_VALUE
-    if math.isinf(number):
-        return "∞" if number > 0 else "-∞"
-    return f"{number:.{decimals}f}"
 
 
 def _as_bool(value: Any) -> bool:

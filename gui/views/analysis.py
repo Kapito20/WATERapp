@@ -1,4 +1,4 @@
-"""Zakładka Dashboard: analiza statystyczna (benchmark), raport zbiorczy i wykresy z results.csv.
+"""Zakładka Analysis (dawny Dashboard): analiza statystyczna (benchmark), raport zbiorczy i wykresy z results.csv.
 
 Odpowiedniki CLI: ``benchmark`` i ``report`` (``02_ARCHITECTURE.md`` §4), funkcje ``engine.benchmark()``
 i ``metrics.summarize_results()``. Źródłem wyników jest ``results.csv`` bieżącej lub zapisanej sesji.
@@ -62,7 +62,7 @@ THRESHOLDS: Mapping[str, tuple[tuple[float, str], ...]] = {
 def render() -> None:
     """Źródło wyników, generator benchmarku, pasek KPI, raport zbiorczy i wykresy."""
     ui.page_header(
-        "Dashboard – Analiza statystyczna i raport zbiorczy",
+        "Analysis – Analiza statystyczna",
         "Benchmark przetwarza folder obrazów × kolejkę wtyczek × listę ataków; raport zbiorczy "
         "(średnia ± odchylenie, n) i wykresy pochodzą z results.csv bieżącej lub zapisanej sesji.",
     )
@@ -76,7 +76,7 @@ def render() -> None:
         with st.container(border=True):
             st.subheader("Raport zbiorczy")
             st.info(
-                "Brak results.csv w wybranej sesji. Uruchom benchmark w konfiguracji powyżej (zakładka Dashboard) "
+                "Brak results.csv w wybranej sesji. Uruchom benchmark w konfiguracji powyżej (zakładka Analysis) "
                 "albo analizę pojedynczą w zakładce Lab."
             )
         return
