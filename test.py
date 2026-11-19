@@ -3,8 +3,9 @@
 Uruchomienie:
     python test.py --plugin plugins/classic/lsb_plugin.py [--profile A|B|C] [--param nazwa=wartosc ...]
 
-Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (pomost YCbCr
-dla wtyczek "Grayscale"), ładunek z logo według profilu, embed() i extract().
+Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (reguła 512x512
+z core.image_mgr, pomost YCbCr dla wtyczek "Grayscale"), ładunek z logo według
+profilu, embed() i extract().
 Wtyczkom nieślepym (is_blind=False) przekazuje reference_image. Sprawdza zgodność
 z kontraktem z agents/project_rules/plugin.md, determinizm i BER oraz raportuje PSNR
 i SSIM. Z --psnr-range (kalibracja siły na profilu A) PSNR i SSIM >= 0.95 stają się
@@ -28,10 +29,11 @@ import cv2
 import numpy as np
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 
+from core.image_mgr import load_image
+
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_COVER = PROJECT_ROOT / "src" / "example.png"
 DEFAULT_LOGO = PROJECT_ROOT / "src" / "logo.png"
-COVER_SIZE = 512
 MIN_SSIM = 0.95
 ALLOWED_DOMAINS = ("Spatial", "DCT", "DWT", "DWT-DCT", "DWT-SVD", "DL")
 ALLOWED_COLORSPACES = ("Grayscale", "RGB")
@@ -163,12 +165,6 @@ def read_image(path: Path, flags: int) -> np.ndarray:
     if image is None:
         raise FileNotFoundError(f"Nie można wczytać obrazu: {path}")
     return image
-
-
-def load_cover_rgb(path: Path) -> np.ndarray:
-    bgr = read_image(path, cv2.IMREAD_COLOR)
-    resized = cv2.resize(bgr, (COVER_SIZE, COVER_SIZE), interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
 
 
 def build_payload_bits(logo_path: Path, profile: PayloadProfile) -> np.ndarray:
@@ -353,7 +349,7 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     overrides = parse_param_overrides(args.param, config.get("params", {}))
     is_blind = bool(config.get("is_blind", True))
 
-    cover_rgb = load_cover_rgb(args.image)
+    cover_rgb = load_image(args.image)
     payload_bits = build_payload_bits(args.logo, profile)
     bridge = uses_luminance_bridge(config)
     if bridge:

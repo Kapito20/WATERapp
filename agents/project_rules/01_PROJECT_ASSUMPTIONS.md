@@ -8,7 +8,12 @@ Lokalna, maksymalnie prosta aplikacja do powtarzalnego porównania algorytmów c
 Wynikiem badawczym są wyłącznie dane z silnika (`results.csv`). `test.py` to narzędzie deweloperskie do sprawdzania kontraktu wtyczki i nie jest źródłem wyników pracy.
 
 ## 2. Przestrzeń Wejściowa i Formaty (Obrazy)
-- **Rozdzielczość:** Obrazy nośne są sztywno sprowadzane do `512 x 512` pikseli przez `ImageManager` przed przetwarzaniem: `cv2.resize(obraz, (512, 512), interpolation=cv2.INTER_AREA)`, bez kadrowania (obraz niekwadratowy zmienia proporcje). Tę samą metodę stosuje `test.py`. Zbiory testowe z §4.5 mają już rozmiar 512x512, więc skalowanie ich nie zmienia.
+- **Rozdzielczość (reguła 512x512):** Obrazy nośne są sztywno sprowadzane do `512 x 512` pikseli przez `ImageManager` (`image_mgr.to_cover`) przed przetwarzaniem, bez zmiany proporcji treści:
+  - obraz o obu bokach ≥ 512 jest kadrowany do środkowego fragmentu 512x512 bez skalowania;
+  - obraz o krótszym boku `S` < 512 jest powiększany (`cv2.INTER_LINEAR`, jak powiększanie w ataku `scaling`) tak, by krótszy bok miał 512 px (dłuższy bok `L` → `round(L · 512 / S)`), a nadmiar dłuższego boku jest kadrowany centralnie;
+  - obraz 512x512 pozostaje bez zmian.
+
+  Przesunięcie kadru wynosi `(bok − 512) // 2`. Tę samą regułę stosują `test.py` (przez `image_mgr`), import plików z dysku do `workspace/uploads/` (`02_ARCHITECTURE.md` §3) i atak `cropping` z obszarem (§4.3). Zbiory testowe z §4.5 i obrazy `src/` mają już rozmiar 512x512, więc reguła ich nie zmienia.
 - **Pomost YCbCr:** Aplikacja przyjmuje obrazy w odcieniach szarości (1 kanał) oraz RGB (3 kanały). `ImageManager` konwertuje obraz kolorowy przez `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB` (8 bitów, pełny zakres, BT.601). Wtyczki `"Grayscale"` (LSB, DCT, DWT, DWT-DCT, DWT-SVD) otrzymują wyłącznie kanał luminancji `Y` o kształcie `(512, 512)`; po osadzeniu rdzeń scala `Y'` z oryginalnymi `Cb` i `Cr` z powrotem do RGB.
 - **Konwersja jako element protokołu:** Przejście RGB → YCbCr → RGB w `uint8` nie jest bezstratne: zmienia część próbek o 1 poziom (pomiar na `src/example.png`: 0,18% próbek Y po scaleniu). Wszystkie metody przechodzą przez tę samą ścieżkę, a ekstrakcja zawsze działa na obrazie RGB zapisanym po scaleniu. Skutek (np. BER ≈ 0,002 dla LSB bez ataku) jest własnością protokołu, raportowaną w wierszu `attack = none`, a nie błędem wtyczki. Obraz szary podany jako wejście przechodzi konwersję bez strat.
 - **Zaokrąglenie:** Każde `embed()` kończy się kwantyzacją do `uint8` (`plugin.md` §3); jest to część protokołu.
@@ -47,20 +52,25 @@ Reguły wejścia i wyjścia etapów oraz sesji roboczej: `02_ARCHITECTURE.md` §
 Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ataku (`none`) jest raportowany zawsze.
 
 ### 4.3. Zamknięta lista ataków
-| Nazwa (`attack`) | Parametr | Domyślnie | Uwagi |
+| Nazwa (`attack`) | Parametry: typ i zakres (`PARAM_RANGES`) | Domyślnie | Uwagi |
 |---|---|---|---|
-| `jpeg` | `quality` (1–100) | 75 | |
-| `gaussian_noise` | `sigma`, `seed` | 5.0, 42 | |
-| `salt_pepper` | `amount` (0–1), `seed` | 0.01, 42 | |
-| `gaussian_blur` | `kernel` (nieparzysty) | 3 | |
-| `median` | `kernel` (nieparzysty) | 3 | |
-| `rotation` | `angle` (stopnie), `oracle_resync` | 5.0, `false` | jedyny atak rozsynchronizowujący, patrz niżej |
-| `scaling` | `factor` (skalowanie i powrót do 512x512) | 0.5 | siatka zachowana, działa jak filtr |
-| `cropping` | `fraction` (wyzerowany brzeg, 0–1) | 0.1 | rozmiar i położenie zachowane, działa jak zasłonięcie |
+| `jpeg` | `quality`: int 1–100 | 75 | |
+| `gaussian_noise` | `sigma`: float 0–50; `seed`: int 0–2147483647 | 5.0, 42 | |
+| `salt_pepper` | `amount`: float 0–1; `seed`: int 0–2147483647 | 0.01, 42 | |
+| `gaussian_blur` | `kernel`: int nieparzysty 1–31 | 3 | |
+| `median` | `kernel`: int nieparzysty 1–31 | 3 | |
+| `rotation` | `angle`: float −180–180 (stopnie); `oracle_resync`: bool | 5.0, `false` | rozsynchronizowujący, patrz niżej |
+| `scaling` | `factor`: float 0.1–2.0 (skalowanie i powrót do 512x512) | 0.5 | siatka zachowana, działa jak filtr |
+| `cropping` | `x`, `y`: int 0–511; `width`, `height`: int 0–512; `oracle_resync`: bool; `fraction`: float 0–1 | 0, 0, 0, 0, `false`, 0.1 | fragment jako obiekt analizy, patrz niżej |
 
+- Kolumna zakresów jest jedynym źródłem stałej `attack_mgr.PARAM_RANGES`: domknięty przedział `(min, max)` każdego parametru liczbowego. Walidacja w `resolve_params` (wartość spoza zakresu → `ValueError`) oraz granice kontrolek GUI (`gui.md` §6). `kernel` musi być dodatkowo nieparzysty; zakres `seed` jest taki sam jak `seed` wtyczek. Typ wartości (int, float) jest zgodny z wartością domyślną.
 - Kaskada to lista ataków z tej tabeli wykonywana po kolei. Atak zawsze zwraca obraz `512 x 512` `uint8` i jest deterministyczny.
 - Parametry każdego ataku zapisywane są w `manifest.json` i w kolumnie `attack_params` („manifest ataków”).
-- **Synchronizacja geometryczna:** żadna metoda bazowa nie ma mechanizmu resynchronizacji. Wyniki `rotation` raportowane są jako test obciążeniowy bez synchronizacji. Z `oracle_resync = true` atak po obrocie wykonuje obrót odwrotny o znany kąt; różnica wyników obu wariantów oddziela straty z utraty synchronizacji od strat interpolacji i utraty narożników (geometria zwykle niszczy synchronizację, a nie sam znak: Macq, Dittmann, Delp, Proc. IEEE 2004).
+- **`cropping` – fragment jako obiekt analizy:** atak naśladuje kradzież podpisanego obrazu przez zrzut ekranu jego fragmentu. Obszar `x`, `y`, `width`, `height` (piksele siatki 512, w GUI zaznaczany myszą) staje się nowym obrazem: fragment `obraz[y : y + height, x : x + width]` jest sprowadzany do 512x512 regułą z §2, jak zrzut ekranu wczytany do aplikacji.
+  - `oracle_resync = true` zostawia fragment w pierwotnym położeniu na wyzerowanym tle (bez powiększenia), co oddziela utratę treści od utraty synchronizacji – ta sama metodologia co w `rotation`.
+  - Obszar pusty (`width = height = 0`, domyślnie) oznacza dotychczasowy wariant `fraction`: wyzerowany brzeg obejmujący ułamek `fraction` powierzchni, rozmiar i położenie treści zachowane (zgodność z zapisanymi wynikami). Przy niepustym obszarze `fraction` jest pomijany, a przy pustym – `oracle_resync`.
+  - `width` i `height` są oba zerowe albo oba dodatnie, a obszar mieści się w obrazie (`x + width ≤ 512`, `y + height ≤ 512`); w przeciwnym razie `ValueError`.
+- **Synchronizacja geometryczna:** żadna metoda bazowa nie ma mechanizmu resynchronizacji. Synchronizację niszczą `rotation` oraz `cropping` z obszarem (fragment przesunięty i powiększony); ich wyniki raportowane są jako test obciążeniowy bez synchronizacji. Z `oracle_resync = true` `rotation` wykonuje po obrocie obrót odwrotny o znany kąt, a `cropping` zostawia fragment w pierwotnym położeniu; różnica wyników obu wariantów oddziela straty z utraty synchronizacji od strat interpolacji i utraty treści (geometria zwykle niszczy synchronizację, a nie sam znak: Macq, Dittmann, Delp, Proc. IEEE 2004).
 - Dodanie ataku spoza tabeli wymaga zmiany tego pliku i zgody użytkownika.
 
 ### 4.4. Sprawiedliwość porównania
@@ -74,8 +84,8 @@ Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ata
 - Obrazu Lena nie używać w wynikach pracy: część wydawców (m.in. IEEE) nie przyjmuje go od 2024 roku. Pliki `src/lena_*.png` służą wyłącznie testom deweloperskim.
 
 ### 4.6. Zakres bazowy i dodatki
-- **Zakres bazowy:** wtyczki LSB (punkt odniesienia), DCT, DWT, DWT-DCT, DWT-SVD; profile A i B; tryby ładunku `logo` i `random`; 8 ataków; GUI z 6 zakładkami; CLI.
+- **Zakres bazowy:** wtyczki LSB (punkt odniesienia), DCT, DWT, DWT-DCT, DWT-SVD; profile A i B; tryby ładunku `logo` i `random`; 8 ataków; GUI (zakładki: `02_ARCHITECTURE.md` §4); CLI.
 - **Dodatki (opcjonalne, wyłącznie na wyraźne polecenie użytkownika):** D1 Profil C i tekst, D2 scrambling, D3 HiDDeN-64, D4 trening adwersarialny. Metoda DL i atak uczony są raportowane osobno od porównania metod klasycznych. Specyfikacja: `aplikacja.md` §2.
 
 ### 4.7. Ograniczenia opisywane w pracy
-Poza zakresem: synchronizacja geometryczna, ataki kryptograficzne i protokołowe (copy attack, kolizja, niejednoznaczność), druk–skan i zrzut ekranu, subiektywna ocena jakości. Payload 1024 bitów jest znacznie większy niż typowe 64 bity w zastosowaniach DRM (Macq i in. 2004), co obniża odporność wszystkich metod w jednakowym stopniu.
+Poza zakresem: synchronizacja geometryczna, ataki kryptograficzne i protokołowe (copy attack, kolizja, niejednoznaczność), druk–skan, pełny kanał zrzutu ekranu (skalowanie ekranu, profil barw, kompresja – `cropping` z obszarem modeluje wyłącznie wycięcie fragmentu i jego sprowadzenie do 512x512), subiektywna ocena jakości. Payload 1024 bitów jest znacznie większy niż typowe 64 bity w zastosowaniach DRM (Macq i in. 2004), co obniża odporność wszystkich metod w jednakowym stopniu.

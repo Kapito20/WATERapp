@@ -1,7 +1,9 @@
-"""Testy rdzenia: konwersja YCbCr, rzutowanie ładunku na bity, wymiary macierzy, ataki i silnik potoku."""
+"""Testy rdzenia: reguła 512x512, YCbCr, ładunek, ataki, silnik potoku, sloty sesji i pliki własne."""
 
+import zipfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,6 +13,23 @@ from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mg
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
 EXAMPLE_LOGO = PROJECT_ROOT / "src" / "logo.png"
+
+
+def _random_image(shape: tuple[int, ...], seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 256, shape, dtype=np.uint8)
+
+
+def _session_files(session: Path) -> dict[str, bytes]:
+    """Zawartość katalogu sesji: ścieżka względna → bajty pliku (bez ``.gitkeep``)."""
+    return {
+        path.relative_to(session).as_posix(): path.read_bytes()
+        for path in sorted(session.rglob("*"))
+        if path.is_file() and path.name != storage_mgr.PLACEHOLDER_NAME
+    }
+
+
+def _manifest_plugin_keys(session: Path) -> list[str]:
+    return [Path(plugin["path"]).name for plugin in storage_mgr.read_manifest(session)["plugins"]]
 
 
 @pytest.fixture(scope="module")
@@ -31,6 +50,48 @@ def test_to_cover_forces_512_rgb(input_shape: tuple[int, ...]) -> None:
 
     assert cover.shape == image_mgr.COVER_SHAPE_RGB
     assert cover.dtype == np.uint8
+
+
+def test_to_cover_crops_larger_image_without_scaling() -> None:
+    image = _random_image((800, 1000, 3))
+
+    cover = image_mgr.to_cover(image)
+
+    assert image_mgr.cover_operation(image.shape).kind == image_mgr.OPERATION_CROP
+    np.testing.assert_array_equal(cover, image[144:656, 244:756])
+
+
+def test_to_cover_upscales_smaller_image_so_shorter_side_is_512() -> None:
+    image = _random_image((128, 128, 3))
+
+    cover = image_mgr.to_cover(image)
+    operation = image_mgr.cover_operation(image.shape)
+
+    assert operation.kind == image_mgr.OPERATION_UPSCALE
+    assert operation.scale == 4.0
+    np.testing.assert_array_equal(cover, cv2.resize(image, (512, 512), interpolation=cv2.INTER_LINEAR))
+
+
+def test_to_cover_upscales_and_center_crops_non_square_image() -> None:
+    gray = _random_image((300, 700))
+
+    cover = image_mgr.to_cover(gray)
+    operation = image_mgr.cover_operation(gray.shape)
+
+    assert (operation.scaled_height, operation.scaled_width) == (512, 1195)
+    assert (operation.top, operation.left) == (0, 341)
+    upscaled = cv2.resize(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB), (1195, 512), interpolation=cv2.INTER_LINEAR)
+    np.testing.assert_array_equal(cover, upscaled[:, 341:853])
+
+
+def test_to_cover_keeps_512_image_unchanged() -> None:
+    image = _random_image((512, 512, 3))
+
+    cover = image_mgr.to_cover(image)
+
+    assert image_mgr.cover_operation(image.shape).kind == image_mgr.OPERATION_UNCHANGED
+    np.testing.assert_array_equal(cover, image)
+    assert not np.shares_memory(cover, image)
 
 
 def test_load_image_forces_512_rgb(example_cover: np.ndarray) -> None:
@@ -204,7 +265,7 @@ def test_separate_stages_give_same_metrics_as_run(run_workspace: Path, tmp_path:
     )
 
 
-def test_new_embed_clears_current_session(tmp_path: Path) -> None:
+def test_new_embed_starts_empty_current_and_moves_old_session_to_previous(tmp_path: Path) -> None:
     engine.run(EXAMPLE_IMAGE, ["dct"], ENGINE_ATTACKS, workspace=tmp_path)
     session = storage_mgr.current_dir(tmp_path)
     stray_file = session / "stray.txt"
@@ -216,6 +277,9 @@ def test_new_embed_clears_current_session(tmp_path: Path) -> None:
         [storage_mgr.COVER_STAGE, storage_mgr.EMBEDDED_STAGE, storage_mgr.MANIFEST_NAME]
     )
     assert storage_mgr.read_manifest(session)["stages_done"] == [engine.STAGE_EMBED]
+    previous = storage_mgr.previous_dir(tmp_path)
+    assert (previous / "stray.txt").is_file()
+    assert storage_mgr.results_path(previous).is_file()
 
 
 def test_save_session_creates_saved_dir_with_cover(run_workspace: Path) -> None:
@@ -251,3 +315,132 @@ def test_results_csv_has_16_columns_and_none_row_per_combination(run_workspace: 
     assert len(results) == len(ENGINE_PLUGINS) * (len(ENGINE_ATTACKS) + 1)
     assert len(none_rows) == len(ENGINE_PLUGINS)
     assert none_rows[["plugin", "params"]].drop_duplicates().shape[0] == len(ENGINE_PLUGINS)
+
+
+def test_new_analysis_keeps_exactly_one_previous_session(tmp_path: Path) -> None:
+    for plugin in ("lsb", "dct", "dwt"):
+        engine.embed(EXAMPLE_IMAGE, [plugin], workspace=tmp_path)
+
+    previous = storage_mgr.previous_dir(tmp_path)
+    assert _manifest_plugin_keys(storage_mgr.current_dir(tmp_path)) == ["dwt_plugin.py"]
+    assert _manifest_plugin_keys(previous) == ["dct_plugin.py"]
+    assert [path.name.split("__")[1].split("-")[0] for path in (previous / storage_mgr.EMBEDDED_STAGE).iterdir()] == ["dct"]
+    assert storage_mgr.list_saved_sessions(tmp_path) == []
+
+
+def test_empty_current_does_not_overwrite_previous(tmp_path: Path) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+    storage_mgr.clear_current(tmp_path)
+
+    engine.embed(EXAMPLE_IMAGE, ["dwt"], workspace=tmp_path)
+
+    assert _manifest_plugin_keys(storage_mgr.previous_dir(tmp_path)) == ["lsb_plugin.py"]
+
+
+def test_restore_previous_swaps_current_and_previous(tmp_path: Path) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], ENGINE_ATTACKS, workspace=tmp_path)
+    current = storage_mgr.current_dir(tmp_path)
+    first_session = _session_files(current)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+    second_session = _session_files(current)
+
+    restored = storage_mgr.restore_session(storage_mgr.PREVIOUS_DIR_NAME, tmp_path)
+
+    assert restored == current
+    assert _session_files(current) == first_session
+    assert _session_files(storage_mgr.previous_dir(tmp_path)) == second_session
+    assert storage_mgr.read_manifest(current)["stages_done"] == list(engine.STAGE_ORDER)
+    assert storage_mgr.read_results(current).shape[0] == len(ENGINE_ATTACKS) + 1
+
+
+def test_restore_saved_session_copies_files_and_moves_current_to_previous(tmp_path: Path) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    saved = storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    saved_files = _session_files(saved)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+    current_before = _session_files(storage_mgr.current_dir(tmp_path))
+
+    storage_mgr.restore_session("pierwsza", tmp_path)
+
+    assert _session_files(storage_mgr.current_dir(tmp_path)) == saved_files
+    assert storage_mgr.read_manifest(storage_mgr.current_dir(tmp_path)) == storage_mgr.read_manifest(saved)
+    assert _session_files(storage_mgr.previous_dir(tmp_path)) == current_before
+    assert _session_files(saved) == saved_files
+
+
+def test_reserved_slot_names_cannot_be_saved_sessions(run_workspace: Path) -> None:
+    for name in (storage_mgr.CURRENT_DIR_NAME, storage_mgr.PREVIOUS_DIR_NAME):
+        with pytest.raises(ValueError, match="zastrzeżona"):
+            storage_mgr.save_session(name, workspace=run_workspace)
+
+
+def test_export_session_as_folder_and_zip(run_workspace: Path, tmp_path: Path) -> None:
+    expected = _session_files(storage_mgr.current_dir(run_workspace))
+    destination = tmp_path / "eksport"
+
+    folder = storage_mgr.export_session(storage_mgr.CURRENT_DIR_NAME, destination, workspace=run_workspace)
+    archive = storage_mgr.export_session(storage_mgr.CURRENT_DIR_NAME, destination, archive=True, workspace=run_workspace)
+
+    assert folder == destination / storage_mgr.CURRENT_DIR_NAME
+    assert _session_files(folder) == expected
+    assert archive == destination / f"{storage_mgr.CURRENT_DIR_NAME}{storage_mgr.ARCHIVE_SUFFIX}"
+    with zipfile.ZipFile(archive) as exported:
+        prefix = f"{storage_mgr.CURRENT_DIR_NAME}/"
+        assert {name.removeprefix(prefix): exported.read(name) for name in exported.namelist()} == expected
+    with pytest.raises(FileExistsError):
+        storage_mgr.export_session(storage_mgr.CURRENT_DIR_NAME, destination, workspace=run_workspace)
+
+
+def test_attack_file_and_extract_file_do_not_change_current(run_workspace: Path, tmp_path: Path) -> None:
+    session = storage_mgr.current_dir(run_workspace)
+    before = _session_files(session)
+    embedded = next(
+        path for path in storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE, run_workspace) if "__dct-" in path.name
+    )
+    results = storage_mgr.read_results(session)
+    dct_none_ber = results[(results["plugin"] == "dct") & (results["attack"] == metrics.NO_ATTACK)]["ber"].item()
+
+    attacked = engine.attack_file(embedded, ["jpeg:quality=50", "gaussian_noise"], tmp_path / "ataki", workspace=run_workspace)
+    blind = engine.extract_file(attacked.outputs[0], "dct", "A", output=tmp_path / "znaki", workspace=run_workspace)
+    with_logo = engine.extract_file(embedded, "dct", "A", logo=EXAMPLE_LOGO, workspace=run_workspace)
+
+    assert attacked.errors == []
+    assert [path.name.startswith(f"{embedded.stem}__") for path in attacked.outputs] == [True, True]
+    assert all(path.parent == tmp_path / "ataki" and path.is_file() for path in attacked.outputs)
+    assert blind.ber is None and blind.ncc is None
+    assert blind.output is not None and blind.output.is_file()
+    assert with_logo.ber == pytest.approx(dct_none_ber)
+    assert with_logo.output is None
+    with pytest.raises(ValueError, match="bieżącej sesji"):
+        engine.attack_file(embedded, ["jpeg"], session / "obce", workspace=run_workspace)
+    assert _session_files(session) == before
+
+
+def test_import_files_normalizes_images_and_keeps_logo_size(tmp_path: Path) -> None:
+    source = image_mgr.save_png(_random_image((600, 900, 3)), tmp_path / "duzy.png")
+    workspace = tmp_path / "workspace"
+
+    image = storage_mgr.import_files([source], workspace=workspace)[0]
+    logo = storage_mgr.import_files([EXAMPLE_LOGO], logo=True, workspace=workspace)[0]
+
+    assert image.target == storage_mgr.uploads_dir(workspace) / "duzy.png"
+    assert image.operation is not None and image.operation.kind == image_mgr.OPERATION_CROP
+    np.testing.assert_array_equal(image_mgr.load_original_rgb(image.target), image_mgr.to_cover(image_mgr.load_original_rgb(source)))
+    assert logo.target == storage_mgr.payloads_dir(workspace) / "logo.png"
+    assert image_mgr.load_original_rgb(logo.target).shape == image_mgr.load_original_rgb(EXAMPLE_LOGO).shape
+
+
+def test_import_files_rejects_file_that_is_not_an_image(tmp_path: Path) -> None:
+    fake_png = tmp_path / "notatka.png"
+    fake_png.write_text("to nie jest obraz", encoding="utf-8")
+    text_file = tmp_path / "dane.txt"
+    text_file.write_text("tekst", encoding="utf-8")
+    valid = image_mgr.save_png(_random_image((64, 64, 3)), tmp_path / "poprawny.png")
+    workspace = tmp_path / "workspace"
+
+    with pytest.raises(ValueError, match="nie jest obsługiwanym obrazem"):
+        storage_mgr.import_files([valid, fake_png], workspace=workspace)
+    with pytest.raises(ValueError, match="nieobsługiwane rozszerzenie"):
+        storage_mgr.import_files([text_file], workspace=workspace)
+    assert not storage_mgr.uploads_dir(workspace).exists()

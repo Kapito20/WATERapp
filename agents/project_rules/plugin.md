@@ -202,11 +202,13 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
 * `embed()`: RGB `uint8` → `float32` → normalizacja zgodna z `meta` → podział na 16 kafli `(16, 3, 128, 128)` jako jeden batch → `with torch.no_grad():` enkoder → złożenie kafli → denormalizacja → `clip/round/uint8`.
 * `extract()`: ten sam podział → dekoder → próg `0.5` dla `binary01` lub `0` dla `bipolar` → spłaszczenie w kolejności kafli.
 * Urządzenie z `params["device"]` (domyślnie `"cpu"`), `requires_gpu=False`, jeśli model działa na CPU. Weryfikacja determinizmu odbywa się na CPU; operacje cuDNN mogą być niedeterministyczne.
+* **Siła (`params["strength"]`, zakres 0.1–3.0):** `I_w = I_co + strength · (I_en − I_co)` przed denormalizacją; `strength = 1` to wyjście kodera. Wartość domyślna jest kalibrowana do PSNR 40 ± 1 dB na `src/example.png` (§5), o ile BER bez ataku pozostaje ≤ 0.01; w przeciwnym razie `strength = 1` z raportem rzeczywistego PSNR. Parametr nie występuje w artykule – opis w „Odstępstwach”.
+* Domyślny checkpoint: `hidden64.pt` (jedyny plik `.pt` objęty repozytorium, wyjątek w `.gitignore`).
 
 **Trening (poza wtyczką).**
-* Skrypt `training/train_hidden.py` w korzeniu projektu – nie w `plugins/`, bo trening czyta zbiór danych i zapisuje checkpointy.
+* Skrypt `training/train_hidden.py` w korzeniu projektu – nie w `plugins/`, bo trening czyta zbiór danych i zapisuje checkpointy. Uruchomienie: `python -m training.train_hidden --data workspace/datasets/<nazwa>`.
 * Dane: `workspace/datasets/` (np. podzbiór COCO), losowe wycinki 128x128.
-* Warstwy szumu zgodne z artykułem oraz obowiązkowo **warstwa kwantyzacji `uint8`** (zaokrąglenie z estymatorem straight-through), bo inferencja zawsze kończy się `np.round` – bez niej BER bez ataku nie będzie zerowy.
+* Warstwy szumu: **kwantyzacja `uint8`** (zaokrąglenie z estymatorem straight-through) stosowana zawsze, bo inferencja kończy się `np.round` – bez niej BER bez ataku nie będzie zerowy; następnie dla każdego minibatcha losowo `Identity`, `JpegMask` (5 × 5 współczynników DCT w Y, 3 × 3 w U, V) albo `Crop` (p = 0.035), z parametrami z artykułu.
 * Skrypt zapisuje checkpoint w formacie powyżej, z kompletnym `meta`.
 
 ---

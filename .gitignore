@@ -141,18 +141,22 @@ cython_debug/
 
 
 # --- Workspace (stan aplikacji, 02_ARCHITECTURE.md §3) ---
-# Dane wejściowe użytkownika, bieżąca sesja, zapisane sesje i log błędów; w repozytorium tylko .gitkeep
+# Dane wejściowe użytkownika, pliki wczytane z dysku, sloty sesji i log błędów; w repozytorium tylko .gitkeep
 workspace/datasets/*
 workspace/payloads/*
+workspace/uploads/*
 workspace/current/*
+workspace/previous/*
 workspace/saved/*
 workspace/logs/*
+workspace/.swap-*/
 !workspace/datasets/.gitkeep
 !workspace/payloads/.gitkeep
+!workspace/uploads/.gitkeep
 !workspace/current/.gitkeep
+!workspace/previous/.gitkeep
 !workspace/saved/.gitkeep
 !workspace/logs/.gitkeep
-!workspace/datasets/.gitkeep
 
 # --- Dokumentacja dla agenta ---
 !agents/
@@ -163,10 +167,11 @@ agents/scratchpad/
 /logs/
 
 # --- Modele Deep Learning (Pliki wag .pt / .pth) ---
-# Nie wrzucamy ciężkich wag modeli do repozytorium GitHub
+# Nie wrzucamy ciężkich wag modeli do repozytorium GitHub; wyjątek: domyślne wagi HiDDeN-64 (ok. 1,8 MB, Dodatek D3)
 plugins/deep_learning/checkpoints/*.pt
 plugins/deep_learning/checkpoints/*.pth
 !plugins/deep_learning/checkpoints/.gitkeep
+!plugins/deep_learning/checkpoints/hidden64.pt
 
 # --- Pliki systemowe OS ---
 .DS_Store

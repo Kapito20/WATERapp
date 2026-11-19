@@ -85,6 +85,19 @@ python -m cli.cli_app benchmark workspace/datasets/classic -p lsb -p dct -p dwt 
 
 Sesja robocza `workspace/current/` zawiera katalogi `0_cover/`, `1_embedded/`, `2_attacked/` i `3_extracted/` oraz pliki `manifest.json` (parametry, środowisko) i `results.csv` (16 kolumn).
 
+## Dodatek D3: HiDDeN-64
+
+Wtyczka `hidden` (`plugins/deep_learning/hidden_plugin.py`) to sieć HiDDeN (Zhu i in., ECCV 2018) w wariancie 64 bity na kafel 128x128. Obraz 512x512 to 16 kafli, czyli 1024 bity (wyłącznie profil A). Domyślne wagi `plugins/deep_learning/checkpoints/hidden64.pt` są w repozytorium, a inferencja działa na CPU. Wyniki raportuj w osobnej sesji, niezależnie od metod klasycznych.
+
+Trening od nowa wymaga folderu kolorowych obrazów (projekt: 9000 obrazów COCO train2017 w `workspace/datasets/coco9k/`). Na GPU NVIDIA zainstaluj torch z CUDA, np. `pip install --force-reinstall --no-deps torch==2.15.0+cu132 torchvision==0.29.2+cu132 --index-url https://download.pytorch.org/whl/cu132`.
+
+```bash
+python -m training.train_hidden --data workspace/datasets/coco9k            # 400 epok, checkpoint i stan po każdej epoce
+python -m training.train_hidden --data workspace/datasets/coco9k --resume   # kontynuacja po przerwaniu (Ctrl+C)
+python test.py --plugin plugins/deep_learning/hidden_plugin.py --profile A --psnr-range 39 41
+python -m cli.cli_app benchmark workspace/datasets/classic -p hidden -a jpeg -a gaussian_noise -a salt_pepper -a gaussian_blur -a median -a rotation -a scaling -a cropping
+```
+
 ## Testy
 
 ```bash

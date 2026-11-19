@@ -1,9 +1,10 @@
-"""Sesja robocza na dysku: ``current/``, ``saved/``, ``manifest.json``, ``results.csv``, ``app_errors.jsonl``.
+"""Sesja robocza na dysku: sloty ``current/``, ``previous/``, ``saved/``, import plików, ``app_errors.jsonl``.
 
 Specyfikacja: ``02_ARCHITECTURE.md`` §3. Stan aplikacji to wyłącznie pliki w katalogu
 ``workspace/``; każda funkcja przyjmuje jego ścieżkę jako argument ``workspace``
 (domyślnie ``workspace/`` w korzeniu repozytorium), co pozwala uruchamiać testy
-w katalogu tymczasowym.
+w katalogu tymczasowym. Sloty sesji: ``current`` (bieżąca), ``previous`` (jedna
+poprzednia, przenoszona przy nowej analizie) i nazwy sesji zapisanych w ``saved/``.
 """
 
 import csv
@@ -12,8 +13,11 @@ import json
 import platform
 import re
 import shutil
+import tempfile
 import traceback
+import zipfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -23,16 +27,22 @@ import numpy as np
 import pandas as pd
 
 from core.attack_mgr import Cascade
-from core.image_mgr import save_png
+from core.image_mgr import IMAGE_EXTENSIONS, CoverOperation, cover_operation, load_original_rgb, save_png, to_cover
 from core.metrics import NO_ATTACK
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
 
 CURRENT_DIR_NAME: str = "current"
+PREVIOUS_DIR_NAME: str = "previous"
 SAVED_DIR_NAME: str = "saved"
+UPLOADS_DIR_NAME: str = "uploads"
+PAYLOADS_DIR_NAME: str = "payloads"
 LOGS_DIR_NAME: str = "logs"
 PLACEHOLDER_NAME: str = ".gitkeep"
+RESERVED_SESSION_NAMES: frozenset[str] = frozenset({CURRENT_DIR_NAME, PREVIOUS_DIR_NAME})
+ARCHIVE_SUFFIX: str = ".zip"
+SWAP_DIR_PREFIX: str = ".swap-"
 
 COVER_STAGE: str = "0_cover"
 EMBEDDED_STAGE: str = "1_embedded"
@@ -78,9 +88,54 @@ ENVIRONMENT_PACKAGES: Mapping[str, str] = {
 _SESSION_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
+@dataclass(frozen=True)
+class ImportedFile:
+    """Plik wczytany z dysku: obraz w ``uploads/`` po regule 512x512 albo logo w ``payloads/``."""
+
+    source: Path
+    target: Path
+    height: int
+    width: int
+    operation: CoverOperation | None
+
+    def describe(self) -> str:
+        """Rozmiar pierwotny i wykonana operacja (logo: bez zmiany rozmiaru)."""
+        if self.operation is None:
+            return f"{self.width}x{self.height} px: logo bez zmiany rozmiaru"
+        return self.operation.describe()
+
+
 def current_dir(workspace: Path = WORKSPACE_DIR) -> Path:
     """Katalog bieżącej sesji ``workspace/current/``."""
     return Path(workspace) / CURRENT_DIR_NAME
+
+
+def previous_dir(workspace: Path = WORKSPACE_DIR) -> Path:
+    """Katalog poprzedniej sesji ``workspace/previous/``."""
+    return Path(workspace) / PREVIOUS_DIR_NAME
+
+
+def uploads_dir(workspace: Path = WORKSPACE_DIR) -> Path:
+    """Katalog obrazów wczytanych z dysku ``workspace/uploads/``."""
+    return Path(workspace) / UPLOADS_DIR_NAME
+
+
+def payloads_dir(workspace: Path = WORKSPACE_DIR) -> Path:
+    """Katalog plików logo ``workspace/payloads/``."""
+    return Path(workspace) / PAYLOADS_DIR_NAME
+
+
+def session_slot_dir(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
+    """Katalog slotu sesji: ``current``, ``previous`` albo nazwa sesji zapisanej.
+
+    Raises:
+        ValueError: Niedozwolona nazwa sesji zapisanej.
+    """
+    if slot == CURRENT_DIR_NAME:
+        return current_dir(workspace)
+    if slot == PREVIOUS_DIR_NAME:
+        return previous_dir(workspace)
+    return saved_session_dir(slot, workspace)
 
 
 def stage_dir(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
@@ -94,12 +149,113 @@ def stage_dir(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
 
 
 def clear_current(workspace: Path = WORKSPACE_DIR) -> None:
-    """Usuwa całą zawartość ``current/`` poza plikiem ``.gitkeep`` (początek nowej analizy)."""
-    session = current_dir(workspace)
-    session.mkdir(parents=True, exist_ok=True)
-    for entry in session.iterdir():
-        if entry.name != PLACEHOLDER_NAME:
-            _remove_path(entry)
+    """Usuwa całą zawartość ``current/`` poza plikiem ``.gitkeep``; ``previous/`` i ``saved/`` bez zmian."""
+    _clear_directory(current_dir(workspace))
+
+
+def move_current_to_previous(workspace: Path = WORKSPACE_DIR) -> bool:
+    """Przenosi bieżącą sesję do ``previous/`` przed nową analizą (wcześniejsza ``previous/`` jest usuwana).
+
+    Przeniesienie następuje tylko wtedy, gdy ``current/`` zawiera ``manifest.json``; pusty
+    ``current/`` nie nadpisuje ``previous/``.
+
+    Returns:
+        ``True``, gdy sesja została przeniesiona.
+    """
+    source = current_dir(workspace)
+    if not manifest_path(source).is_file():
+        return False
+    target = previous_dir(workspace)
+    _clear_directory(target)
+    _move_contents(source, target)
+    return True
+
+
+def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
+    """Przywraca ``previous`` albo sesję zapisaną do ``current/``.
+
+    ``previous`` zamienia się miejscami z ``current`` (przywrócenie jest odwracalne). Sesja
+    zapisana jest kopiowana do ``current/`` po przeniesieniu bieżącej sesji do ``previous/``
+    i pozostaje bez zmian.
+
+    Returns:
+        Katalog ``current/``.
+
+    Raises:
+        ValueError: Slot ``current`` lub niedozwolona nazwa sesji.
+        FileNotFoundError: Slot nie zawiera sesji (brak ``manifest.json``).
+    """
+    if slot == CURRENT_DIR_NAME:
+        raise ValueError("Sesja current jest już bieżąca; przywrócić można previous albo sesję zapisaną.")
+    source = session_slot_dir(slot, workspace)
+    if not manifest_path(source).is_file():
+        raise FileNotFoundError(f"Slot {slot!r} nie zawiera sesji (brak {MANIFEST_NAME}).")
+    if slot == PREVIOUS_DIR_NAME:
+        _swap_current_and_previous(workspace)
+    else:
+        move_current_to_previous(workspace)
+        clear_current(workspace)
+        shutil.copytree(source, current_dir(workspace), dirs_exist_ok=True, ignore=shutil.ignore_patterns(PLACEHOLDER_NAME))
+    return current_dir(workspace)
+
+
+def export_session(slot: str, destination: str | Path, archive: bool = False, workspace: Path = WORKSPACE_DIR) -> Path:
+    """Kopiuje slot sesji do folderu ``destination`` jako katalog ``<slot>/`` albo archiwum ``<slot>.zip``.
+
+    Folder docelowy jest tworzony, jeśli nie istnieje.
+
+    Returns:
+        Ścieżka utworzonego katalogu lub archiwum.
+
+    Raises:
+        FileNotFoundError: Slot nie zawiera sesji (brak ``manifest.json``).
+        FileExistsError: Cel eksportu już istnieje (bez nadpisywania).
+        ValueError: Niedozwolona nazwa slotu albo cel wewnątrz eksportowanej sesji.
+    """
+    source = session_slot_dir(slot, workspace)
+    if not manifest_path(source).is_file():
+        raise FileNotFoundError(f"Slot {slot!r} nie zawiera sesji (brak {MANIFEST_NAME}); nie ma czego eksportować.")
+    folder = Path(destination)
+    target = folder / (f"{slot}{ARCHIVE_SUFFIX}" if archive else slot)
+    if target.resolve().is_relative_to(source.resolve()):
+        raise ValueError(f"Cel eksportu {target} leży wewnątrz eksportowanej sesji {source}.")
+    if target.exists():
+        raise FileExistsError(f"Cel eksportu już istnieje: {target}")
+    folder.mkdir(parents=True, exist_ok=True)
+    if archive:
+        _write_zip(source, target, root_name=slot)
+    else:
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns(PLACEHOLDER_NAME))
+    return target
+
+
+def import_files(paths: Sequence[str | Path], logo: bool = False, workspace: Path = WORKSPACE_DIR) -> list[ImportedFile]:
+    """Wczytuje pliki z dysku do katalogu roboczego (``02_ARCHITECTURE.md`` §3, reguła 7).
+
+    Obraz jest sprowadzany do 512x512 (``image_mgr.to_cover``) i zapisywany jako
+    ``uploads/<nazwa>.png``; logo (``logo=True``) trafia do ``payloads/<nazwa>.png`` bez zmiany
+    rozmiaru. Wszystkie pliki są weryfikowane przed zapisem, więc błąd jednego pliku
+    przerywa import bez zapisu. Plik o tej samej nazwie w katalogu docelowym jest nadpisywany.
+
+    Raises:
+        ValueError: Brak plików, nieobsługiwane rozszerzenie, plik nie jest obrazem albo
+            dwa pliki o tej samej nazwie bez rozszerzenia.
+        FileNotFoundError: Plik nie istnieje.
+    """
+    sources = [Path(path) for path in paths]
+    if not sources:
+        raise ValueError("Brak plików do wczytania.")
+    stems = [source.stem for source in sources]
+    duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
+    if duplicates:
+        raise ValueError(f"Pliki o tej samej nazwie kolidują w katalogu docelowym: {duplicates}.")
+    prepared = [_prepare_import(source, logo) for source in sources]
+    target_dir = payloads_dir(workspace) if logo else uploads_dir(workspace)
+    imported: list[ImportedFile] = []
+    for source, (image, height, width, operation) in zip(sources, prepared):
+        target = save_png(image, target_dir / f"{source.stem}{IMAGE_SUFFIX}")
+        imported.append(ImportedFile(source.resolve(), target, height, width, operation))
+    return imported
 
 
 def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
@@ -300,9 +456,9 @@ def read_results(session: Path | None = None) -> pd.DataFrame:
     return pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str})
 
 
-def current_status(workspace: Path = WORKSPACE_DIR) -> dict[str, Any]:
-    """Stan bieżącej sesji: manifest (lub ``None``), liczba obrazów w etapach, liczba wierszy wyników."""
-    session = current_dir(workspace)
+def session_status(session: Path) -> dict[str, Any]:
+    """Stan sesji w katalogu ``session``: manifest (lub ``None``), liczba obrazów w etapach, liczba wierszy wyników."""
+    session = Path(session)
     manifest = read_manifest(session) if manifest_path(session).is_file() else None
     results_file = results_path(session)
     result_rows = 0
@@ -311,21 +467,42 @@ def current_status(workspace: Path = WORKSPACE_DIR) -> dict[str, Any]:
             result_rows = max(sum(1 for _ in csv.reader(handle)) - 1, 0)
     return {
         "manifest": manifest,
-        "stages": {stage: len(list_stage_images(stage, workspace)) for stage in STAGE_DIRS},
+        "stages": {stage: _count_stage_images(session / stage) for stage in STAGE_DIRS},
         "result_rows": result_rows,
     }
+
+
+def current_status(workspace: Path = WORKSPACE_DIR) -> dict[str, Any]:
+    """Stan bieżącej sesji (``session_status`` katalogu ``current/``)."""
+    return session_status(current_dir(workspace))
+
+
+def session_slots(workspace: Path = WORKSPACE_DIR) -> list[dict[str, Any]]:
+    """Stan slotów ``current``, ``previous`` i każdej sesji zapisanej.
+
+    Returns:
+        Lista słowników z kluczami ``slot`` (nazwa do ``restore_session``/``export_session``),
+        ``path`` oraz polami ``session_status``.
+    """
+    saved_root = Path(workspace) / SAVED_DIR_NAME
+    slots = {CURRENT_DIR_NAME: current_dir(workspace), PREVIOUS_DIR_NAME: previous_dir(workspace)}
+    slots.update({name: saved_root / name for name in list_saved_sessions(workspace)})
+    return [{"slot": slot, "path": path, **session_status(path)} for slot, path in slots.items()]
 
 
 def saved_session_dir(name: str, workspace: Path = WORKSPACE_DIR) -> Path:
     """Katalog zapisanej sesji ``saved/<name>/``.
 
     Raises:
-        ValueError: Nazwa jest pusta, zaczyna się od kropki lub zawiera znaki spoza ``[A-Za-z0-9_.-]``.
+        ValueError: Nazwa jest pusta, zaczyna się od kropki, zawiera znaki spoza ``[A-Za-z0-9_.-]``
+            albo jest zastrzeżoną nazwą slotu (``current``, ``previous``).
     """
     if not _SESSION_NAME_PATTERN.fullmatch(name):
         raise ValueError(
             f"Nazwa sesji {name!r} jest niedozwolona: litery, cyfry, '_', '.', '-'; pierwszy znak to litera lub cyfra."
         )
+    if name in RESERVED_SESSION_NAMES:
+        raise ValueError(f"Nazwa sesji {name!r} jest zastrzeżona dla slotu sesji ({sorted(RESERVED_SESSION_NAMES)}).")
     return Path(workspace) / SAVED_DIR_NAME / name
 
 
@@ -421,3 +598,56 @@ def _remove_path(path: Path) -> None:
         shutil.rmtree(path)
     elif path.exists():
         path.unlink()
+
+
+def _clear_directory(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for entry in directory.iterdir():
+        if entry.name != PLACEHOLDER_NAME:
+            _remove_path(entry)
+
+
+def _move_contents(source: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    if not source.is_dir():
+        return
+    for entry in source.iterdir():
+        if entry.name != PLACEHOLDER_NAME:
+            shutil.move(str(entry), str(target / entry.name))
+
+
+def _swap_current_and_previous(workspace: Path) -> None:
+    current = current_dir(workspace)
+    previous = previous_dir(workspace)
+    if not manifest_path(current).is_file():
+        clear_current(workspace)
+    # Katalog przejściowy usuwany jest tylko pusty (rmdir): przy błędzie przenoszenia
+    # zawiera bieżącą sesję i pozostaje na dysku do ręcznego odzyskania.
+    holding = Path(tempfile.mkdtemp(prefix=SWAP_DIR_PREFIX, dir=workspace))
+    _move_contents(current, holding)
+    _move_contents(previous, current)
+    _move_contents(holding, previous)
+    holding.rmdir()
+
+
+def _write_zip(source: Path, target: Path, root_name: str) -> None:
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(source.rglob("*")):
+            if path.is_file() and path.name != PLACEHOLDER_NAME:
+                archive.write(path, (Path(root_name) / path.relative_to(source)).as_posix())
+
+
+def _prepare_import(source: Path, logo: bool) -> tuple[np.ndarray, int, int, CoverOperation | None]:
+    if source.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise ValueError(f"Plik {source.name} ma nieobsługiwane rozszerzenie; dozwolone: {sorted(IMAGE_EXTENSIONS)}.")
+    original = load_original_rgb(source)
+    height, width = original.shape[:2]
+    if logo:
+        return original, height, width, None
+    return to_cover(original), height, width, cover_operation(original.shape)
+
+
+def _count_stage_images(directory: Path) -> int:
+    if not directory.is_dir():
+        return 0
+    return sum(1 for _ in directory.glob(f"*{IMAGE_SUFFIX}"))

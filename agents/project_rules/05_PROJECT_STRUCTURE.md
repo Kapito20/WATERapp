@@ -37,11 +37,11 @@ WATERapp/
 │
 ├── core/                        # SILNIK
 │   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie wtyczek
-│   ├── image_mgr.py             # Wczytanie, 512x512, pomost RGB <-> YCbCr, zapis PNG
+│   ├── image_mgr.py             # Wczytanie, reguła 512x512 (kadr / powiększenie), pomost RGB <-> YCbCr, zapis PNG
 │   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
 │   ├── attack_mgr.py            # 8 ataków i kaskada
 │   ├── metrics.py               # PSNR, SSIM, BER, NCC, progi robocze, raport zbiorczy
-│   └── storage_mgr.py           # Sesja: current/, saved/, manifest.json, results.csv, app_errors.jsonl
+│   └── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, app_errors.jsonl
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
@@ -77,8 +77,10 @@ WATERapp/
 │
 ├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
 │   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
-│   ├── payloads/                # Pliki logo użytkownika
+│   ├── payloads/                # Pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
+│   ├── uploads/                 # Obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG)
 │   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
+│   ├── previous/                # Jedna poprzednia sesja (przeniesiona automatycznie przy nowej analizie)
 │   ├── saved/                   # Zapisane sesje: saved/<nazwa>/
 │   └── logs/
 │       └── app_errors.jsonl     # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
@@ -87,7 +89,7 @@ WATERapp/
 │   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Problem lub decyzja | Rozwiązanie lub uzasadnienie
 │
 ├── docs/
-│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie 7.4), materiał do pracy inżynierskiej
+│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie E.1), materiał do pracy inżynierskiej
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika

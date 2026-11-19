@@ -7,9 +7,10 @@ Plik zawiera wyłącznie treści, które nie występują w innych dokumentach: m
 |---|---|
 | Twarde ograniczenia, styl kodu, dziennik | `CLAUDE.md` §1, §3, §4 |
 | Cele wymierne i lista zadań z promptami | `instrukcje.md` |
-| Cel projektu, protokół badawczy, 512x512, pomost YCbCr, profile i tryby ładunku, etapy, lista ataków, sprawiedliwość porównania, zbiór testowy, zakres bazowy, ograniczenia | `01_PROJECT_ASSUMPTIONS.md` |
-| Warstwy, etapy silnika, sesja robocza, `manifest.json`, `results.csv`, równoważność GUI i CLI | `02_ARCHITECTURE.md` |
-| Stos technologiczny, inicjalizacja `.venv`, definicje metryk, progi robocze | `03_TOOLS_AND_ENV.md` |
+| Cel projektu, protokół badawczy, reguła 512x512, pomost YCbCr, profile i tryby ładunku, etapy, lista ataków z zakresami parametrów (w tym `cropping` z obszarem), sprawiedliwość porównania, zbiór testowy, zakres bazowy, ograniczenia | `01_PROJECT_ASSUMPTIONS.md` |
+| Warstwy, etapy silnika, gałęzie wtyczek, składnia zakresu `start..stop..step`, funkcje na pliku własnym, sesja robocza (sloty `current`, `previous`, `saved`, katalog `uploads`), `manifest.json`, `results.csv`, raport zbiorczy i PDF, równoważność GUI i CLI | `02_ARCHITECTURE.md` |
+| Stos technologiczny (w tym `tkinter` i `matplotlib`), inicjalizacja `.venv`, definicje metryk, progi robocze | `03_TOOLS_AND_ENV.md` |
+| Wygląd i układ GUI: motyw i konfiguracja Streamlit, zakazy, komponenty, widoki 7 zakładek, scenariusze zakładki Analysis, kryteria akceptacji | `gui.md` (`agents/prompts/`) |
 | Wersje zależności | `requirements.txt` w korzeniu repozytorium |
 | Drzewo katalogów | `05_PROJECT_STRUCTURE.md` |
 | Kontrakt wtyczek: sygnatury, `PLUGIN_CONFIG`, `params`, `reference_image`, reguły numeryczne, rodziny algorytmów, antywzorce | `plugin.md` |

@@ -18,10 +18,13 @@ Pillow>=10.2.0                 # Bezstratna obsługa formatów graficznych (PNG,
 torch>=2.2.0                   # Główny silnik tensorowy (wsparcie Python 3.12 od wersji 2.2)
 torchvision>=0.17.0            # Transformacje tensorowe dla modeli wizyjnych
 
-# --- GUI (Streamlit, 6 zakładek wywołujących bezpośrednio core.engine) i Wizualizacja ---
-streamlit>=1.46.0              # Interfejs 6 zakładek, pasek postępu benchmarku; od 1.46 config.toml z gui/.streamlit/
-pandas>=2.2.0                  # Odczyt i agregacja results.csv (raport zbiorczy)
-plotly>=5.19.0                 # Interaktywne wykresy w zakładce Dashboard
+# --- GUI (Streamlit, 7 zakładek wywołujących bezpośrednio core; okna Eksploratora: tkinter z biblioteki standardowej) ---
+streamlit>=1.46.0              # Interfejs 7 zakładek wyłącznie na localhost; od 1.46 config.toml z gui/.streamlit/
+pandas>=2.2.0                  # Odczyt i agregacja results.csv (raport zbiorczy, scenariusze analizy)
+plotly>=5.19.0                 # Interaktywne wykresy scenariuszy w zakładce Analysis, zaznaczanie obszaru cropping
+
+# --- Raport PDF sesji (core/report_mgr.py) ---
+matplotlib>=3.8.0              # PdfPages i wbudowana czcionka DejaVu Sans z polskimi znakami (Python 3.12 od 3.8)
 
 # --- Testy Jednostkowe, Integracyjne i Czystość Kodu ---
 pytest>=8.1.0                  # Framework testowy (test_core.py, test_metrics.py)

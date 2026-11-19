@@ -1,9 +1,11 @@
-"""Silnik potoku: wykrywanie wtyczek oraz etapy ``embed``, ``attack``, ``extract``, ``evaluate``.
+"""Silnik potoku: wykrywanie wtyczek, etapy ``embed``, ``attack``, ``extract``, ``evaluate`` i funkcje na pliku własnym.
 
 Specyfikacja: ``02_ARCHITECTURE.md`` §2–3, kontrakt wtyczek: ``plugin.md`` §1.
 Każdy etap czyta cały katalog etapu poprzedniego w ``workspace/current/`` i zapisuje
 wynik do własnego katalogu; ``run()`` i ``benchmark()`` są wyłącznie złożeniem tych
-etapów. Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
+etapów, a nowa analiza zaczyna się od przeniesienia ``current/`` do ``previous/``.
+``attack_file()`` i ``extract_file()`` przetwarzają plik własny bez zmiany sesji.
+Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
 ``workspace/logs/app_errors.jsonl``, a etap przechodzi do następnej kombinacji.
 Błędne dane wejściowe (nieznana wtyczka, parametr, atak, profil) zgłaszają wyjątek
 przed rozpoczęciem pracy.
@@ -25,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from core import attack_mgr, metrics, payload_mgr, storage_mgr
-from core.image_mgr import COVER_SIZE, load_image, merge_luminance, split_luminance
+from core.image_mgr import COVER_SIZE, IMAGE_EXTENSIONS, load_image, merge_luminance, save_png, split_luminance
 from core.payload_mgr import DEFAULT_RANDOM_SEED, PayloadProfile
 from core.storage_mgr import (
     ATTACKED_STAGE,
@@ -58,8 +60,6 @@ DEFAULT_LOGO: Path = PROJECT_ROOT / "src" / "logo.png"
 PAYLOAD_LOGO: str = "logo"
 PAYLOAD_RANDOM: str = "random"
 LOGO_BIT_THRESHOLD: int = 128
-
-IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm", ".ppm", ".webp"})
 
 MODE_SINGLE: str = "single"
 MODE_BENCHMARK: str = "benchmark"
@@ -197,7 +197,7 @@ class PipelineReport:
 
 @dataclass(frozen=True)
 class FileExtraction:
-    """Ekstrakcja ze wskazanego pliku spoza sesji (``extract_file()``)."""
+    """Odczyt znaku z pliku własnego (``extract_file()``); ``ber`` i ``ncc`` puste bez logo wzorcowego."""
 
     plugin: str
     params: Mapping[str, Any]
@@ -205,9 +205,10 @@ class FileExtraction:
     bits: np.ndarray
     logo: np.ndarray
     capacity_bits: int
-    ber: float
-    ncc: float
+    ber: float | None
+    ncc: float | None
     extract_time_s: float
+    output: Path | None
 
 
 @dataclass(frozen=True)
@@ -451,8 +452,9 @@ def embed(
 ) -> StageReport:
     """Etap ``embed``: nowa analiza, ``0_cover/``, ``1_embedded/`` i nowy ``manifest.json``.
 
-    Czyści ``current/``, sprowadza każdy obraz do nośnika RGB 512x512 i osadza ładunek
-    każdą wtyczką z kolejki (wtyczki ``"Grayscale"`` dostają kanał Y).
+    Przenosi bieżącą sesję do ``previous/`` (``02_ARCHITECTURE.md`` §3, reguła 1), sprowadza
+    każdy obraz do nośnika RGB 512x512 i osadza ładunek każdą wtyczką z kolejki jako
+    niezależną gałąź tego samego nośnika (wtyczki ``"Grayscale"`` dostają kanał Y).
 
     Args:
         source: Obraz, folder obrazów lub lista obrazów.
@@ -474,6 +476,7 @@ def embed(
     payload = make_payload(payload_mode, logo, seed)
     analysis_mode = _analysis_mode(mode, images)
 
+    storage_mgr.move_current_to_previous(workspace)
     storage_mgr.clear_current(workspace)
     storage_mgr.reset_stage(COVER_STAGE, workspace)
     storage_mgr.reset_stage(EMBEDDED_STAGE, workspace)
@@ -517,71 +520,84 @@ def embed(
 
 def attack(
     attacks: Sequence[AttackRequest],
-    source: PathLike | None = None,
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
 ) -> StageReport:
-    """Etap ``attack``: każdy obraz z ``1_embedded/`` (lub wskazany plik) × każda kaskada → ``2_attacked/``.
+    """Etap ``attack``: każdy obraz z ``1_embedded/`` bieżącej sesji × każda kaskada → ``2_attacked/``.
 
     Nadpisuje ``2_attacked/`` i usuwa ``3_extracted/`` oraz ``results.csv``. Lista kaskad
-    z kompletem parametrów zastępuje sekcję ``attacks`` manifestu.
+    z kompletem parametrów zastępuje sekcję ``attacks`` manifestu. Atak na pliku własnym
+    wykonuje ``attack_file()``.
 
     Args:
         attacks: Kaskady w składni ``parse_attack_spec`` albo listy kroków ``(nazwa, parametry)``.
-        source: Pojedynczy plik do zaatakowania zamiast całego ``1_embedded/``.
         workspace: Katalog ``workspace/``.
         on_progress: Funkcja ``(done, total)`` wywoływana po każdej kombinacji obraz × kaskada.
 
     Raises:
         ValueError: Lista ataków nie zawiera żadnego ataku.
-        FileNotFoundError: Brak manifestu sesji (bez ``source``) lub brak wskazanego pliku.
+        FileNotFoundError: Brak manifestu sesji.
     """
-    cascades = resolve_cascades(attacks)
-    if not cascades:
-        raise ValueError("Lista ataków jest pusta; wariant none jest oceniany zawsze bez etapu attack.")
-    session = storage_mgr.current_dir(workspace)
-    if source is None:
-        manifest: dict[str, Any] | None = storage_mgr.read_manifest(session)
-        inputs = {path.stem: path for path in storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace)}
-        preloaded: dict[str, np.ndarray] = {}
-    else:
-        manifest = _read_manifest_if_present(session)
-        source_path = Path(source).resolve()
-        preloaded = {source_path.stem: load_image(source_path)}
-        inputs = {source_path.stem: source_path}
+    cascades = _require_cascades(attacks)
+    manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace))
+    inputs = storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace)
 
     storage_mgr.reset_stage(ATTACKED_STAGE, workspace)
     report = StageReport(STAGE_ATTACK)
     if not inputs:
         report.errors.append(f"Katalog {EMBEDDED_STAGE}/ jest pusty; brak obrazów do ataku.")
     progress = _Progress(len(inputs) * len(cascades), on_progress)
-    for stem, path in inputs.items():
+
+    def write_attacked(image: np.ndarray, stem: str) -> Path:
+        return storage_mgr.write_stage_image(image, ATTACKED_STAGE, stem, workspace)
+
+    for path in inputs:
         try:
-            image = preloaded[stem] if stem in preloaded else load_image(path)
+            image = load_image(path)
         except Exception as error:
             _record_error(report, error, {"stage": STAGE_ATTACK, "image": path.name}, workspace)
             progress.step(len(cascades))
             continue
-        for cascade in cascades:
-            target = storage_mgr.attacked_stem(stem, cascade)
-            try:
-                attacked = attack_mgr.apply_cascade(image, cascade)
-                report.outputs.append(storage_mgr.write_stage_image(attacked, ATTACKED_STAGE, target, workspace))
-            except Exception as error:
-                context = {
-                    "stage": STAGE_ATTACK,
-                    "image": path.name,
-                    "attack": storage_mgr.cascade_label(cascade),
-                    "attack_params": storage_mgr.cascade_params_json(cascade),
-                }
-                _record_error(report, error, context, workspace)
-            progress.step()
+        _attack_cascades(image, path, cascades, write_attacked, report, progress, workspace)
 
-    if manifest is not None:
-        manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
-        manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
-        _mark_stage_done(manifest, STAGE_ATTACK)
-        storage_mgr.write_manifest(manifest, workspace)
+    manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
+    manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
+    _mark_stage_done(manifest, STAGE_ATTACK)
+    storage_mgr.write_manifest(manifest, workspace)
+    return report
+
+
+def attack_file(
+    source: PathLike,
+    attacks: Sequence[AttackRequest],
+    output: PathLike,
+    workspace: Path = WORKSPACE_DIR,
+) -> StageReport:
+    """Atak na pliku własnym jako funkcja: bez ``results.csv`` i bez zmiany ``workspace/current/``.
+
+    Plik jest wczytywany regułą 512x512, a wynik każdej kaskady trafia do folderu
+    ``output`` jako ``<plik>__<atak>-<ha>.png`` (folder tworzony, jeśli nie istnieje).
+
+    Args:
+        source: Obraz do zaatakowania.
+        attacks: Kaskady w składni ``parse_attack_spec`` albo listy kroków ``(nazwa, parametry)``.
+        output: Folder wyjściowy spoza ``workspace/current/``.
+        workspace: Katalog ``workspace/`` (wyłącznie dziennik błędów).
+
+    Raises:
+        ValueError: Lista ataków jest pusta, plik nie jest obrazem albo folder wyjściowy leży w ``current/``.
+        FileNotFoundError: Brak wskazanego pliku.
+    """
+    cascades = _require_cascades(attacks)
+    output_dir = _require_output_outside_session(output, workspace)
+    source_path = Path(source).resolve()
+    image = load_image(source_path)
+
+    def write_output(attacked: np.ndarray, stem: str) -> Path:
+        return save_png(attacked, output_dir / f"{stem}{storage_mgr.IMAGE_SUFFIX}")
+
+    report = StageReport(STAGE_ATTACK)
+    _attack_cascades(image, source_path, cascades, write_output, report, _Progress(len(cascades), None), workspace)
     return report
 
 
@@ -704,9 +720,13 @@ def run(
     seed: int = DEFAULT_RANDOM_SEED,
     workspace: Path = WORKSPACE_DIR,
 ) -> PipelineReport:
-    """Analiza pojedyncza: ``embed`` → ``attack`` (gdy podano ataki) → ``extract`` (z ``evaluate``)."""
+    """Analiza pojedyncza: ``embed`` → ``attack`` (gdy podano ataki) → ``extract`` (z ``evaluate``).
+
+    Lista ataków jest walidowana przed ``embed``, więc błędny atak nie rozpoczyna nowej analizy.
+    """
+    cascades = resolve_cascades(attacks)
     stages = [embed(image, plugins, profile, payload_mode, logo, seed, mode=MODE_SINGLE, workspace=workspace)]
-    if resolve_cascades(attacks):
+    if cascades:
         stages.append(attack(attacks, workspace=workspace))
     stages.append(extract(workspace=workspace))
     return PipelineReport(stages)
@@ -768,27 +788,38 @@ def extract_file(
     source: PathLike,
     plugin: PluginRequest,
     profile: str,
-    logo: PathLike,
+    logo: PathLike | None = None,
     cover: PathLike | None = None,
+    output: PathLike | None = None,
+    workspace: Path = WORKSPACE_DIR,
 ) -> FileExtraction:
-    """Ekstrakcja ze wskazanego pliku spoza sesji; nie zmienia ``workspace/current/``.
+    """Odczyt znaku z pliku własnego jako funkcja: bez ``results.csv`` i bez zmiany ``workspace/current/``.
 
-    Użytkownik podaje jawnie wtyczkę (z ``params``), profil i plik logo (tryb ``logo``),
-    a dla wtyczki nieślepej także oryginalny obraz nośny ``cover``.
+    Użytkownik podaje jawnie wtyczkę (z ``params``) i profil, a dla wtyczki nieślepej także
+    oryginalny obraz nośny ``cover``. Logo wzorcowe ``logo`` jest opcjonalne i służy wyłącznie
+    do BER i NCC (bez niego oba pola są puste). Odzyskany znak trafia do folderu ``output``
+    jako ``<plik>__<wtyczka>-<hp>.png``; bez ``output`` wynik pozostaje wyłącznie w zwróconym obiekcie.
 
     Raises:
-        ValueError: Wtyczka nieślepa bez ``cover`` lub wtyczka nie obsługuje profilu.
+        ValueError: Wtyczka nieślepa bez ``cover``, wtyczka nie obsługuje profilu, plik nie jest
+            obrazem albo folder wyjściowy leży w ``current/``.
         FileNotFoundError: Brak pliku obrazu, logo lub nośnika.
     """
     payload_profile = payload_mgr.get_profile(profile)
     entry = resolve_plugins([plugin], payload_profile)[0]
     if not entry.info.is_blind and cover is None:
         raise ValueError(f"Wtyczka nieślepa {entry.info.key!r} wymaga oryginalnego obrazu nośnego (cover).")
-    reference = None if cover is None or entry.info.is_blind else _to_plugin_space(load_image(cover), entry.info)[0]
-    bits, seconds = _extract_one(entry.create(), entry.info, load_image(source), payload_profile, reference)
+    output_dir = None if output is None else _require_output_outside_session(output, workspace)
+    expected = None if logo is None else payload_mgr.logo_to_bits(payload_mgr.load_logo(logo), payload_profile)
+    reference = None if entry.info.is_blind else _to_plugin_space(load_image(cover), entry.info)[0]
+    source_path = Path(source).resolve()
+    bits, seconds = _extract_one(entry.create(), entry.info, load_image(source_path), payload_profile, reference)
     recovered_logo = payload_mgr.bits_to_logo(bits, payload_profile)
-    expected = payload_mgr.logo_to_bits(payload_mgr.load_logo(logo), payload_profile)
     capacity = _capacity_bits(entry.info, payload_profile)
+    written = None
+    if output_dir is not None:
+        stem = storage_mgr.embedded_stem(source_path.name, entry.info.key, entry.params)
+        written = save_png(recovered_logo, output_dir / f"{stem}{storage_mgr.IMAGE_SUFFIX}")
     return FileExtraction(
         plugin=entry.info.key,
         params=dict(entry.params),
@@ -796,10 +827,51 @@ def extract_file(
         bits=bits,
         logo=recovered_logo,
         capacity_bits=capacity,
-        ber=metrics.ber(expected[:capacity], bits[:capacity]),
-        ncc=metrics.ncc(expected[:capacity], bits[:capacity]),
+        ber=None if expected is None else metrics.ber(expected[:capacity], bits[:capacity]),
+        ncc=None if expected is None else metrics.ncc(expected[:capacity], bits[:capacity]),
         extract_time_s=seconds,
+        output=written,
     )
+
+
+def _require_cascades(attacks: Sequence[AttackRequest]) -> list[attack_mgr.Cascade]:
+    cascades = resolve_cascades(attacks)
+    if not cascades:
+        raise ValueError("Lista ataków jest pusta; wariant none jest oceniany zawsze bez etapu attack.")
+    return cascades
+
+
+def _attack_cascades(
+    image: np.ndarray,
+    source: Path,
+    cascades: Sequence[attack_mgr.Cascade],
+    write: Callable[[np.ndarray, str], Path],
+    report: StageReport,
+    progress: _Progress,
+    workspace: Path,
+) -> None:
+    """Każda kaskada na obrazie ``image``; wynik zapisuje ``write(obraz, <plik>__<atak>-<ha>)``."""
+    for cascade in cascades:
+        try:
+            attacked = attack_mgr.apply_cascade(image, cascade)
+            report.outputs.append(write(attacked, storage_mgr.attacked_stem(source.stem, cascade)))
+        except Exception as error:
+            context = {
+                "stage": STAGE_ATTACK,
+                "image": source.name,
+                "attack": storage_mgr.cascade_label(cascade),
+                "attack_params": storage_mgr.cascade_params_json(cascade),
+            }
+            _record_error(report, error, context, workspace)
+        progress.step()
+
+
+def _require_output_outside_session(output: PathLike, workspace: Path) -> Path:
+    output_dir = Path(output).resolve()
+    session = storage_mgr.current_dir(workspace).resolve()
+    if output_dir.is_relative_to(session):
+        raise ValueError(f"Folder wyjściowy {output_dir} leży w bieżącej sesji; funkcja na pliku własnym nie zmienia current/.")
+    return output_dir
 
 
 def _embed_one(
@@ -933,12 +1005,6 @@ def _mark_stage_done(manifest: dict[str, Any], stage: str) -> None:
     position = STAGE_ORDER.index(stage)
     earlier = [done for done in manifest.get("stages_done", []) if STAGE_ORDER.index(done) < position]
     manifest["stages_done"] = [*earlier, stage]
-
-
-def _read_manifest_if_present(session: Path) -> dict[str, Any] | None:
-    if not storage_mgr.manifest_path(session).is_file():
-        return None
-    return storage_mgr.read_manifest(session)
 
 
 def _analysis_mode(mode: str | None, images: Sequence[Path]) -> str:

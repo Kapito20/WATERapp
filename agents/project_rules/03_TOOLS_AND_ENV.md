@@ -12,12 +12,13 @@
   pip install -r requirements.txt
   ```
 
-## 2. Biblioteki Warstw CLI i GUI
+## 2. Biblioteki Warstw CLI i GUI oraz Raportu PDF
 Role warstw opisuje `02_ARCHITECTURE.md` §1.
 - **CLI:** `Typer` + `Rich`.
-- **GUI:** `Streamlit` + `Pandas` + `Plotly`.
+- **GUI:** `Streamlit` + `Pandas` + `Plotly`. Okna Eksploratora Windows (wczytanie, „Zapisz jako”, wybór folderu): `tkinter.filedialog` z biblioteki standardowej Pythona (instalator python.org dla Windows zawiera `tkinter` domyślnie; poza `requirements.txt`). Zasady użycia: `gui.md` §6.
+- **Raport PDF (`core/report_mgr.py`):** `matplotlib` bez `pyplot` (`matplotlib.figure.Figure`, `matplotlib.backends.backend_pdf.PdfPages`), wbudowana czcionka DejaVu Sans z polskimi znakami. Bez eksportu wykresów Plotly do obrazów (`kaleido` wymaga przeglądarki Chrome). Zawartość raportu: `02_ARCHITECTURE.md` §3.
 
-Aplikacja nie używa serwera HTTP ani bazy danych.
+Aplikacja nie używa serwera HTTP ani bazy danych; serwer Streamlit nasłuchuje wyłącznie na `localhost` (`gui.md` §2).
 
 ## 3. Biblioteki Algorytmiczne i Metryki
 - **Przetwarzanie obrazów i DCT:** `OpenCV` (`cv2.dct`, `cv2.idct`, konwersje `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB`), `Pillow`, `SciPy` (`scipy.fft`) oraz `NumPy`.

@@ -1,8 +1,9 @@
 """Interfejs wiersza poleceń WATERapp (Typer + Rich).
 
-Specyfikacja: ``02_ARCHITECTURE.md`` §2 (etapy, składnia ``--attack``) i §4 (równoważność
-GUI i CLI). Każda komenda to jedno wywołanie ``core.engine`` lub ``core.storage_mgr``
-oraz prezentacja wyniku w tabelach Rich; obliczenia wykonuje wyłącznie ``core``.
+Specyfikacja: ``02_ARCHITECTURE.md`` §2 (etapy, składnia ``--attack``, plik własny),
+§3 (sloty sesji, import plików) i §4 (równoważność GUI i CLI). Każda komenda to jedno
+wywołanie ``core.engine`` lub ``core.storage_mgr`` oraz prezentacja wyniku w tabelach Rich;
+obliczenia wykonuje wyłącznie ``core``.
 
 Uruchomienie z korzenia repozytorium: ``python -m cli.cli_app <komenda>``.
 
@@ -10,6 +11,8 @@ Składnia opcji:
     ``--plugin dct`` lub ``--plugin dct:quant_scale=1.0,inny=2`` (klucz albo ścieżka
     wtyczki, opcjonalnie nadpisane hiperparametry z ``PLUGIN_CONFIG["params"]``).
     ``--attack jpeg:quality=50`` lub kaskada ``--attack jpeg:quality=50+gaussian_noise:sigma=5``.
+    ``attack --file`` i ``extract --file`` przetwarzają plik własny bez zmiany sesji
+    i zapisują wynik do folderu ``--output``.
 """
 
 import math
@@ -69,6 +72,8 @@ PROFILE_HELP = "Profil ładunku: A = 1024 bity (logo 32x32), B = 4096 bitów (lo
 PAYLOAD_HELP = "Źródło ładunku: logo (plik --logo) albo random (ziarno --seed)."
 LOGO_HELP = "Plik logo dla trybu logo (domyślnie src/logo.png)."
 SEED_HELP = "Ziarno trybu random."
+OUTPUT_HELP = "Folder wyjściowy wyniku dla --file (spoza workspace/current/)."
+SLOT_HELP = "Slot sesji: current, previous albo nazwa sesji z workspace/saved/."
 
 app = typer.Typer(
     name="waterapp",
@@ -135,30 +140,48 @@ def embed_command(
 @app.command("attack")
 def attack_command(
     attacks: Annotated[list[str], typer.Option("--attack", "-a", help=ATTACK_HELP)],
-    file: Annotated[Path | None, typer.Option("--file", help="Pojedynczy plik zamiast całego 1_embedded/.")] = None,
+    file: Annotated[Path | None, typer.Option("--file", help="Plik własny; wymaga --output, nie zmienia sesji.")] = None,
+    output: Annotated[Path | None, typer.Option("--output", "-o", help=OUTPUT_HELP)] = None,
 ) -> None:
-    """Etap attack: każdy obraz z 1_embedded/ (lub --file) × każdy atak → 2_attacked/."""
-    with _user_errors(), _progress_bar("attack") as on_progress:
-        report = engine.attack(attacks, source=file, on_progress=on_progress)
-    _print_stage_outputs(report)
+    """Etap attack: każdy obraz z 1_embedded/ bieżącej sesji × każdy atak → 2_attacked/.
+
+    Z opcją --file: atak na pliku własnym jako funkcja – wynik w folderze --output,
+    bez results.csv i bez zmiany workspace/current/.
+    """
+    if file is None:
+        if output is not None:
+            raise typer.BadParameter("Opcja --output dotyczy wyłącznie ataku na pliku --file.")
+        with _user_errors(), _progress_bar("attack") as on_progress:
+            report = engine.attack(attacks, on_progress=on_progress)
+        _print_stage_outputs(report)
+        _finish(report.errors)
+        return
+
+    if output is None:
+        raise typer.BadParameter("Atak na pliku --file wymaga opcji --output.")
+    with _user_errors():
+        report = engine.attack_file(file, attacks, output)
+    _print_file_outputs(report.outputs)
     _finish(report.errors)
 
 
 @app.command("extract")
 def extract_command(
-    file: Annotated[Path | None, typer.Option("--file", help="Plik spoza sesji; wymaga --plugin, --profile i --logo.")] = None,
+    file: Annotated[Path | None, typer.Option("--file", help="Plik własny; wymaga --plugin i --output, nie zmienia sesji.")] = None,
     plugin: Annotated[str | None, typer.Option("--plugin", "-p", help="Wtyczka dla --file (składnia jak w embed).")] = None,
     profile: Annotated[ProfileName, typer.Option("--profile", help=PROFILE_HELP)] = DEFAULT_PROFILE,
-    logo: Annotated[Path | None, typer.Option("--logo", help="Logo osadzone w pliku --file (ładunek odniesienia).")] = None,
+    logo: Annotated[Path | None, typer.Option("--logo", help="Logo wzorcowe dla --file (opcjonalne; tylko BER i NCC).")] = None,
     cover: Annotated[Path | None, typer.Option("--cover", help="Oryginalny nośnik dla wtyczki nieślepej (--file).")] = None,
+    output: Annotated[Path | None, typer.Option("--output", "-o", help=OUTPUT_HELP)] = None,
 ) -> None:
     """Etap extract z oceną: 1_embedded/ (none) i 2_attacked/ → 3_extracted/ i results.csv.
 
-    Z opcją --file: ekstrakcja ze wskazanego pliku spoza sesji bez zmiany workspace/current/.
+    Z opcją --file: odczyt znaku z pliku własnego jako funkcja – odzyskany znak w folderze
+    --output, BER i NCC tylko z --logo, bez results.csv i bez zmiany workspace/current/.
     """
     if file is None:
-        if plugin is not None or logo is not None or cover is not None:
-            raise typer.BadParameter("Opcje --plugin, --logo i --cover dotyczą wyłącznie ekstrakcji z --file.")
+        if any(option is not None for option in (plugin, logo, cover, output)):
+            raise typer.BadParameter("Opcje --plugin, --logo, --cover i --output dotyczą wyłącznie ekstrakcji z --file.")
         with _user_errors(), _progress_bar("extract") as on_progress:
             report = engine.extract(on_progress=on_progress)
         _print_results(report.results)
@@ -166,10 +189,10 @@ def extract_command(
         _finish(report.errors)
         return
 
-    if plugin is None or logo is None:
-        raise typer.BadParameter("Ekstrakcja z --file wymaga opcji --plugin i --logo.")
+    if plugin is None or output is None:
+        raise typer.BadParameter("Ekstrakcja z --file wymaga opcji --plugin i --output.")
     with _user_errors():
-        extraction = engine.extract_file(file, _parse_plugin_option(plugin), profile.value, logo, cover)
+        extraction = engine.extract_file(file, _parse_plugin_option(plugin), profile.value, logo, cover, output)
     _print_file_extraction(file, extraction)
 
 
@@ -230,21 +253,38 @@ def benchmark_command(
 @app.command("report")
 def report_command(
     session: Annotated[
-        str | None, typer.Option("--session", "-s", help="Nazwa sesji z workspace/saved/ (domyślnie bieżąca).")
+        str | None, typer.Option("--session", "-s", help=f"{SLOT_HELP} Domyślnie current.")
     ] = None,
 ) -> None:
     """Raport zbiorczy z results.csv: średnia, odchylenie standardowe i n w grupach."""
+    slot = session or storage_mgr.CURRENT_DIR_NAME
     with _user_errors():
-        session_dir = storage_mgr.current_dir() if session is None else _existing_saved_session(session)
-        summary = metrics.summarize_results(storage_mgr.read_results(session_dir))
-    _print_summary(summary, f"Raport zbiorczy: {session or storage_mgr.CURRENT_DIR_NAME}")
+        summary = metrics.summarize_results(storage_mgr.read_results(_existing_slot(slot)))
+    _print_summary(summary, f"Raport zbiorczy: {slot}")
+
+
+@app.command("import")
+def import_command(
+    files: Annotated[list[Path], typer.Argument(help="Pliki obrazów z dysku.")],
+    logo: Annotated[bool, typer.Option("--logo", help="Pliki logo: do workspace/payloads/ bez zmiany rozmiaru.")] = False,
+) -> None:
+    """Wczytuje pliki z dysku: obrazy do workspace/uploads/ (reguła 512x512), logo do workspace/payloads/."""
+    with _user_errors():
+        imported = storage_mgr.import_files(files, logo=logo)
+    table = Table(title=f"Wczytane pliki ({len(imported)})")
+    for column in ("plik źródłowy", "zapisano", "operacja"):
+        table.add_column(column)
+    for item in imported:
+        table.add_row(str(item.source), str(item.target), item.describe())
+    console.print(table)
 
 
 @session_app.command("status")
 def session_status() -> None:
-    """Stan bieżącej sesji: manifest, liczba obrazów w etapach, liczba wierszy wyników."""
+    """Stan bieżącej sesji (manifest, etapy, wyniki) oraz slotów previous i saved."""
     with _user_errors():
         status = storage_mgr.current_status()
+        slots = storage_mgr.session_slots()
     manifest = status["manifest"]
     if manifest is None:
         console.print("Bieżąca sesja jest pusta (brak manifest.json).")
@@ -257,6 +297,39 @@ def session_status() -> None:
         stages.add_row(stage, str(count))
     stages.add_row(storage_mgr.RESULTS_NAME, f"{status['result_rows']} wierszy")
     console.print(stages)
+    _print_slots(slots)
+
+
+@session_app.command("restore")
+def session_restore(
+    slot: Annotated[str, typer.Argument(help="previous albo nazwa sesji z workspace/saved/.")],
+) -> None:
+    """Przywraca previous (zamiana z current) albo sesję zapisaną do workspace/current/."""
+    with _user_errors():
+        target = storage_mgr.restore_session(slot)
+    console.print(f"[green]Przywrócono sesję {slot}:[/green] {target} (poprzednia bieżąca sesja: {storage_mgr.previous_dir()})")
+
+
+@session_app.command("export")
+def session_export(
+    slot: Annotated[str, typer.Argument(help=SLOT_HELP)],
+    output: Annotated[Path, typer.Option("--output", "-o", help="Folder docelowy eksportu.")],
+    archive: Annotated[bool, typer.Option("--zip", help="Eksport jako archiwum <slot>.zip zamiast katalogu.")] = False,
+) -> None:
+    """Eksportuje slot sesji do wskazanego folderu jako katalog albo archiwum ZIP."""
+    with _user_errors():
+        target = storage_mgr.export_session(slot, output, archive=archive)
+    console.print(f"[green]Wyeksportowano sesję {slot}:[/green] {target}")
+
+
+@session_app.command("delete")
+def session_delete(
+    name: Annotated[str, typer.Argument(help="Nazwa sesji w workspace/saved/.")],
+) -> None:
+    """Usuwa sesję zapisaną workspace/saved/<nazwa>/."""
+    with _user_errors():
+        storage_mgr.delete_saved_session(name)
+    console.print(f"[green]Usunięto zapisaną sesję:[/green] {name}")
 
 
 @session_app.command("save")
@@ -315,10 +388,10 @@ def _parse_plugin_option(option: str) -> tuple[str, dict[str, str]]:
     return identifier.strip(), overrides
 
 
-def _existing_saved_session(name: str) -> Path:
-    session_dir = storage_mgr.saved_session_dir(name)
+def _existing_slot(slot: str) -> Path:
+    session_dir = storage_mgr.session_slot_dir(slot)
     if not session_dir.is_dir():
-        raise FileNotFoundError(f"Zapisana sesja {name!r} nie istnieje; dostępne: {storage_mgr.list_saved_sessions()}.")
+        raise FileNotFoundError(f"Slot sesji {slot!r} nie istnieje; sesje zapisane: {storage_mgr.list_saved_sessions()}.")
     return session_dir
 
 
@@ -404,10 +477,43 @@ def _print_file_extraction(file: Path, extraction: engine.FileExtraction) -> Non
     table.add_row("params", _format_params(extraction.params))
     table.add_row("profile", extraction.profile)
     table.add_row("capacity_bits", str(extraction.capacity_bits))
-    table.add_row("ber", _format_cell("ber", extraction.ber))
-    table.add_row("ncc", _format_cell("ncc", extraction.ncc))
+    table.add_row("ber", _format_optional_metric("ber", extraction.ber))
+    table.add_row("ncc", _format_optional_metric("ncc", extraction.ncc))
     table.add_row("extract_time_s", _format_cell("extract_time_s", extraction.extract_time_s))
+    table.add_row("zapisano", str(extraction.output) if extraction.output is not None else MISSING_VALUE)
     console.print(table)
+    if extraction.ber is None:
+        console.print("BER i NCC puste: nie podano logo wzorcowego (--logo).")
+
+
+def _print_file_outputs(outputs: Sequence[Path]) -> None:
+    table = Table(title=f"Pliki wynikowe ({len(outputs)})")
+    table.add_column("plik")
+    for path in outputs:
+        table.add_row(str(path))
+    console.print(table)
+
+
+def _print_slots(slots: Sequence[dict[str, Any]]) -> None:
+    table = Table(title="Sloty sesji")
+    for column in ("slot", "created", "mode", "profile", "obrazy", "wiersze wyników"):
+        table.add_column(column, justify="right" if column in ("obrazy", "wiersze wyników") else "left")
+    for slot in slots:
+        manifest = slot["manifest"]
+        if manifest is None:
+            table.add_row(slot["slot"], "(pusty)", MISSING_VALUE, MISSING_VALUE, "0", "0")
+            continue
+        table.add_row(
+            slot["slot"],
+            str(manifest.get("created", "")),
+            str(manifest.get("mode", "")),
+            str(manifest.get("profile", "")),
+            str(len(manifest.get("images", []))),
+            str(slot["result_rows"]),
+        )
+    console.print(table)
+    saved_count = sum(1 for slot in slots if slot["slot"] not in storage_mgr.RESERVED_SESSION_NAMES)
+    console.print(f"Sesje zapisane: {saved_count}")
 
 
 def _print_manifest(manifest: dict[str, Any]) -> None:
@@ -442,6 +548,10 @@ def _format_cell(column: str, value: Any) -> str:
     if column in METRIC_DECIMALS:
         return _format_number(value, METRIC_DECIMALS[column])
     return str(value)
+
+
+def _format_optional_metric(column: str, value: float | None) -> str:
+    return MISSING_VALUE if value is None else _format_cell(column, value)
 
 
 def _format_mean_std(metric: str, mean: Any, std: Any) -> str:

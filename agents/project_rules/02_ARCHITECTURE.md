@@ -1,34 +1,44 @@
 # Architektura Systemu WATERapp
 
-Jedyne źródło opisu warstw systemu, etapów silnika, sesji roboczej oraz równoważności GUI i CLI. Drzewo katalogów: `05_PROJECT_STRUCTURE.md`. Kontrakt wtyczek: `plugin.md` §1. Protokół badawczy: `01_PROJECT_ASSUMPTIONS.md`.
+Jedyne źródło opisu warstw systemu, etapów silnika, sesji roboczej, raportów oraz równoważności GUI i CLI. Drzewo katalogów: `05_PROJECT_STRUCTURE.md`. Kontrakt wtyczek: `plugin.md` §1. Protokół badawczy: `01_PROJECT_ASSUMPTIONS.md`. Wygląd i układ GUI: `gui.md`.
 
 ## 1. Warstwy
 Aplikacja działa w jednym procesie, bez serwera i bez bazy danych.
 
-* **Silnik (`core/`):** cała logika – obrazy, ładunek, ataki, metryki, sesja, potok. Nie importuje niczego z `gui/` ani `cli/`.
+* **Silnik (`core/`):** cała logika – obrazy, ładunek, ataki, metryki, sesja, raporty, potok. Nie importuje niczego z `gui/` ani `cli/`.
 * **Wtyczki (`plugins/`):** algorytmy znakowania jako czarne skrzynki `embed()` / `extract()`, wyłącznie w RAM.
-* **CLI (`cli/`, Typer):** cienkie komendy wywołujące funkcje `core.engine` i `core.storage_mgr`.
-* **GUI (`gui/`, Streamlit):** 6 zakładek wywołujących te same funkcje `core.engine` i `core.storage_mgr`.
+* **CLI (`cli/`, Typer):** cienkie komendy wywołujące funkcje `core.engine`, `core.storage_mgr` i `core.report_mgr`.
+* **GUI (`gui/`, Streamlit):** 7 zakładek (§4) wywołujących te same funkcje `core`; pliki z dysku wybiera w oknach Eksploratora Windows (`gui.md` §6).
 
 CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują jedną funkcję silnika i prezentują wynik. Każda funkcja dostępna w GUI jest dostępna w CLI i odwrotnie (§4).
 
 ## 2. Etapy Silnika
-`core/engine.py` udostępnia cztery etapy oraz dwie funkcje złożone wyłącznie z tych etapów.
+`core/engine.py` udostępnia cztery etapy, dwie funkcje złożone wyłącznie z tych etapów oraz dwie funkcje na pliku własnym, które nie zmieniają sesji.
 
-| Funkcja | Wejście | Wyjście w sesji |
+| Funkcja | Wejście | Wyjście |
 |---|---|---|
-| `embed()` | obraz lub folder, profil, tryb ładunku, kolejka wtyczek z `params` | `0_cover/`, `1_embedded/`, nowy `manifest.json` |
-| `attack()` | wszystkie pliki z `1_embedded/` lub wskazany plik; lista ataków | `2_attacked/` |
-| `extract()` | wszystkie pliki z `1_embedded/` (jako `none`) i `2_attacked/` lub wskazany plik | `3_extracted/` (odzyskane logo) |
+| `embed()` | obraz lub folder, profil, tryb ładunku, kolejka wtyczek z `params` | przeniesienie sesji (§3), `0_cover/`, `1_embedded/`, nowy `manifest.json` |
+| `attack()` | wszystkie pliki z `1_embedded/` bieżącej sesji; lista ataków | `2_attacked/` |
+| `extract()` | wszystkie pliki z `1_embedded/` (jako `none`) i `2_attacked/` | `3_extracted/` (odzyskane logo) |
 | `evaluate()` | `manifest.json` i katalogi etapów | wiersze w `results.csv` |
-| `run()` | jeden obraz, kolejka wtyczek, lista ataków | pełny potok |
-| `benchmark()` | folder obrazów, kolejka wtyczek, lista ataków | pełny potok dla każdej kombinacji |
+| `run()` | jeden obraz, kolejka wtyczek, lista ataków | pełny potok (po przeniesieniu sesji) |
+| `benchmark()` | folder obrazów, kolejka wtyczek, lista ataków | pełny potok dla każdej kombinacji (po przeniesieniu sesji) |
+| `attack_file()` | plik własny, lista ataków, folder wyjściowy | pliki `<plik>__<atak>-<ha>.png` w folderze wyjściowym; `current/` bez zmian |
+| `extract_file()` | plik własny, wtyczka z `params`, profil, nośnik (dla `is_blind=False`), opcjonalne logo wzorcowe, folder wyjściowy | odzyskany znak `<plik>__<wtyczka>-<hp>.png` w folderze wyjściowym, BER i NCC (puste bez logo wzorcowego); `current/` bez zmian |
 
 * Etap przetwarza zawsze cały katalog etapu poprzedniego, więc po `benchmark()` można osobno uruchomić `attack` z nowym atakiem i `extract`.
 * `extract()` kończy się wywołaniem `evaluate()`, więc pełny potok to trzy komendy użytkownika: `embed`, `attack` (opcjonalnie), `extract`.
-* `extract()` bierze wtyczkę, `params`, ładunek odniesienia i obraz referencyjny (dla `is_blind=False`, z `0_cover/`) z `manifest.json`. Dla wskazanego pliku spoza sesji użytkownik podaje jawnie wtyczkę, profil i plik logo (tryb `logo`).
-* Lista ataków: każdy element to pojedynczy atak albo kaskada. Składnia CLI: `--attack jpeg:quality=50`, kaskada `--attack jpeg:quality=50+gaussian_noise:sigma=5`; opcja powtarzalna.
-* `benchmark()` przyjmuje opcjonalną funkcję zwrotną postępu `on_progress(done: int, total: int)` dla paska postępu w GUI.
+* `extract()` bierze wtyczkę, `params`, ładunek odniesienia i obraz referencyjny (dla `is_blind=False`, z `0_cover/`) z `manifest.json`.
+* **Gałęzie wtyczek:** kolejka wtyczek to niezależne gałęzie jednego nośnika. Każda wtyczka (każdy wariant `params`) osadza znak w tym samym obrazie z `0_cover/`, nigdy w wyniku poprzedniej wtyczki – bez łączenia szeregowego. Gałąź to plik `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/`.
+* **Lista ataków:** każdy element to pojedynczy atak albo kaskada. Składnia CLI: `--attack jpeg:quality=50`, kaskada `--attack jpeg:quality=50+gaussian_noise:sigma=5`; opcja powtarzalna. Ataki, parametry i zakresy: `01_PROJECT_ASSUMPTIONS.md` §4.3.
+* **Zakres parametru `start..stop..step`:** wartość parametru liczbowego wtyczki lub ataku może być zakresem, np. `--attack jpeg:quality=30..90..20` (30, 50, 70, 90), `--attack rotation:angle=-10..10..5`, `--plugin dct:quant_scale=0.5..1.5..0.25`.
+  * Wartości `start + k·step` dla `k = 0, 1, …`, dopóki nie przekraczają `stop`; `stop` należy do zakresu, gdy jest osiągalny (wartości włącznie). Wymagane `step > 0` i `start ≤ stop`.
+  * Typ według parametru: dla parametru `int` wszystkie trzy liczby są całkowite; dla `float` wartości zaokrąglane do największej liczby miejsc po przecinku spośród trzech literałów. Każda wartość przechodzi zwykłą walidację (`attack_mgr.PARAM_RANGES`, `PLUGIN_CONFIG["params"]`).
+  * Jeden zakres na żądanie wtyczki (`--plugin`) lub na kaskadę (`--attack`, wszystkie kroki razem); drugi zakres w tym samym żądaniu albo zakres dla parametru nieliczbowego → `ValueError`.
+  * Limit: `MAX_RANGE_VALUES = 50` wartości na zakres; więcej → `ValueError`.
+  * Rozwinięcie wykonuje silnik (`resolve_plugins`, `resolve_cascades`) przed etapem: zakres wtyczki daje jedną gałąź na wartość, zakres ataku – jedną kaskadę na wartość. `manifest.json` i `results.csv` zawierają wyłącznie konkretne wartości. GUI buduje ten sam tekst (`gui.md` §6).
+* **Plik własny (`attack --file`, `extract --file`):** funkcja, nie analiza – bez PSNR i SSIM, bez `results.csv` i bez zmiany `current/`; wynik trafia do folderu `--output`. `attack_file()` wykonuje listę ataków na wskazanym pliku. `extract_file()` odczytuje znak przy jawnie podanej wtyczce z `params` i profilu, dla wtyczki nieślepej także z nośnikiem (`--cover`); logo wzorcowe (`--logo`) jest opcjonalne i służy wyłącznie do BER i NCC. Plik własny jest wczytywany regułą 512x512 z `01_PROJECT_ASSUMPTIONS.md` §2.
+* `embed()`, `attack()`, `extract()` i `benchmark()` przyjmują opcjonalną funkcję zwrotną postępu `on_progress(done: int, total: int)` dla paska postępu w GUI.
 * Błąd wtyczki lub ataku trafia do `workspace/logs/app_errors.jsonl`; `benchmark()` kontynuuje od następnej kombinacji.
 
 ## 3. Sesja Robocza (`workspace/`)
@@ -37,7 +47,8 @@ Stan aplikacji to wyłącznie pliki w `workspace/`.
 ```text
 workspace/
 ├── datasets/            # zbiory obrazów nośnych (classic/, <nazwa>/)
-├── payloads/            # pliki logo użytkownika
+├── payloads/            # pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
+├── uploads/             # obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG)
 ├── current/             # bieżąca sesja
 │   ├── manifest.json
 │   ├── 0_cover/         # obrazy nośne po sprowadzeniu do 512x512 (RGB, PNG)
@@ -45,16 +56,22 @@ workspace/
 │   ├── 2_attacked/
 │   ├── 3_extracted/
 │   └── results.csv
-├── saved/<nazwa>/       # kopia current/ po zapisaniu sesji (samodzielna)
+├── previous/            # jedna poprzednia sesja (przeniesiona automatycznie)
+├── saved/<nazwa>/       # kopia sesji zapisanej pod nazwą (samodzielna)
 └── logs/app_errors.jsonl
 ```
 
+**Sloty sesji:** `current` (bieżąca), `previous` (jedna poprzednia) i `saved/<nazwa>` (zapisane). Nazwy `current` i `previous` są zastrzeżone i nie mogą być nazwą sesji zapisanej.
+
 **Reguły:**
-1. `embed()`, `run()` i `benchmark()` rozpoczynają nową analizę: przed wykonaniem czyszczą `current/`.
+1. **Nowa analiza** (`embed()`, `run()`, `benchmark()`, także na obrazach z `uploads/`) przenosi `current/` do `previous/` (wcześniejsza `previous/` jest usuwana), a następnie tworzy nową sesję w pustym `current/`. Przeniesienie następuje tylko wtedy, gdy `current/` zawiera `manifest.json`; pusty `current/` nie nadpisuje `previous/`.
 2. `attack()` i `extract()` kontynuują bieżącą sesję. Ponowne wykonanie etapu nadpisuje jego katalog i usuwa katalogi etapów następnych.
-3. Zapis sesji kopiuje `current/` do `saved/<nazwa>/`. Dzięki `0_cover/` zapisana sesja nie zależy od plików w `datasets/`. Niezapisana sesja przepada przy następnej nowej analizie.
-4. Czyszczenie sesji usuwa zawartość `current/`. Usuwanie zapisanych sesji odbywa się osobno, po nazwie.
-5. **Nazwy plików:** `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/` oraz `<obraz>__<wtyczka>-<hp>__<atak>-<ha>.png` w `2_attacked/` i `3_extracted/`, gdzie `<hp>` i `<ha>` to pierwsze 6 znaków SHA-1 z JSON parametrów (klucze posortowane), a `<atak>` to nazwy połączone znakiem `+`. Ta sama wtyczka z różną siłą i ten sam atak z różnymi parametrami nie kolidują.
+3. **Zapis** kopiuje `current/` do `saved/<nazwa>/`. Dzięki `0_cover/` zapisana sesja nie zależy od plików w `datasets/` ani `uploads/`.
+4. **Przywrócenie** do `current/`: `previous` – zamiana miejscami `current/` i `previous/` (przywrócenie jest odwracalne); `saved/<nazwa>` – przeniesienie `current/` do `previous/` (reguła 1), potem kopia `saved/<nazwa>/` do `current/`; sesja zapisana pozostaje bez zmian.
+5. **Eksport** kopiuje slot (`current`, `previous` albo nazwa sesji zapisanej) do wskazanego folderu jako katalog `<slot>/` albo archiwum `<slot>.zip`; istniejący cel → błąd, bez nadpisywania.
+6. **Czyszczenie** usuwa zawartość `current/` bez przeniesienia; `previous/` i `saved/` pozostają bez zmian. Usuwanie sesji zapisanej odbywa się osobno, po nazwie.
+7. **Import plików z dysku** (`import`, okna Eksploratora w GUI): plik jest weryfikowany (rozszerzenie z listy obsługiwanych formatów `IMAGE_EXTENSIONS`, poprawne dekodowanie; inaczej `ValueError` i brak zapisu). Obraz jest sprowadzany do 512x512 regułą z `01_PROJECT_ASSUMPTIONS.md` §2 i zapisywany jako `uploads/<nazwa>.png`; logo (`import --logo`) trafia do `payloads/<nazwa>.png` bez zmiany rozmiaru (dopasowanie do profilu wykonuje `payload_mgr`). Plik o tej samej nazwie jest nadpisywany. `uploads/` nie jest sesją i nie jest czyszczony automatycznie.
+8. **Nazwy plików:** `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/` oraz `<obraz>__<wtyczka>-<hp>__<atak>-<ha>.png` w `2_attacked/` i `3_extracted/`, gdzie `<hp>` i `<ha>` to pierwsze 6 znaków SHA-1 z JSON parametrów (klucze posortowane), a `<atak>` to nazwy połączone znakiem `+`. Ta sama wtyczka z różną siłą i ten sam atak z różnymi parametrami nie kolidują.
 
 **`manifest.json`** (pamięć ostatnio wykonanych operacji i manifest eksperymentu):
 ```json
@@ -79,17 +96,36 @@ workspace/
 * Brak ataku: `attack = none`. Kaskada: nazwy połączone `+`. `passed` – spełnienie progów z `03_TOOLS_AND_ENV.md` §3.
 * Czasy mierzone `time.perf_counter()` dla pojedynczego wywołania `embed()` i `extract()`.
 
-**Raport zbiorczy** (`report`, Dashboard): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki i czasu średnia, odchylenie standardowe oraz liczebność `n`.
+**Raport zbiorczy** (`report`, Analysis): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki i czasu średnia, odchylenie standardowe oraz liczebność `n`.
+
+**Raport PDF** (`report --pdf`, przycisk „Eksport PDF” w Extraction i Analysis): `core/report_mgr.py`, funkcja `export_pdf(session)` zwraca bajty PDF sesji (dowolny slot); raport nie zmienia sesji. Biblioteka `matplotlib` bez `pyplot` (`matplotlib.figure.Figure`, `PdfPages`, wbudowana czcionka DejaVu Sans z polskimi znakami), strony A4:
+1. metadane `manifest.json` (data, tryb, profil, ładunek, obrazy, wtyczki z `params`, ataki, etapy) i środowisko (`environment`);
+2. progi `passed` ze stałych `core.metrics`;
+3. obrazy etapów pierwszego obrazu sesji (kolejność nazw): dla każdej gałęzi wtyczki nośnik | obraz ze znakiem | mapa osadzenia | znak odzyskany bez ataku, do 4 gałęzi na stronę;
+4. raport zbiorczy (tabela jak `report`, dzielona na strony);
+5. wykres każdego scenariusza analizy z `gui.md` §8 (te same scenariusze co w zakładce Analysis).
+
+Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 
 ## 4. Równoważność GUI i CLI
-| Zakładka GUI | Plik widoku | Komenda CLI | Funkcja silnika |
+| Zakładka GUI | Plik widoku | Komenda CLI | Funkcja `core` |
 |---|---|---|---|
-| Home | `home.py` | `session status`, `session save`, `session clear`, `session list`, `plugins` | stan, zapis i czyszczenie sesji; lista wtyczek |
-| Embedding | `embedding.py` | `embed` | `engine.embed()` |
-| Attacks | `attacks.py` | `attack` | `engine.attack()` |
-| Extraction | `extraction.py` | `extract` | `engine.extract()` |
+| Home | `home.py` | `plugins` | `engine.discover_plugins()` – opis protokołu, kafelki algorytmów i metryk |
+| Embedding | `embedding.py` | `embed`, `import` | `engine.embed()`; `storage_mgr.import_files()` |
+| Distortion | `distortion.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
+| Extraction | `extraction.py` | `extract`, `extract --file … --output …`, `report --pdf` | `engine.extract()`; `engine.extract_file()`; `report_mgr.export_pdf()` |
 | Lab | `lab.py` | `run` | `engine.run()` – analiza pojedyncza z kolejką algorytmów |
-| Dashboard | `dashboard.py` | `benchmark`, `report` | `engine.benchmark()` – analiza statystyczna; raport zbiorczy i wykresy z `results.csv` |
+| Analysis | `analysis.py` | `benchmark`, `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna; raport zbiorczy, scenariusze i wykresy z `results.csv`; `report_mgr.export_pdf()` |
+| Session | `session.py` | `session status`, `session save`, `session restore`, `session export`, `session delete`, `session clear`, `session list` | `storage_mgr.session_slots()` (stan slotów), `save_session()`, `restore_session()`, `export_session()`, `delete_saved_session()`, `clear_current()` |
+
+**Komendy CLI celu 8** (pozostałe bez zmian):
+* `session restore <previous|nazwa>`, `session export <slot> --output <folder> [--zip]`, `session delete <nazwa>`; `session status` pokazuje także sloty `previous` i liczbę sesji zapisanych;
+* `import <plik>... [--logo]` – import plików z dysku (§3, reguła 7), wypisuje rozmiar pierwotny i wykonaną operację; w GUI odpowiada mu przycisk „Wczytaj z dysku…” w każdej zakładce z wyborem pliku;
+* `report [--session <slot>] --pdf <plik>` – raport PDF; `--session` przyjmuje `previous` albo nazwę sesji zapisanej, domyślnie `current`;
+* `attack --file <plik> --attack … --output <folder>` i `extract --file <plik> --plugin … --profile … [--cover …] [--logo …] --output <folder>` – funkcje na pliku własnym (§2);
+* zakres `start..stop..step` w `--plugin` i `--attack` komend `embed`, `attack`, `run`, `benchmark` (§2).
+
+Podglądy GUI (mapa różnic, podgląd kroku ataku, łańcuch kaskady, podgląd sprowadzenia do 512x512) i okna Eksploratora nie mają odpowiednika w CLI: CLI przyjmuje ścieżki plików.
 
 Uruchomienie z korzenia repozytorium: `python -m cli.cli_app <komenda>` oraz `python -m streamlit run gui/app.py` (forma `python -m` zapewnia import pakietu `core`).
 
@@ -97,7 +133,7 @@ Uruchomienie z korzenia repozytorium: `python -m cli.cli_app <komenda>` oraz `py
 ```text
 +---------------------------+        +---------------------------+
 |  GUI (Streamlit)          |        |  CLI (Typer)              |
-|  6 zakladek               |        |  komendy z tabeli §4      |
+|  7 zakladek               |        |  komendy z tabeli §4      |
 +---------------------------+        +---------------------------+
               |                                    |
               +----------------+-------------------+
@@ -107,16 +143,18 @@ Uruchomienie z korzenia repozytorium: `python -m cli.cli_app <komenda>` oraz `py
 |                      SILNIK (core/engine.py)                    |
 |   embed()  ->  attack()  ->  extract()  ->  evaluate()          |
 |   run()  /  benchmark()  =  petla po czterech etapach           |
+|   attack_file()  /  extract_file()  =  plik wlasny, bez sesji   |
 |                                                                 |
-|   image_mgr   payload_mgr   attack_mgr   metrics   storage_mgr  |
+|   image_mgr  payload_mgr  attack_mgr  metrics  storage_mgr      |
+|   report_mgr (scenariusze, PDF)                                 |
 +=================================================================+
         | embed() / extract()                     | pliki
         v                                         v
 +---------------------------+        +---------------------------+
 |  WTYCZKI (plugins/)       |        |  WORKSPACE                |
-|  LSB, DCT, DWT,           |        |  current/  saved/  logs/  |
-|  DWT-DCT, DWT-SVD         |        |  datasets/  payloads/     |
-|  tylko RAM, zero I/O      |        |                           |
+|  LSB, DCT, DWT,           |        |  current/  previous/      |
+|  DWT-DCT, DWT-SVD         |        |  saved/  uploads/  logs/  |
+|  tylko RAM, zero I/O      |        |  datasets/  payloads/     |
 +---------------------------+        +---------------------------+
 ```
 
