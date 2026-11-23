@@ -13,10 +13,14 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from core import storage_mgr
+from core import engine, storage_mgr
 from gui import views as ui
 
 EXPORT_FOLDER_KEY: str = "session-export-folder"
+DELETE_CONFIRM_KEY: str = "session-delete-confirm"
+CLEAR_CONFIRM_KEY: str = "session-clear-confirm"
+CLEAR_NOTICE_KEY: str = "session-clear-notice"
+DELETE_NOTICE_KEY: str = "session-delete-notice"
 EXPORT_FORMATS: tuple[str, ...] = ("Folder", "ZIP")
 EMPTY_SLOT: str = "(pusty)"
 STAGE_ARROW: str = " → "
@@ -71,7 +75,7 @@ def _render_save() -> None:
         name = st.text_input("Nazwa sesji w workspace/saved/", help="Litery, cyfry, '_', '.', '-'.")
         overwrite = st.checkbox("Nadpisz istniejącą sesję o tej nazwie")
         submitted = st.form_submit_button("Zapisz sesję", type="primary", width="stretch")
-    if submitted:
+    if submitted and ui.action_ready([] if name.strip() else ["nazwy sesji"]):
         with ui.input_errors():
             target = storage_mgr.save_session(name.strip(), overwrite=overwrite)
             st.success(f"Zapisano sesję: `{ui.display_path(target)}`")
@@ -102,11 +106,9 @@ def _render_export(exportable: Sequence[str]) -> None:
         slot = st.selectbox("Slot", exportable)
         export_format = st.radio("Postać", EXPORT_FORMATS, horizontal=True)
         st.text_input("Folder docelowy", value=str(folder) if folder else "", disabled=True)
-        submitted = st.form_submit_button("Eksportuj sesję", type="primary", width="stretch")
-    if submitted:
-        if folder is None:
-            st.error("Wskaż folder docelowy przyciskiem „Wybierz folder…”.")
-            return
+        ready = ui.action_ready([] if folder is not None else ["folderu docelowego („Wybierz folder…”)"])
+        submitted = st.form_submit_button("Eksportuj sesję", type="primary", width="stretch", disabled=not ready)
+    if submitted and folder is not None:
         with ui.input_errors():
             target = storage_mgr.export_session(slot, folder, archive=export_format == EXPORT_FORMATS[1])
             st.success(f"Wyeksportowano `{slot}` do `{target}`.")
@@ -114,35 +116,63 @@ def _render_export(exportable: Sequence[str]) -> None:
 
 def _render_delete(saved: Sequence[str]) -> None:
     st.markdown("**Usunięcie sesji zapisanej**")
+    _show_notice(DELETE_NOTICE_KEY)
     if not saved:
         st.caption("Brak sesji w workspace/saved/.")
         return
+    name = st.selectbox("Sesja zapisana", saved)
+    confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji", key=DELETE_CONFIRM_KEY)
     with st.form("session-delete-form", border=False):
-        name = st.selectbox("Sesja zapisana", saved)
-        confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji")
-        submitted = st.form_submit_button("Usuń sesję", type="primary", width="stretch")
+        ready = ui.action_ready([] if confirmed else ["potwierdzenia usunięcia"])
+        submitted = st.form_submit_button("Usuń sesję", type="primary", width="stretch", disabled=not ready)
     if submitted:
-        if not confirmed:
-            st.error("Zaznacz potwierdzenie usunięcia.")
-            return
         with ui.input_errors():
             storage_mgr.delete_saved_session(name)
-            st.success(f"Usunięto sesję zapisaną `{name}`.")
+            st.session_state.pop(DELETE_CONFIRM_KEY, None)
+            _rerun_with_notice(DELETE_NOTICE_KEY, f"Usunięto sesję zapisaną `{name}`.")
 
 
 def _render_clear() -> None:
     st.markdown("**Wyczyszczenie bieżącej sesji**")
+    st.caption(
+        "Przenosi bieżącą sesję do previous/ (wcześniejsza previous/ jest usuwana) i przywraca ustawienia domyślne "
+        f"wszystkich zakładek: nośnik `{ui.display_path(ui.DEFAULT_COVER)}`, logo `{ui.display_path(engine.DEFAULT_LOGO)}`, "
+        "otwarte panele konfiguracji."
+    )
+    _show_notice(CLEAR_NOTICE_KEY)
+    confirmed = st.checkbox("Potwierdzam wyczyszczenie bieżącej sesji", key=CLEAR_CONFIRM_KEY)
     with st.form("session-clear-form", border=False):
-        st.caption("Usuwa zawartość workspace/current/ bez przeniesienia do previous/.")
-        confirmed = st.checkbox("Potwierdzam wyczyszczenie bieżącej sesji")
-        submitted = st.form_submit_button("Wyczyść bieżącą sesję", type="primary", width="stretch")
+        ready = ui.action_ready([] if confirmed else ["potwierdzenia wyczyszczenia"])
+        submitted = st.form_submit_button("Wyczyść bieżącą sesję", type="primary", width="stretch", disabled=not ready)
     if submitted:
-        if not confirmed:
-            st.error("Zaznacz potwierdzenie wyczyszczenia.")
-            return
         with ui.input_errors():
-            storage_mgr.clear_current()
-            st.success(f"Wyczyszczono `{ui.display_path(storage_mgr.current_dir())}`.")
+            moved = storage_mgr.clear_session()
+            st.session_state.clear()
+            st.query_params.clear()
+            _rerun_with_notice(CLEAR_NOTICE_KEY, _clear_notice(moved))
+
+
+def _clear_notice(moved: bool) -> str:
+    cleared = f"Wyczyszczono `{ui.display_path(storage_mgr.current_dir())}` i przywrócono ustawienia domyślne zakładek"
+    if not moved:
+        return f"{cleared}; bieżąca sesja nie miała manifestu, więc previous/ bez zmian."
+    return f"{cleared}; sesja jest w `{ui.display_path(storage_mgr.previous_dir())}` (przywrócenie previous cofa czyszczenie)."
+
+
+def _rerun_with_notice(notice_key: str, notice: str) -> None:
+    """Koniec akcji nieodwracalnej: przeładowanie pokazuje odznaczone potwierdzenie, a komunikat przechodzi do niego.
+
+    Potwierdzenia nie odznacza funkcja zwrotna przycisku: przycisk nieaktywny w przebiegu
+    z kliknięciem traci kliknięcie (Streamlit odrzuca wartość widżetu ``disabled``).
+    """
+    st.session_state[notice_key] = notice
+    st.rerun()
+
+
+def _show_notice(notice_key: str) -> None:
+    notice = st.session_state.pop(notice_key, None)
+    if notice:
+        st.success(notice)
 
 
 def _render_current_session(current: Mapping[str, Any]) -> None:

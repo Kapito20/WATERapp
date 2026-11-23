@@ -87,9 +87,15 @@ ROLE_REFERENCE_MARK: str = "Znak wzorcowy"
 ROLE_EMBEDDING_MAP: str = "Mapa różnic: oryginał → ze znakiem"
 ROLE_OWN_IMAGE: str = "Obraz własny"
 
+IMAGE_QUERY: str = "image"
+
 SOURCE_SESSION: str = "Bieżąca sesja"
 SOURCE_OWN_FILE: str = "Plik własny"
 SOURCES: tuple[str, ...] = (SOURCE_SESSION, SOURCE_OWN_FILE)
+SESSION_CAPTION_IMAGES: int = 3
+NONE_VARIANT_NOTE: str = (
+    f"Wariant `{metrics.NO_ATTACK}` (ocena obrazu ze znakiem bez ataku) jest wykonywany zawsze, także przy pustej liście ataków."
+)
 PDF_SAVE_TITLE: str = "Zapisz raport PDF"
 
 REGION_FIELDS: tuple[str, ...] = ("x", "y", "width", "height")
@@ -853,6 +859,26 @@ def input_errors() -> Iterator[None]:
     except USER_INPUT_ERRORS as error:
         message = error.args[0] if isinstance(error, KeyError) and error.args else error
         st.error(f"{type(error).__name__}: {plain_text(str(message))}")
+
+
+def action_ready(missing: Sequence[str]) -> bool:
+    """Gotowość przycisku akcji (``gui.md`` §6): brakujące wybory jako ``st.info``, bez wywołania ``core``.
+
+    Wynik ``False`` wyłącza przycisk główny, więc pusty wybór nie uruchamia etapu, nie zwija
+    panelu i nie kończy się komunikatem błędu silnika.
+    """
+    if missing:
+        st.info(f"Nie wybrano: {', '.join(missing)}. Uzupełnij wybór, aby uruchomić.")
+    return not missing
+
+
+def session_caption(manifest: Mapping[str, Any]) -> None:
+    """Podpis sekcji wyników: którą sesję prezentuje widok (utworzenie, obrazy, wtyczki z ``manifest.json``)."""
+    created = str(manifest.get("created", "")).replace("T", " ")
+    images = manifest_image_names(manifest)
+    shown = ", ".join(images[:SESSION_CAPTION_IMAGES]) + ("…" if len(images) > SESSION_CAPTION_IMAGES else "")
+    plugins = ", ".join(Path(plugin["path"]).name.removesuffix(engine.PLUGIN_FILE_SUFFIX) for plugin in manifest["plugins"])
+    st.caption(f"Bieżąca sesja z {created} · obrazy ({len(images)}): {shown} · wtyczki: {plugins or 'brak'}")
 
 
 def plain_text(text: str) -> str:

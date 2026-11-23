@@ -266,6 +266,72 @@ def test_logo_bits_round_trip(profile_name: str) -> None:
     np.testing.assert_array_equal(payload_mgr.logo_to_bits(logo_image, profile), bits)
 
 
+def test_logo_is_binarized_before_scaling() -> None:
+    stripes = np.zeros((64, 64), dtype=np.uint8)
+    stripes[:, 1::2] = 255
+    stripes[:, :32] //= 2
+
+    bits = payload_mgr.logo_to_bits(stripes, payload_mgr.get_profile("A"))
+
+    # Każdy piksel wyniku pokrywa po jednym pasku czarnym i białym (udział bieli 0,5),
+    # więc obie połowy są białe niezależnie od jasności pasków przed binaryzacją.
+    np.testing.assert_array_equal(bits, np.ones(1024, dtype=np.uint8))
+
+
+def test_non_square_logo_keeps_aspect_ratio() -> None:
+    logo = np.zeros((100, 200), dtype=np.uint8)
+    logo[:, 50:150] = 255
+
+    image = payload_mgr.binarize_logo(logo, payload_mgr.get_profile("A")).image
+
+    white_rows, white_columns = np.nonzero(image)
+    assert np.ptp(white_rows) + 1 == np.ptp(white_columns) + 1 == 16
+
+
+def test_binarize_logo_fixed_threshold_and_invert() -> None:
+    profile = payload_mgr.get_profile("A")
+    logo = np.repeat(np.array([0, 128, 220], dtype=np.uint8), [11, 11, 10])[np.newaxis, :].repeat(32, axis=0)
+
+    fixed = payload_mgr.binarize_logo(logo, profile, threshold=200)
+    inverted = payload_mgr.binarize_logo(logo, profile, threshold=200, invert=True)
+
+    assert (fixed.threshold, fixed.automatic) == (200, False)
+    np.testing.assert_array_equal(fixed.image[0] > 0, np.arange(32) >= 22)
+    np.testing.assert_array_equal(inverted.image, 255 - fixed.image)
+    with pytest.raises(ValueError):
+        payload_mgr.binarize_logo(logo, profile, threshold=255)
+
+
+@pytest.mark.parametrize("profile_name", ["A", "B"])
+def test_prepare_logo_saves_lossless_profile_logo(profile_name: str, tmp_path: Path) -> None:
+    profile = payload_mgr.get_profile(profile_name)
+    workspace = tmp_path / "workspace"
+
+    prepared = storage_mgr.prepare_logo(EXAMPLE_LOGO, profile, workspace=workspace)
+    saved = payload_mgr.load_logo(prepared.target)
+
+    assert prepared.target == storage_mgr.payloads_dir(workspace) / f"logo_{profile_name}.png"
+    assert saved.shape == (profile.side, profile.side)
+    assert set(np.unique(saved)) <= {0, 255}
+    np.testing.assert_array_equal(
+        payload_mgr.logo_to_bits(saved, profile),
+        payload_mgr.logo_to_bits(payload_mgr.load_logo(EXAMPLE_LOGO), profile),
+    )
+
+
+def test_cli_logo_command_writes_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(storage_mgr, "prepare_logo", functools.partial(storage_mgr.prepare_logo, workspace=workspace))
+    runner = CliRunner()
+
+    result = runner.invoke(cli_app.app, ["logo", str(EXAMPLE_LOGO), "--profile", "B", "--threshold", "100", "--invert"])
+    rejected = runner.invoke(cli_app.app, ["logo", str(EXAMPLE_LOGO), "--threshold", "300"])
+
+    assert result.exit_code == 0, result.output
+    assert payload_mgr.load_logo(storage_mgr.payloads_dir(workspace) / "logo_B.png").shape == (64, 64)
+    assert rejected.exit_code == 1
+
+
 def test_random_payload_is_deterministic_per_image_name() -> None:
     profile = payload_mgr.get_profile("A")
 
@@ -587,6 +653,23 @@ def test_empty_current_does_not_overwrite_previous(tmp_path: Path) -> None:
     engine.embed(EXAMPLE_IMAGE, ["dwt"], workspace=tmp_path)
 
     assert _manifest_plugin_keys(storage_mgr.previous_dir(tmp_path)) == ["lsb_plugin.py"]
+
+
+def test_clear_session_moves_current_to_previous_and_restore_undoes_it(tmp_path: Path) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+    current = storage_mgr.current_dir(tmp_path)
+    cleared_session = _session_files(current)
+
+    moved = storage_mgr.clear_session(tmp_path)
+    moved_again = storage_mgr.clear_session(tmp_path)
+
+    assert moved and not moved_again
+    assert _session_files(current) == {}
+    assert _session_files(storage_mgr.previous_dir(tmp_path)) == cleared_session
+    storage_mgr.restore_session(storage_mgr.PREVIOUS_DIR_NAME, tmp_path)
+    assert _session_files(current) == cleared_session
+    assert _manifest_plugin_keys(current) == ["dct_plugin.py"]
 
 
 def test_restore_previous_swaps_current_and_previous(tmp_path: Path) -> None:

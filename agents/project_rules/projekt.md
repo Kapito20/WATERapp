@@ -96,7 +96,7 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
                  "description": "Ziarno lokalnego generatora losowego."},
     },
 }

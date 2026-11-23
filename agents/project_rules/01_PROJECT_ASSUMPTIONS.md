@@ -30,8 +30,10 @@ Wynikiem badawczym są wyłącznie dane z silnika (`results.csv`). `test.py` to 
 ### 3.2. Źródło bitów
 | Tryb (`payload`) | Zastosowanie | Definicja |
 |---|---|---|
-| `logo` | analiza pojedyncza, prezentacja wizualna | plik logo skalowany do boku profilu, binaryzacja Otsu, spłaszczenie wierszami |
+| `logo` | analiza pojedyncza, prezentacja wizualna | plik logo binaryzowany progiem Otsu w pełnej rozdzielczości, dopełniony do kwadratu kolorem tła (bez zmiany proporcji), skalowany do boku profilu (udział bieli ≥ 0,5 → bit `1`), spłaszczony wierszami |
 | `random` | analiza statystyczna (domyślny w `benchmark`) | bity z `np.random.default_rng([seed, crc32(nazwa_obrazu)])`, `seed` domyślnie 42 |
+
+Logo wielotonowe, którego próg Otsu nie oddziela rysunku, przygotowuje się wcześniej jako plik czarno-biały w rozmiarze profilu ze stałym progiem i opcjonalnym odwróceniem (komenda `logo`, `02_ARCHITECTURE.md` §4); taki plik daje te same bity bez strat.
 
 W trybie `random` każdy obraz ma inny ładunek, ale ten sam dla wszystkich algorytmów, więc porównanie metod pozostaje sprawiedliwe, a wynik nie zależy od struktury jednego logo. Tryb i ziarno trafiają do `manifest.json` i do kolumny `payload` w `results.csv`. Scrambling ładunku (Arnold / PRNG) to Dodatek D2.
 

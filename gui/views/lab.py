@@ -71,9 +71,18 @@ def _render_configuration() -> None:
                 requests = ui.plugin_queue_controls(selected, plugins, "lab")
             with attack_column:
                 cascades = ui.cascade_queue_controls(entries, "lab")
-            submitted = st.form_submit_button("Uruchom analizę", type="primary", width="stretch")
-        if submitted:
+                st.caption(ui.NONE_VARIANT_NOTE)
+            ready = ui.action_ready(_missing_choices(image, selected))
+            submitted = st.form_submit_button("Uruchom analizę", type="primary", width="stretch", disabled=not ready)
+        if submitted and image is not None:
             _run_analysis(image, requests, cascades, payload, logo)
+
+
+def _missing_choices(image: Path | None, selected: list[str]) -> list[str]:
+    missing = [] if image is not None else ["obrazu nośnego"]
+    if not selected:
+        missing.append("wtyczki (kolejka wtyczek)")
+    return missing
 
 
 def _image_control() -> Path | None:
@@ -93,15 +102,12 @@ def _render_source_preview(image: Path | None) -> None:
 
 
 def _run_analysis(
-    image: Path | None,
+    image: Path,
     requests: list[ui.PluginRequest],
     cascades: list[ui.AttackCascade],
     payload: ui.PayloadSettings,
     logo: Path,
 ) -> None:
-    if image is None:
-        st.error("Brak obrazu nośnego: umieść obraz w podkatalogu workspace/datasets/.")
-        return
     with ui.input_errors(), st.spinner("Potok embed → attack → extract…"):
         report = engine.run(
             image,
@@ -125,6 +131,7 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
                 "wtyczki i ataki, a następnie kliknij Uruchom analizę."
             )
             return
+        ui.session_caption(manifest)
         image_name = ui.preview_image_name(manifest, key="lab-preview-image")
         rows = results[results["image"] == image_name].to_dict(orient="records")
         cover = ui.cover_file(image_name)

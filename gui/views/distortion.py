@@ -34,9 +34,14 @@ def _render_builder() -> None:
         st.subheader("Kreator ataków")
         entries = ui.attack_entries_control("attacks")
 
+        has_embedded = bool(storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE))
+        missing = [] if entries else ["ataku ani kaskady"]
+        if not has_embedded:
+            missing.append("obrazów ze znakiem w bieżącej sesji (zakładka Embedding)")
         with st.form("attacks_form"):
             cascades = ui.cascade_queue_controls(entries, "attacks")
-            submitted = st.form_submit_button("Wykonaj ataki", type="primary", width="stretch")
+            ready = ui.action_ready(missing)
+            submitted = st.form_submit_button("Wykonaj ataki", type="primary", width="stretch", disabled=not ready)
         if submitted:
             with ui.input_errors(), ui.progress_bar() as on_progress:
                 report = engine.attack(cascades, on_progress=on_progress)
@@ -58,7 +63,8 @@ def _render_file_attack(entries: Sequence[Sequence[str]]) -> None:
     with st.form("attacks_file_form"):
         chosen = st.selectbox("Plik obrazu ze znakiem", list(files), key="attacks-file-image")
         cascades = ui.cascade_queue_controls(entries, "attacks-file")
-        submitted = st.form_submit_button("Wykonaj ataki na pliku", type="primary", width="stretch")
+        ready = ui.action_ready([] if entries else ["ataku ani kaskady"])
+        submitted = st.form_submit_button("Wykonaj ataki na pliku", type="primary", width="stretch", disabled=not ready)
     if submitted:
         with ui.input_errors(), ui.progress_bar() as on_progress:
             report = engine.attack(cascades, source=files[chosen], on_progress=on_progress)
@@ -77,6 +83,7 @@ def _render_preview() -> bool:
         if manifest is None or not embedded_files:
             st.info("Brak obrazów w 1_embedded/. Rozpocznij potok w zakładce Embedding.")
             return False
+        ui.session_caption(manifest)
         cascades = ui.manifest_cascades(manifest)
         if not cascades or not storage_mgr.list_stage_images(storage_mgr.ATTACKED_STAGE):
             st.info("Brak obrazów w 2_attacked/. Zdefiniuj ataki w kreatorze i kliknij Wykonaj ataki.")

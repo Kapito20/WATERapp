@@ -13,6 +13,8 @@ Składnia opcji:
     ``--attack jpeg:quality=50`` lub kaskada ``--attack jpeg:quality=50+gaussian_noise:sigma=5``.
     ``attack --file`` i ``extract --file`` przetwarzają plik własny bez zmiany sesji
     i zapisują wynik do folderu ``--output``.
+    ``logo <plik> --profile A [--threshold 200] [--invert]`` zapisuje logo czarno-białe
+    w rozmiarze profilu do ``workspace/payloads/``.
 """
 
 from enum import StrEnum
@@ -21,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
+import numpy as np
 import pandas as pd
 import typer
 from rich.console import Console
@@ -83,6 +86,13 @@ PAYLOAD_HELP = "Źródło ładunku: logo (plik --logo) albo random (ziarno --see
 LOGO_HELP = "Plik logo dla trybu logo (domyślnie src/logo.png)."
 SEED_HELP = "Ziarno trybu random."
 OUTPUT_HELP = "Folder wyjściowy wyniku dla --file (spoza workspace/current/)."
+THRESHOLD_HELP = "Stały próg 0..254 (piksel jaśniejszy jest biały); bez opcji – próg Otsu."
+PREVIEW_GLYPHS: dict[tuple[bool, bool], str] = {
+    (False, False): " ",
+    (True, False): "▀",
+    (False, True): "▄",
+    (True, True): "█",
+}
 SLOT_HELP = "Slot sesji: current, previous albo nazwa sesji z workspace/saved/."
 
 app = typer.Typer(
@@ -304,6 +314,22 @@ def import_command(
     console.print(table)
 
 
+@app.command("logo")
+def logo_command(
+    source: Annotated[Path, typer.Argument(help="Plik logo z dysku (dowolny rozmiar, kolor lub skala szarości).")],
+    profile: Annotated[ProfileName, typer.Option("--profile", help=PROFILE_HELP)] = DEFAULT_PROFILE,
+    threshold: Annotated[int | None, typer.Option("--threshold", "-t", help=THRESHOLD_HELP)] = None,
+    invert: Annotated[bool, typer.Option("--invert", help="Zamień czerń i biel.")] = False,
+) -> None:
+    """Przygotowuje logo czarno-białe 32x32 (A) lub 64x64 (B) w workspace/payloads/ z podglądem."""
+    with _user_errors():
+        prepared = storage_mgr.prepare_logo(
+            source, payload_mgr.get_profile(profile.value), threshold=threshold, invert=invert
+        )
+    console.print(_logo_preview(prepared.logo.image), highlight=False)
+    console.print(f"{prepared.describe()}\nZapisano: {prepared.target}")
+
+
 @session_app.command("status")
 def session_status() -> None:
     """Stan bieżącej sesji (manifest, etapy, wyniki) oraz slotów previous i saved."""
@@ -370,10 +396,12 @@ def session_save(
 
 @session_app.command("clear")
 def session_clear() -> None:
-    """Czyści bieżącą sesję workspace/current/."""
+    """Przenosi bieżącą sesję do workspace/previous/ i zostawia pusty workspace/current/."""
     with _user_errors():
-        storage_mgr.clear_current()
+        moved = storage_mgr.clear_session()
     console.print(f"[green]Wyczyszczono:[/green] {storage_mgr.current_dir()}")
+    if moved:
+        console.print(f"Poprzednia sesja: {storage_mgr.previous_dir()} (session restore previous cofa czyszczenie)")
 
 
 @session_app.command("list")
@@ -419,6 +447,18 @@ def _parse_region(text: str) -> image_mgr.CropRegion:
     if len(parts) != len(REGION_FIELDS) or not all(part.lstrip("-").isdigit() for part in parts):
         raise typer.BadParameter(f"Obszar musi mieć postać x,y,width,height (liczby całkowite), otrzymano: {text!r}.")
     return image_mgr.CropRegion(*(int(part) for part in parts))
+
+
+def _logo_preview(image: np.ndarray) -> str:
+    """Logo czarno-białe jako tekst: jeden znak półbloku na dwa wiersze pikseli, biel jako blok."""
+    white = image > 0
+    if white.shape[0] % 2:
+        white = np.vstack((white, np.zeros((1, white.shape[1]), dtype=bool)))
+    rows = (
+        "".join(PREVIEW_GLYPHS[(bool(upper), bool(lower))] for upper, lower in zip(white[row], white[row + 1]))
+        for row in range(0, white.shape[0], 2)
+    )
+    return "\n".join(f"|{line}|" for line in rows)
 
 
 def _existing_slot(slot: str) -> Path:

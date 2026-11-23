@@ -37,6 +37,7 @@ from core.image_mgr import (
     to_cover,
 )
 from core.metrics import NO_ATTACK
+from core.payload_mgr import BinaryLogo, PayloadProfile, binarize_logo
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
@@ -113,6 +114,25 @@ class ImportedFile:
         return self.operation.describe()
 
 
+@dataclass(frozen=True)
+class PreparedLogo:
+    """Logo czarno-białe w rozmiarze profilu zapisane w ``payloads/``."""
+
+    source: Path
+    target: Path
+    height: int
+    width: int
+    logo: BinaryLogo
+
+    def describe(self) -> str:
+        """Rozmiar pierwotny, rozmiar wyniku, próg i udział bieli."""
+        side = self.logo.image.shape[0]
+        return (
+            f"{self.width}x{self.height} px → {side}x{side} px, próg {self.logo.describe_threshold()}, "
+            f"biel {self.logo.white_fraction:.0%}"
+        )
+
+
 def current_dir(workspace: Path = WORKSPACE_DIR) -> Path:
     """Katalog bieżącej sesji ``workspace/current/``."""
     return Path(workspace) / CURRENT_DIR_NAME
@@ -159,6 +179,19 @@ def stage_dir(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
 def clear_current(workspace: Path = WORKSPACE_DIR) -> None:
     """Usuwa całą zawartość ``current/`` poza plikiem ``.gitkeep``; ``previous/`` i ``saved/`` bez zmian."""
     _clear_directory(current_dir(workspace))
+
+
+def clear_session(workspace: Path = WORKSPACE_DIR) -> bool:
+    """Czyści bieżącą sesję: przenosi ``current/`` do ``previous/`` (jak nowa analiza) i zostawia pusty ``current/``.
+
+    Przywrócenie ``previous`` cofa czyszczenie; ``saved/`` pozostaje bez zmian.
+
+    Returns:
+        ``True``, gdy sesja trafiła do ``previous/``; ``False``, gdy ``current/`` nie miał ``manifest.json``.
+    """
+    moved = move_current_to_previous(workspace)
+    clear_current(workspace)
+    return moved
 
 
 def move_current_to_previous(workspace: Path = WORKSPACE_DIR) -> bool:
@@ -282,6 +315,32 @@ def import_target(source: str | Path, logo: bool = False, workspace: Path = WORK
     """Plik docelowy importu: ``uploads/<nazwa>.png`` dla obrazu, ``payloads/<nazwa>.png`` dla logo."""
     target_dir = payloads_dir(workspace) if logo else uploads_dir(workspace)
     return target_dir / f"{Path(source).stem}{IMAGE_SUFFIX}"
+
+
+def prepare_logo(
+    source: str | Path,
+    profile: PayloadProfile,
+    threshold: int | None = None,
+    invert: bool = False,
+    workspace: Path = WORKSPACE_DIR,
+) -> PreparedLogo:
+    """Zapisuje logo czarno-białe w rozmiarze profilu jako ``payloads/<nazwa>_<profil>.png``.
+
+    Obraz jest binaryzowany przez ``payload_mgr.binarize_logo``, więc ``logo_to_bits`` odczytuje
+    z zapisanego pliku dokładnie te same bity. Plik o tej samej nazwie jest nadpisywany.
+
+    Raises:
+        ValueError: Nieobsługiwane rozszerzenie, plik nie jest obrazem lub próg spoza ``0..254``.
+        FileNotFoundError: Plik nie istnieje.
+    """
+    path = Path(source)
+    if path.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise ValueError(f"Plik {path.name} ma nieobsługiwane rozszerzenie; dozwolone: {sorted(IMAGE_EXTENSIONS)}.")
+    original = load_original_rgb(path)
+    height, width = original.shape[:2]
+    logo = binarize_logo(original, profile, threshold=threshold, invert=invert)
+    target = save_png(logo.image, payloads_dir(workspace) / f"{path.stem}_{profile.name}{IMAGE_SUFFIX}")
+    return PreparedLogo(path.resolve(), target, height, width, logo)
 
 
 def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:

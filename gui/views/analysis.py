@@ -133,10 +133,15 @@ def _render_benchmark_generator() -> None:
             requests = ui.plugin_queue_controls(selected, plugins, "dashboard")
         with attack_column:
             cascades = ui.cascade_queue_controls(entries, "dashboard")
+            st.caption(ui.NONE_VARIANT_NOTE)
+        missing = [] if folder is not None else ["folderu obrazów"]
+        if not selected:
+            missing.append("wtyczki (kolejka wtyczek)")
+        ready = ui.action_ready(missing)
         submitted = st.form_submit_button(
-            "Uruchom benchmark", type="primary", width="stretch", on_click=_show_current_session
+            "Uruchom benchmark", type="primary", width="stretch", disabled=not ready, on_click=_show_current_session
         )
-    if submitted:
+    if submitted and folder is not None:
         _run_benchmark(folder, requests, cascades, payload, logo)
 
 
@@ -153,15 +158,12 @@ def _show_current_session() -> None:
 
 
 def _run_benchmark(
-    folder: Path | None,
+    folder: Path,
     requests: list[ui.PluginRequest],
     cascades: list[ui.AttackCascade],
     payload: ui.PayloadSettings,
     logo: Path,
 ) -> None:
-    if folder is None:
-        st.error("Brak folderu obrazów: umieść zbiór obrazów w podkatalogu workspace/datasets/.")
-        return
     with ui.input_errors(), ui.progress_bar() as on_progress:
         report = engine.benchmark(
             folder,

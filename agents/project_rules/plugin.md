@@ -67,9 +67,9 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
                  "description": "Ziarno permutacji bloków."},
-        "delta": {"default": 24.0, "type": "float", "min": 1.0, "max": 128.0,
+        "delta": {"default": 24.0, "type": "float", "min": 1.0, "max": 128.0, "tunable": True, "symbol": "Δ",
                   "description": "Krok kwantyzacji QIM największej wartości osobliwej."},
     },
 }
@@ -82,9 +82,41 @@ PLUGIN_CONFIG: dict[str, Any] = {
 | `supported_profiles` | Deklaruj profil tylko wtedy, gdy jego długość mieści się w `max_capacity_bits` (A = 1024, B = 4096, C = 32 768). |
 | `max_capacity_bits` | Pojemność przy domyślnych `params` dla obrazu 512x512, policzona według sekcji 4. |
 | `is_blind` | `False` wyłącznie, gdy reguła ekstrakcji z artykułu wymaga oryginału (sekcja 1.4). |
-| `params` | Każdy wpis: `default`, `type` (`int` / `float` / `str` / `bool`), opcjonalnie `min`, `max`, `choices`, oraz `description`. Wartość `default` musi mieścić się w zakresie. |
+| `params` | Słownik `nazwa → wpis` według tabeli poniżej; kolejność wpisów jest kolejnością kontrolek w GUI. |
 
-**Cel pola `params`:** silnik i GUI mogą stroić siłę osadzania (np. `alpha`, `delta`, `k`) tak, aby porównywać algorytmy przy wspólnym poziomie niewidoczności (np. PSNR ≈ 40 dB). Parametr siły musi wpływać na zniekształcenie monotonicznie i być opisany w `description`.
+**Cel pola `params`:** silnik i GUI mogą stroić siłę osadzania (np. `alpha`, `delta`, `k`) tak, aby porównywać algorytmy przy wspólnym poziomie niewidoczności (np. PSNR ≈ 40 dB) oraz ten sam algorytm przy różnych parametrach. Parametr siły musi wpływać na zniekształcenie monotonicznie i być opisany w `description`.
+
+**Wpis parametru.** Każdy hiperparametr jest opisany wyłącznie w `PLUGIN_CONFIG["params"]`; GUI generuje z niego kontrolkę, a silnik, CLI (`--plugin klucz:nazwa=wartość`) i `test.py --param` walidują wartość – bez list parametrów poza wtyczką.
+
+| Element | Wymagany | Reguła |
+|---|---|---|
+| nazwa (klucz słownika) | tak | Nazwa zmiennej: identyczna z argumentem nazwanym `__init__()` i z kluczem w `params` manifestu, `results.csv` i składni CLI; `snake_case`, ASCII (np. `q`, `level`, `delta`). |
+| `type` | tak | `int`, `float`, `str` albo `bool` – typ wartości przekazywanej do `__init__()`. |
+| `default` | tak | Wartość domyślna: identyczna z wartością domyślną argumentu `__init__()`, mieści się w dozwolonych wartościach; przy niej liczona jest `max_capacity_bits`. |
+| `min`, `max` | `int`, `float` | Dozwolone wartości: przedział domknięty `[min, max]`; wtyczka sprawdza go w `__init__()` (`ValueError`). |
+| `choices` | `str` | Dozwolone wartości: lista; `bool` przyjmuje `True` / `False` bez dodatkowych kluczy. |
+| `tunable` | tak | `True` – parametr sterowalny: GUI generuje dla niego kontrolkę w kafelku wtyczki. `False` – parametr stały: GUI przekazuje `default` i pokazuje go jako stały. Flaga dotyczy wyłącznie GUI; silnik, CLI i `test.py --param` przyjmują nadpisanie każdego parametru (odtwarzalność zapisanych sesji). |
+| `symbol` | nie | Oznaczenie z artykułu (np. `"Q"`, `"L"`, `"α"`, `"Δ"`); etykieta kontrolki ma postać `symbol (nazwa)`, bez symbolu – sama nazwa. |
+| `description` | tak | Jedno zdanie: rola w równaniu lub rysunku artykułu i kierunek wpływu na zniekształcenie lub odporność. |
+
+**Dobór parametrów sterowalnych (`tunable`)** zależy od algorytmu i wynika z artykułu: sterowalne są parametry, których wpływ na kompromis niewidoczność–odporność–pojemność artykuł bada lub podaje w równaniach osadzania (siła, krok kwantyzacji, poziom dekompozycji, liczba nośników). Stałe są klucz (`seed`), wybór wariantu implementacji (falka, tryb ekstrakcji, położenie siatki), zabezpieczenia numeryczne i parametry techniczne środowiska (plik wag, urządzenie). Przykład – DWT (`dwt_plugin.py`, Q i L z równania (2)):
+
+```python
+"params": {
+    "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
+             "description": "Klucz: ziarno permutacji przypisującej bity pozycjom każdego poziomu."},
+    "wavelet": {"default": "db5", "type": "str", "choices": WAVELET_CHOICES, "tunable": False,
+                "description": "Falka dekompozycji (artykuł: Daubechies 10-pt = db5)."},
+    "level": {"default": DEFAULT_LEVEL, "type": "int", "min": MIN_LEVEL, "max": MAX_LEVEL, "tunable": True,
+              "symbol": "L", "description": "Liczba poziomów dekompozycji L; pojemność = (512 / 2^L)^2 bitów."},
+    "q": {"default": 3, "type": "int", "min": 1, "max": 32, "tunable": True, "symbol": "Q",
+          "description": "Parametr kwantyzacji Q z równania (2); większe Q zmniejsza zniekształcenie i odporność."},
+    "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": False,
+                          "description": "Poziomy głosujące przy ekstrakcji: wszystkie albo tylko najgrubszy."},
+},
+```
+
+GUI pokazuje dla DWT dwie kontrolki – `L (level)` i `Q (q)` – a `seed`, `wavelet` i `extraction_levels` jako wartości stałe.
 
 ### 1.4. Obraz referencyjny (`reference_image`) i ślepota
 * Silnik przekazuje `reference_image` **wyłącznie** wtyczkom z `is_blind=False`. Wtyczka ślepa dostaje `None` i musi dawać ten sam wynik niezależnie od wartości tego argumentu.

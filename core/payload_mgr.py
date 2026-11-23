@@ -12,6 +12,8 @@ import cv2
 import numpy as np
 
 DEFAULT_RANDOM_SEED: int = 42
+GRAY_LEVEL_MAX: int = 255
+SCALED_MASK_THRESHOLD: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -66,8 +68,55 @@ def load_logo(path: str | Path) -> np.ndarray:
     return gray
 
 
+@dataclass(frozen=True)
+class BinaryLogo:
+    """Logo czarno-białe w rozmiarze profilu i próg, którym je zbinaryzowano."""
+
+    image: np.ndarray
+    threshold: int
+    automatic: bool
+
+    @property
+    def white_fraction(self) -> float:
+        """Udział pikseli białych (bitów ``1``)."""
+        return float(np.mean(self.image > 0))
+
+    def describe_threshold(self) -> str:
+        """Próg w postaci do wyświetlenia: ``Otsu 127`` albo ``stały 200``."""
+        return f"{'Otsu' if self.automatic else 'stały'} {self.threshold}"
+
+
+def binarize_logo(
+    logo: np.ndarray, profile: PayloadProfile, threshold: int | None = None, invert: bool = False
+) -> BinaryLogo:
+    """Sprowadza logo do obrazu czarno-białego ``(side, side)`` profilu (``01_PROJECT_ASSUMPTIONS.md`` §3.2).
+
+    Kolejność: binaryzacja w pełnej rozdzielczości (piksel jaśniejszy od progu jest biały),
+    dopełnienie do kwadratu kolorem tła, skalowanie maski do boku profilu z progiem 0,5.
+
+    Args:
+        logo: Obraz szary ``(H, W)`` lub RGB ``(H, W, 3)``, ``uint8``.
+        profile: Profil ładunku wyznaczający bok logo.
+        threshold: Próg ``0..254``; ``None`` – próg Otsu.
+        invert: Zamiana czerni i bieli po binaryzacji.
+
+    Returns:
+        Logo ``(side, side)`` z wartościami ``{0, 255}`` i zastosowany próg.
+
+    Raises:
+        ValueError: Próg spoza ``0..254`` lub nieobsługiwany kształt logo.
+    """
+    gray = _as_grayscale(logo)
+    level = _otsu_threshold(gray) if threshold is None else _require_threshold(threshold)
+    mask = gray > level
+    if invert:
+        mask = ~mask
+    scaled = _scale_mask(_pad_to_square(mask), profile.side)
+    return BinaryLogo(image=scaled.astype(np.uint8) * GRAY_LEVEL_MAX, threshold=level, automatic=threshold is None)
+
+
 def logo_to_bits(logo: np.ndarray, profile: PayloadProfile) -> np.ndarray:
-    """Zamienia logo na ładunek: skalowanie do boku profilu, binaryzacja Otsu, spłaszczenie wierszami.
+    """Zamienia logo na ładunek: ``binarize_logo`` z progiem Otsu, spłaszczenie wierszami.
 
     Piksel jaśniejszy od progu Otsu daje bit ``1``.
 
@@ -78,10 +127,7 @@ def logo_to_bits(logo: np.ndarray, profile: PayloadProfile) -> np.ndarray:
     Returns:
         Wektor ``uint8`` o kształcie ``(profile.n_bits,)`` z wartościami ``{0, 1}``.
     """
-    gray = _as_grayscale(logo)
-    resized = cv2.resize(gray, (profile.side, profile.side), interpolation=cv2.INTER_AREA)
-    _, binary = cv2.threshold(resized, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return binary.flatten().astype(np.uint8)
+    return (binarize_logo(logo, profile).image > 0).flatten().astype(np.uint8)
 
 
 def bits_to_logo(bits: np.ndarray, profile: PayloadProfile) -> np.ndarray:
@@ -121,6 +167,38 @@ def _as_grayscale(logo: np.ndarray) -> np.ndarray:
     if logo.ndim == 3 and logo.shape[2] == 3:
         return cv2.cvtColor(logo, cv2.COLOR_RGB2GRAY)
     raise ValueError(f"Oczekiwano logo szarego (H, W) lub RGB (H, W, 3), otrzymano: {logo.shape}.")
+
+
+def _otsu_threshold(gray: np.ndarray) -> int:
+    level, _ = cv2.threshold(gray, 0, GRAY_LEVEL_MAX, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return int(level)
+
+
+def _require_threshold(threshold: int) -> int:
+    if not 0 <= threshold < GRAY_LEVEL_MAX:
+        raise ValueError(f"Próg binaryzacji musi należeć do 0..{GRAY_LEVEL_MAX - 1}, otrzymano: {threshold}.")
+    return int(threshold)
+
+
+def _pad_to_square(mask: np.ndarray) -> np.ndarray:
+    """Dopełnia maskę do kwadratu wartością przeważającą na brzegu, aby skalowanie nie zmieniło proporcji."""
+    height, width = mask.shape
+    if height == width:
+        return mask
+    border = np.concatenate((mask[0], mask[-1], mask[:, 0], mask[:, -1]))
+    background = bool(np.mean(border) >= SCALED_MASK_THRESHOLD)
+    side = max(height, width)
+    top, left = (side - height) // 2, (side - width) // 2
+    square = np.full((side, side), background)
+    square[top : top + height, left : left + width] = mask
+    return square
+
+
+def _scale_mask(mask: np.ndarray, side: int) -> np.ndarray:
+    """Skaluje maskę binarną: przy zmniejszaniu udział bieli w polu piksela, przy powiększaniu najbliższy sąsiad."""
+    interpolation = cv2.INTER_AREA if mask.shape[0] >= side else cv2.INTER_NEAREST
+    scaled = cv2.resize(mask.astype(np.float32), (side, side), interpolation=interpolation)
+    return scaled >= SCALED_MASK_THRESHOLD
 
 
 def _require_bit_vector(bits: np.ndarray, expected_length: int) -> np.ndarray:

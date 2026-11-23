@@ -26,6 +26,7 @@ PLUGINS_KEY: str = "embedding-plugins"
 SEED_KEY: str = "embedding-seed"
 COMPARISON_IMAGE_KEY: str = "embedding-comparison-image"
 DISTORTION_PAGE: str = "views/distortion.py"
+EXTRACTION_PAGE: str = "views/extraction.py"
 
 
 @dataclass(frozen=True)
@@ -74,8 +75,14 @@ def _render_configuration() -> EmbeddingRequest | None:
             seed = _render_seed(payload_mode)
         with params_column, ui.tile(ui.TILE_INPUT, "embedding-params"):
             requests = ui.plugin_queue_controls(selected, plugins, "embedding")
+        ready = ui.action_ready([] if selected else ["algorytmu (krok 3. Algorytmy)"])
         submitted = st.form_submit_button(
-            "Uruchom osadzanie", type="primary", width="stretch", on_click=ui.collapse_panel, args=(PANEL_KEY,)
+            "Uruchom osadzanie",
+            type="primary",
+            width="stretch",
+            disabled=not ready,
+            on_click=ui.collapse_panel,
+            args=(PANEL_KEY,),
         )
     if not submitted:
         return None
@@ -192,12 +199,19 @@ def _render_comparison() -> None:
             "i kliknij „Uruchom osadzanie”."
         )
         return
+    ui.session_caption(manifest)
     image_name = ui.preview_image_name(manifest, key=COMPARISON_IMAGE_KEY, label="Obraz do porównania")
     cover = ui.cover_file(image_name)
     with ui.input_errors():
         for plugin_key, params in ui.manifest_plugins(manifest):
             _render_branch(manifest, image_name, cover, plugin_key, params)
     st.page_link(DISTORTION_PAGE, label="Przejdź do zakładki Distortion")
+    st.page_link(
+        EXTRACTION_PAGE,
+        label="Pomiń ataki – przejdź do zakładki Extraction",
+        query_params={ui.IMAGE_QUERY: image_name},
+        help=f"Ekstrakcja bez ataków (wariant none) z obrazów ze znakiem; wyniki zawężone do obrazu `{image_name}`.",
+    )
 
 
 def _render_branch(
