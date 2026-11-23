@@ -15,7 +15,7 @@ scikit-image>=0.22.0           # Wzorcowe implementacje metryk PSNR oraz SSIM
 Pillow>=10.2.0                 # Bezstratna obsługa formatów graficznych (PNG, BMP, TIFF)
 
 # --- Deep Learning (Inferencja modeli .pt oraz architektury U-Net) ---
-torch>=2.2.0                   # Główny silnik tensorowy (wsparcie Python 3.12 od wersji 2.2)
+torch>=2.5.0                   # Główny silnik tensorowy (torch.serialization.safe_globals od wersji 2.5)
 torchvision>=0.17.0            # Transformacje tensorowe dla modeli wizyjnych
 
 # --- GUI (Streamlit, 7 zakładek wywołujących bezpośrednio core; okna Eksploratora: tkinter z biblioteki standardowej) ---

@@ -172,14 +172,17 @@ Tabela podaje typowe konfiguracje. Profil C w kolumnie „Profile” dotyczy wy�
 ### 4.6. Deep Learning (HiDDeN i pokrewne) – Dodatek D3
 Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie użytkownika, w najprostszej implementacji.
 
-**Architektura w pliku wtyczki.** Klasy `nn.Module` (`Encoder`, `Decoder`) definiuje się na poziomie modułu wtyczki, bez importu zewnętrznych repozytoriów i bibliotek spoza `requirements.txt`. Skrypt treningowy importuje te same klasy z wtyczki – jedno źródło architektury dla treningu i inferencji.
+**Architektura w pliku wtyczki.** Klasy `nn.Module` (`Encoder`, `Decoder`, `MetaEncoder`, `MetaDecoder`) definiuje się na poziomie modułu wtyczki, bez importu zewnętrznych repozytoriów i bibliotek spoza `requirements.txt`. Skrypt treningowy importuje te same klasy z wtyczki – jedno źródło architektury dla treningu i inferencji.
 
-**Wariant projektu: HiDDeN-64.**
-* Oryginał (Zhu et al., ECCV 2018): obrazy 128x128, wiadomość L = 30 bitów → przy kafelkowaniu 512x512 tylko 16 × 30 = 480 bitów.
-* Projekt trenuje wariant **L = 64** na kaflach 128x128: 4 × 4 kafle × 64 bity = **1024 bity = Profil A**. Profil B wymagałby 256 bitów na kafel i nie jest deklarowany. Zmianę L zapisz w „Odstępstwach od artykułu”.
-* **Przydział bitów:** bity `[64·k, 64·(k+1))` trafiają do kafla `k` w kolejności rastrowej (wiersz po wierszu).
+**Warianty wag.** Parametr `checkpoint` wskazuje plik w `plugins/deep_learning/checkpoints/`; wariant wybiera zawartość pliku (klucze `encoder_decoder` i `params` → wagi Meta, klucz `meta` → wagi własne). Obsługiwany jest wyłącznie Profil A (1024 bity).
+* **Domyślny: wagi Meta `hidden_replicate.pth`** – replikacja HiDDeN z repozytorium facebookresearch/stable_signature (katalog `hidden/`, Fernandez i in., ICCV 2023): L = 48 bitów, trening na obrazach 256x256 z augmentacjami crop, resize i JPEG. Licencja CC-BY-NC 4.0, dlatego plik nie trafia do repozytorium: użytkownik pobiera go według `README.md` i sprawdza SHA-256 `5a83d4d5c85f6d58abef7d1083d559dae1eb9171bf63ca0e0c13016fd4741443`.
+  * Architektura (klasy `MetaEncoder`, `MetaDecoder` przepisane w pliku wtyczki): bloki Conv-BN (eps = 1e-3)-GELU; koder 4 bloki na obrazie, blok po złączeniu kanałów (wiadomość, cechy, obraz), splot 1x1 i tanh; dekoder 8 bloków, blok do 48 kanałów, średnia przestrzenna, `Linear(48, 48)`. Obraz w [0, 1] normalizowany statystykami ImageNet, wiadomość ±1, bit = logit > 0.
+  * **Przydział bitów:** 64 kafle 64x64 × 48 = 3072 miejsca = 1024 bity × 3 kopie. Kopia `r` zajmuje miejsca `[1024·r, 1024·(r+1))`, miejsce `s` leży w kaflu `s // 48` w kolejności rastrowej. Odczyt: znak sumy logitów trzech kopii (jak `redundancy` w kodzie źródłowym). Profil B (kafle 32x32) nie jest deklarowany: BER ≈ 0,3 przy 40 dB.
+  * Osadzanie: `I_w = I + strength · JND(I) · Δ` w przestrzeni znormalizowanej, gdzie Δ to wyjście kodera, a mapę JND (`hidden/attenuations.py`) liczy się na całym obrazie 512x512.
+  * `__init__()` porównuje `params` checkpointu (`num_bits`, `redundancy`, głębokości, kanały, `use_tanh`) z `META_EXPECTED_PARAMS` i przy niezgodności zgłasza `ValueError`.
+* **Alternatywny: wagi własne `hidden64.pt`** z `training/train_hidden.py` – wariant HiDDeN-64: kafle 128x128, L = 64, 4 × 4 kafle × 64 bity = 1024 bity; bity `[64·k, 64·(k+1))` trafiają do kafla `k` w kolejności rastrowej. Po 400 epokach BER bez ataku ≈ 0,29 (wynik negatywny, `logs/dev_journal.md`); plik pozostaje w repozytorium jako udokumentowana próba (wyjątek w `.gitignore`).
 
-**Kontrakt checkpointu** (`plugins/deep_learning/checkpoints/<nazwa>.pt`):
+**Kontrakt checkpointu własnego** (`hidden64.pt`):
 ```python
 {
     "state_dict": {"encoder": ..., "decoder": ...},
@@ -194,18 +197,18 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
     },
 }
 ```
-* `__init__()` ładuje checkpoint dokładnie raz: `torch.load(path, map_location=device, weights_only=True)`, gdzie `path = Path(__file__).parent / "checkpoints" / checkpoint`, a `checkpoint` i `device` są `params`. To jedyna dozwolona operacja dyskowa we wtyczce.
-* `__init__()` porównuje `meta` z `PLUGIN_CONFIG` (`block_size`, `message_length` → `max_capacity_bits`) i przy niezgodności zgłasza `ValueError`. Brak pliku → `FileNotFoundError`. Zakaz cichego działania na losowych wagach.
+* `__init__()` ładuje checkpoint dokładnie raz: `torch.load(path, map_location=device, weights_only=True)` w kontekście `torch.serialization.safe_globals([argparse.Namespace])` (checkpoint Meta przechowuje parametry treningu jako `Namespace`), gdzie `path = Path(__file__).parent / "checkpoints" / checkpoint`, a `checkpoint` i `device` są `params`. To jedyna dozwolona operacja dyskowa we wtyczce.
+* `__init__()` porównuje `meta` z `CHECKPOINT_META` (`block_size`, `message_length` → `max_capacity_bits`) i przy niezgodności zgłasza `ValueError`. Brak pliku → `FileNotFoundError`. Zakaz cichego działania na losowych wagach.
 * Po załadowaniu: `model.eval()` (BatchNorm używa statystyk z treningu) i `requires_grad_(False)`.
 
 **Inferencja.**
-* `embed()`: RGB `uint8` → `float32` → normalizacja zgodna z `meta` → podział na 16 kafli `(16, 3, 128, 128)` jako jeden batch → `with torch.no_grad():` enkoder → złożenie kafli → denormalizacja → `clip/round/uint8`.
-* `extract()`: ten sam podział → dekoder → próg `0.5` dla `binary01` lub `0` dla `bipolar` → spłaszczenie w kolejności kafli.
+* `embed()`: RGB `uint8` → `float32` → normalizacja wariantu → kafle jako jeden batch → `with torch.no_grad():` koder → siła → złożenie kafli → denormalizacja → `clip/round/uint8`.
+* `extract()`: ten sam podział → dekoder → reguła bitu wariantu (wagi Meta: znak sumy logitów kopii; wagi własne: próg `0.5` dla `binary01`) → 1024 bity w kolejności ładunku.
 * Urządzenie z `params["device"]` (domyślnie `"cpu"`), `requires_gpu=False`, jeśli model działa na CPU. Weryfikacja determinizmu odbywa się na CPU; operacje cuDNN mogą być niedeterministyczne.
-* **Siła (`params["strength"]`, zakres 0.1–3.0):** `I_w = I_co + strength · (I_en − I_co)` przed denormalizacją; `strength = 1` to wyjście kodera. Wartość domyślna jest kalibrowana do PSNR 40 ± 1 dB na `src/example.png` (§5), o ile BER bez ataku pozostaje ≤ 0.01; w przeciwnym razie `strength = 1` z raportem rzeczywistego PSNR. Parametr nie występuje w artykule – opis w „Odstępstwach”.
-* Domyślny checkpoint: `hidden64.pt` (jedyny plik `.pt` objęty repozytorium, wyjątek w `.gitignore`).
+* **Siła (`params["strength"]`, zakres 0.1–3.0):** wagi Meta – mnożnik `JND · Δ`; wagi własne – `I_w = I_co + strength · (I_en − I_co)` przed denormalizacją. Wartość domyślna jest kalibrowana do PSNR 40 ± 1 dB na `src/example.png` (§5) dla wag domyślnych, także gdy BER bez ataku przekracza 0.01 (porównanie z metodami klasycznymi przy równym PSNR; decyzja użytkownika): `strength = 1.0` daje 40,05 dB i BER 0,043, a BER ≤ 0.01 osiąga `strength = 2.0` (34,1 dB). Dla `hidden64.pt` 40 dB daje `strength ≈ 0.6`. Parametr nie występuje w artykule – opis w „Odstępstwach”.
+* Domyślny checkpoint: `hidden_replicate.pth` (poza repozytorium); `hidden64.pt` to jedyny plik wag objęty repozytorium (wyjątek w `.gitignore`).
 
-**Trening (poza wtyczką).**
+**Trening (poza wtyczką, wyłącznie wagi własne).**
 * Skrypt `training/train_hidden.py` w korzeniu projektu – nie w `plugins/`, bo trening czyta zbiór danych i zapisuje checkpointy. Uruchomienie: `python -m training.train_hidden --data workspace/datasets/<nazwa>`.
 * Dane: `workspace/datasets/` (np. podzbiór COCO), losowe wycinki 128x128.
 * Warstwy szumu: **kwantyzacja `uint8`** (zaokrąglenie z estymatorem straight-through) stosowana zawsze, bo inferencja kończy się `np.round` – bez niej BER bez ataku nie będzie zerowy; następnie dla każdego minibatcha losowo `Identity`, `JpegMask` (5 × 5 współczynników DCT w Y, 3 × 3 w U, V) albo `Crop` (p = 0.035), z parametrami z artykułu.

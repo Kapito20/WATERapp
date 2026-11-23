@@ -11,6 +11,7 @@ z atrybutem ``-topmost`` w wątku skryptu Streamlit i są niszczone po wyborze; 
 działa wyłącznie na ``localhost``, więc okno otwiera się na komputerze użytkownika.
 """
 
+import functools
 import json
 import math
 import os
@@ -26,17 +27,21 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import plotly.colors
 import plotly.express as px
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
-from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
+from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
 
 DATASETS_DIR: Path = storage_mgr.WORKSPACE_DIR / "datasets"
 UPLOADS_DIR: Path = storage_mgr.uploads_dir()
 PAYLOADS_DIR: Path = storage_mgr.WORKSPACE_DIR / "payloads"
+DEFAULT_COVER: Path = storage_mgr.PROJECT_ROOT / "src" / "example.png"
 CURRENT_SESSION_LABEL: str = storage_mgr.CURRENT_DIR_NAME
 SAVED_SESSION_PREFIX: str = f"{storage_mgr.SAVED_DIR_NAME}/"
+FOLDER_LABEL_SUFFIX: str = "/"
+LISTED_FOLDER_IMAGES_MAX: int = 50
 
 SLIDER_INT_SPAN_MAX: int = 1000
 FLOAT_DECIMALS: int = 3
@@ -47,10 +52,14 @@ KERNEL_MIN: int = 1
 KERNEL_STEP: int = 2
 
 LOGO_PREVIEW_SIZE: int = 128
+MARK_DISPLAY_SIZE: int = image_mgr.COVER_SIZE
 DIFFERENCE_COLOR_SCALE: str = "inferno"
 DIFFERENCE_SCALE_TITLE: str = "|Δ| [poziomy jasności]"
 DIFFERENCE_CHART_HEIGHT: int = 300
+DIFFERENCE_LEVELS: int = 256
+DIFFERENCE_SCALE_BAR_HEIGHT: int = 12
 GRID_COLUMNS: int = 4
+IMAGE_ROW_MAX: int = 6
 
 TILE_NEUTRAL: str = "neutral"
 TILE_INPUT: str = "input"
@@ -69,6 +78,28 @@ EXPLORER_IMAGE_FILETYPES: tuple[tuple[str, str], ...] = (
 )
 PDF_FILETYPES: tuple[tuple[str, str], ...] = (("Raport PDF", "*.pdf"),)
 
+ROLE_ORIGINAL: str = "Obraz oryginalny"
+ROLE_IMPORTED: str = "Obraz wczytany (512x512)"
+ROLE_EMBEDDED: str = "Obraz ze znakiem"
+ROLE_ATTACKED: str = "Obraz po ataku"
+ROLE_RECOVERED_MARK: str = "Znak odzyskany"
+ROLE_REFERENCE_MARK: str = "Znak wzorcowy"
+ROLE_EMBEDDING_MAP: str = "Mapa różnic: oryginał → ze znakiem"
+ROLE_OWN_IMAGE: str = "Obraz własny"
+
+SOURCE_SESSION: str = "Bieżąca sesja"
+SOURCE_OWN_FILE: str = "Plik własny"
+SOURCES: tuple[str, ...] = (SOURCE_SESSION, SOURCE_OWN_FILE)
+PDF_SAVE_TITLE: str = "Zapisz raport PDF"
+
+REGION_FIELDS: tuple[str, ...] = ("x", "y", "width", "height")
+REGION_LABELS: Mapping[str, str] = {"x": "x [px]", "y": "y [px]", "width": "szerokość [px]", "height": "wysokość [px]"}
+REGION_PREVIEW_MAX_SIDE: int = 1024
+REGION_CHART_HEIGHT: int = 360
+REGION_OUTLINE_COLOR: str = "#22D3EE"
+REGION_OUTLINE_WIDTH: int = 2
+IMPORT_CACHE_ENTRIES: int = 16
+
 YES: str = "tak"
 NO: str = "nie"
 MISSING_VALUE: str = "—"
@@ -81,11 +112,14 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
     KeyError,
     FileNotFoundError,
     FileExistsError,
+    PermissionError,
     TypeError,
 )
 
 PluginRequest = tuple[str, dict[str, Any]]
 AttackCascade = list[tuple[str, dict[str, Any]]]
+RegionValues = tuple[int, int, int, int]
+Badge = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -95,6 +129,36 @@ class PayloadSettings:
     profile: str
     mode: str
     seed: int
+
+
+@dataclass(frozen=True)
+class ImageCell:
+    """Komórka wiersza obrazów (``gui.md`` §6): rola kafelka (§2), nazwa roli obrazu (§4) i obraz.
+
+    ``image`` to plik, tablica ``uint8`` 512x512 albo ``None`` (brak pliku). ``source`` – treść
+    dymku podpisu (dla pliku domyślnie jego ścieżka). ``scale_max`` – górna granica paska
+    skali mapy różnic; ``None`` dla obrazów bez skali.
+    """
+
+    tile_role: str
+    role: str
+    image: Path | np.ndarray | None
+    source: str = ""
+    scale_max: int | None = None
+
+    @property
+    def help_text(self) -> str:
+        """Ścieżka pliku albo opis źródła obrazu wyświetlany w dymku podpisu."""
+        if self.source:
+            return self.source
+        return display_path(self.image) if isinstance(self.image, Path) else self.role
+
+    @property
+    def available(self) -> bool:
+        """Czy obraz istnieje (tablica albo istniejący plik)."""
+        if isinstance(self.image, Path):
+            return self.image.is_file()
+        return self.image is not None
 
 
 def page_header(title: str, description: str) -> DeltaGenerator:
@@ -126,6 +190,145 @@ def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
     slug = TILE_KEY_INVALID_CHARACTERS.sub("-", identifier.lower()).strip("-")
     height = TILE_HEIGHT_FILL_ROW if fill_row else TILE_HEIGHT_CONTENT
     return st.container(border=True, key=f"tile-{role}-{slug}", height=height)
+
+
+def panel(label: str, key: str, expanded: bool) -> DeltaGenerator:
+    """Panel zwijany konfiguracji widoku (``gui.md`` §6) ze stanem w ``st.session_state[key]``.
+
+    ``expanded`` obowiązuje przy pierwszym wyświetleniu (zwykle: brak wyników). Przycisk akcji
+    zwija panel funkcją zwrotną ``collapse_panel``, więc wyniki zajmują całą szerokość.
+    """
+    return st.expander(label, expanded=expanded, key=key, on_change="rerun")
+
+
+def collapse_panel(key: str) -> None:
+    """Funkcja zwrotna przycisku akcji: zwija panel ``key`` przed przebiegiem skryptu z akcją."""
+    st.session_state[key] = False
+
+
+def source_control(key: str) -> str:
+    """Wybór źródła (``gui.md`` §6): „Bieżąca sesja” (domyślnie) albo „Plik własny” – funkcja bez zmiany sesji."""
+    return st.segmented_control("Źródło", SOURCES, default=SOURCE_SESSION, required=True, key=key)
+
+
+def badge_row(badges: Sequence[Badge]) -> None:
+    """Rząd chipów ``st.badge`` (tekst, kolor) w jednej linii (``gui.md`` §4)."""
+    with st.container(horizontal=True):
+        for label, color in badges:
+            st.badge(label, color=color)
+
+
+def details(lines: Sequence[str]) -> None:
+    """Zwinięty panel „Szczegóły” kafelka: nazwy ról → ścieżki plików i parametry operacji (``gui.md`` §4)."""
+    with st.expander("Szczegóły"):
+        st.markdown("\n".join(f"- {line}" for line in lines))
+
+
+def image_row(cells: Sequence[ImageCell], key: str, columns: int | None = None) -> None:
+    """Wiersz obrazów równej wielkości (``gui.md`` §6): kafelek z rolą na komórkę i podpis nazwą roli.
+
+    Każdy obraz ma 512x512 px i szerokość kolumny, więc wszystkie wyświetlają się w tej samej
+    wielkości. ``columns`` – liczba kolumn wiersza (domyślnie liczba komórek, najwyżej
+    ``IMAGE_ROW_MAX``); wolne kolumny zostają puste, a dłuższa lista zawija się do kolejnego wiersza.
+    """
+    count = min(max(columns or len(cells), 1), IMAGE_ROW_MAX)
+    for start in range(0, len(cells), count):
+        row = cells[start : start + count]
+        for offset, (column, cell) in enumerate(zip(st.columns(count), row)):
+            with column, tile(cell.tile_role, f"{key}-{start + offset}", fill_row=True):
+                _render_image_cell(cell)
+
+
+def difference_cell(reference: Path, compared: Path, role: str) -> ImageCell:
+    """Komórka mapy różnic pary plików (``metrics.difference_map``) w skali ``inferno`` od 0 do ``zmax`` mapy."""
+    source = f"{display_path(reference)} → {display_path(compared)}"
+    if not (reference.is_file() and compared.is_file()):
+        return ImageCell(TILE_NEUTRAL, role, None, source)
+    colored, zmax = _difference_image(
+        str(reference), reference.stat().st_mtime_ns, str(compared), compared.stat().st_mtime_ns
+    )
+    return ImageCell(TILE_NEUTRAL, role, colored, source, zmax)
+
+
+def difference_scale(zmax: int) -> None:
+    """Pasek skali mapy różnic: gradient tablicy barw i zakres ``0 … zmax`` (``gui.md`` §6)."""
+    st.image(_difference_scale_bar(), width="stretch")
+    st.caption(f"`0 … {zmax}`  {DIFFERENCE_SCALE_TITLE}")
+
+
+def embedding_quality(cover: Path, embedded: Path) -> tuple[float, float] | None:
+    """PSNR i SSIM pary nośnik → obraz ze znakiem (``metrics.psnr``, ``metrics.ssim`` jak w ``evaluate()``).
+
+    Podgląd w RAM (``gui.md`` §3) buforowany po (ścieżka, czas modyfikacji); ``None`` bez pary plików.
+    """
+    if not (cover.is_file() and embedded.is_file()):
+        return None
+    return _embedding_quality(str(cover), cover.stat().st_mtime_ns, str(embedded), embedded.stat().st_mtime_ns)
+
+
+def reference_mark(manifest: Mapping[str, Any], image_name: str) -> tuple[np.ndarray, str]:
+    """Znak wzorcowy obrazu sesji (``gui.md`` §7.4) powiększony do 512x512 px i opis jego źródła.
+
+    Tryb ``logo`` – logo z manifestu po binaryzacji profilu; tryb ``random`` – bity
+    ``payload_mgr.random_bits`` dla nazwy obrazu i ziarna, przedstawione jako obraz.
+    """
+    payload = manifest["payload"]
+    profile = str(manifest["profile"])
+    if payload["mode"] == engine.PAYLOAD_RANDOM:
+        seed = int(payload["seed"])
+        return _random_mark(image_name, profile, seed), f"{engine.PAYLOAD_RANDOM}:seed={seed} · {image_name}"
+    logo = project_path(payload["logo"])
+    return payload_logo(logo, profile), display_path(logo)
+
+
+def export_pdf_report(session: Path, initial_name: str) -> None:
+    """Okno „Zapisz jako”, a po wyborze pliku zapis bajtów ``report_mgr.export_pdf`` sesji (jak CLI ``report --pdf``).
+
+    Wywoływana wyłącznie w gałęzi przycisku akcji; anulowanie okna nie zmienia niczego.
+    """
+    target = explorer_save_file(PDF_SAVE_TITLE, initial_name, PDF_FILETYPES)
+    if target is None:
+        return
+    with input_errors(), st.spinner("Generowanie raportu PDF"):
+        target.write_bytes(report_mgr.export_pdf(session))
+        st.success(f"Zapisano raport PDF: `{target}`")
+
+
+def cover_source_choices(include_folders: bool = True) -> dict[str, Path]:
+    """Obrazy nośne do wyboru (``gui.md`` §7.2): etykieta (ścieżka względna, folder z ``/``) → ścieżka.
+
+    Kolejność: ``src/example.png``, foldery i obrazy ``workspace/datasets/``, obrazy
+    ``workspace/uploads/``. Obrazy folderu liczącego ponad ``LISTED_FOLDER_IMAGES_MAX`` plików
+    (np. zbiory COCO, BOWS2) są dostępne wyłącznie jako cały folder.
+    """
+    choices = {display_path(DEFAULT_COVER): DEFAULT_COVER}
+    for folder in dataset_folders(include_uploads=False):
+        images = image_files(folder)
+        if include_folders:
+            choices[folder_label(folder)] = folder
+        if len(images) <= LISTED_FOLDER_IMAGES_MAX:
+            choices.update({display_path(image): image for image in images})
+    choices.update({display_path(image): image for image in image_files(UPLOADS_DIR)})
+    return choices
+
+
+def folder_label(folder: Path) -> str:
+    """Etykieta folderu na liście wyboru: ścieżka względna z końcowym ``/``."""
+    return f"{display_path(folder)}{FOLDER_LABEL_SUFFIX}"
+
+
+def choice_control(
+    label: str, choices: Mapping[str, Path | None], key: str, help_text: str | None = None
+) -> Path | None:
+    """``st.selectbox`` etykiet ``choices`` z kluczem stanu; wybór, którego już nie ma na liście, wraca do pierwszej pozycji.
+
+    Pozycja o wartości ``None`` oznacza brak pliku (np. opcjonalne logo wzorcowe); pusta lista → ``None``.
+    """
+    if not choices:
+        return None
+    if st.session_state.get(key) not in choices:
+        st.session_state.pop(key, None)
+    return choices[st.selectbox(label, list(choices), key=key, help=help_text)]
 
 
 def explorer_open_images(title: str, multiple: bool = True) -> list[Path]:
@@ -172,7 +375,7 @@ def folder_choice_control(key: str, title: str) -> Path | None:
     return Path(stored) if stored else None
 
 
-def image_import_control(key: str, logo: bool = False) -> list[Path]:
+def image_import_control(key: str, logo: bool = False, label: str = "Wczytaj z dysku…") -> list[Path]:
     """Wczytanie plików z dysku przez okno Eksploratora z podglądem przed zatwierdzeniem (``gui.md`` §6).
 
     „Wczytaj z dysku…” zapamiętuje wybrane pliki. Obraz: na podglądzie obrazu oryginalnego
@@ -185,7 +388,7 @@ def image_import_control(key: str, logo: bool = False) -> list[Path]:
         Ścieżki plików zapisanych w tym przebiegu skryptu (pusta lista bez zatwierdzenia).
     """
     pending_key = f"{key}-pending"
-    if st.button("Wczytaj z dysku…", key=f"{key}-open", type="secondary"):
+    if st.button(label, key=f"{key}-open", type="secondary"):
         selected = explorer_open_images("Wybierz logo" if logo else "Wybierz obrazy")
         if selected:
             _clear_import(key)
@@ -250,14 +453,14 @@ def image_files(folder: Path) -> list[Path]:
     return [folder / name for name in names]
 
 
-def dataset_folders() -> list[Path]:
+def dataset_folders(include_uploads: bool = True) -> list[Path]:
     """Foldery ``workspace/datasets/`` (rekurencyjnie) i ``workspace/uploads/``, które zawierają obraz."""
     folders: list[Path] = []
     for root, subdirectories, files in os.walk(DATASETS_DIR):
         subdirectories.sort()
         if any(_is_image_name(name) for name in files):
             folders.append(Path(root))
-    if image_files(UPLOADS_DIR):
+    if include_uploads and image_files(UPLOADS_DIR):
         folders.append(UPLOADS_DIR)
     return folders
 
@@ -724,23 +927,23 @@ def difference_chart(difference: np.ndarray | None, key: str, zmax: int | None =
 
 
 def payload_logo(path: Path, profile_name: str) -> np.ndarray:
-    """Logo w postaci osadzanych bitów profilu, powiększone do ``128x128`` px."""
+    """Logo w postaci osadzanych bitów profilu, powiększone do ``512x512`` px."""
     return _payload_logo(str(path), path.stat().st_mtime_ns, profile_name)
 
 
 def session_logo(path: Path) -> np.ndarray:
-    """Logo z ``3_extracted/`` powiększone do ``128x128`` px."""
+    """Logo z ``3_extracted/`` powiększone do ``512x512`` px."""
     return _session_logo(str(path), path.stat().st_mtime_ns)
 
 
 def logo_image(logo: np.ndarray, caption: str) -> None:
-    """Powiększone logo binarne w natywnym rozmiarze podglądu."""
+    """Powiększone logo binarne w stałej szerokości podglądu ``LOGO_PREVIEW_SIZE``."""
     st.image(logo, caption=caption, width=LOGO_PREVIEW_SIZE)
 
 
 def enlarge_logo(logo: np.ndarray) -> np.ndarray:
-    """Logo powiększone całkowitą krotnością (``np.repeat``) do ``128x128`` px, bez interpolacji."""
-    factor = max(1, LOGO_PREVIEW_SIZE // logo.shape[0])
+    """Logo powiększone całkowitą krotnością (``np.repeat``) do ``512x512`` px, bez interpolacji (``gui.md`` §6)."""
+    factor = max(1, MARK_DISPLAY_SIZE // logo.shape[0])
     return np.repeat(np.repeat(logo, factor, axis=0), factor, axis=1)
 
 
@@ -758,12 +961,19 @@ def source_image(path: Path) -> np.ndarray:
     return _source_image(str(path), path.stat().st_mtime_ns)
 
 
-def preview_image_name(manifest: Mapping[str, Any], key: str) -> str:
+def cover_description(path: Path) -> str:
+    """Opis reguły 512x512 dla pliku obrazu (``image_mgr.cover_operation``), np. „512x512 px: bez zmian”."""
+    return _cover_description(str(path), path.stat().st_mtime_ns)
+
+
+def preview_image_name(manifest: Mapping[str, Any], key: str, label: str = "Obraz do podglądu") -> str:
     """Obraz źródłowy do podglądu; lista wyboru tylko przy wielu obrazach analizy."""
     names = manifest_image_names(manifest)
     if len(names) == 1:
         return names[0]
-    return st.selectbox("Obraz do podglądu", names, key=key)
+    if st.session_state.get(key) not in names:
+        st.session_state.pop(key, None)
+    return st.selectbox(label, names, key=key)
 
 
 @contextmanager
@@ -783,15 +993,210 @@ def _explorer_root() -> Iterator[tk.Tk | None]:
         EXPLORER_LOCK.release()
 
 
-def _import_preview_cell(source: Path, logo: bool) -> None:
-    if logo:
-        original = _original_image(str(source), source.stat().st_mtime_ns)
-        st.image(original, caption=source.name, width="stretch")
-        st.caption(f"`{original.shape[1]}x{original.shape[0]} px`: logo bez zmiany rozmiaru")
-        return
-    cover, description = _cover_preview(str(source), source.stat().st_mtime_ns)
-    st.image(cover, caption=source.name, width="stretch")
+def _image_import_preview(key: str, pending: Sequence[Path]) -> list[image_mgr.CropRegion | None]:
+    st.caption(
+        "Zaznacz myszą prostokąt na obrazie oryginalnym; każde nowe zaznaczenie zastępuje obszar, "
+        "a pola pod obrazem można edytować."
+    )
+    generation = st.session_state.setdefault(f"{key}-generation", 0)
+    stored: dict[int, RegionValues] = st.session_state.setdefault(f"{key}-regions", {})
+    index = 0
+    if len(pending) > 1:
+        index = st.selectbox(
+            "Plik do kadrowania",
+            range(len(pending)),
+            format_func=lambda position: pending[position].name,
+            key=f"{key}-file-{generation}",
+        )
+    source = pending[index]
+    mtime_ns = source.stat().st_mtime_ns
+    preview, shape = _import_thumbnail(str(source), mtime_ns)
+    center = _region_values(image_mgr.center_region(shape))
+    stored[index] = region_selector(
+        preview,
+        shape,
+        f"{key}-region-{generation}-{index}",
+        ROLE_ORIGINAL,
+        source,
+        initial=stored.get(index, center),
+        reset_values=center,
+    )
+    region = _chosen_region(stored[index], shape)
+    cover, description = _region_cover_preview(str(source), mtime_ns, region)
+    st.image(cover, width="stretch")
+    role_caption(ROLE_IMPORTED, storage_mgr.import_target(source))
     st.caption(f"`{description}`")
+    regions = [
+        _chosen_region(stored[position], _import_thumbnail(str(path), path.stat().st_mtime_ns)[1])
+        if position in stored
+        else None
+        for position, path in enumerate(pending)
+    ]
+    with st.expander("Szczegóły"):
+        st.markdown(
+            "\n".join(
+                f"- `{display_path(path)}` → `{display_path(storage_mgr.import_target(path))}`: "
+                + (region.describe() if region else "kadr środkowy całego obrazu")
+                for path, region in zip(pending, regions, strict=True)
+            )
+        )
+    return regions
+
+
+def region_selector(
+    preview: image_mgr.Thumbnail,
+    shape: tuple[int, int],
+    field_prefix: str,
+    role: str,
+    path: Path,
+    initial: RegionValues,
+    reset_values: RegionValues,
+    reset_label: str = "Kadr środkowy",
+) -> RegionValues:
+    """Zaznaczenie obszaru myszą na obrazie i pola ``x``, ``y``, szerokość, wysokość (``gui.md`` §6).
+
+    Prostokąt narysowany na ``st.plotly_chart(on_select=…, selection_mode="box")`` przelicza
+    ``attack_mgr.region_from_box`` (granice obrazu ``shape``) i wpisuje w pola, które pozostają
+    edytowalne; bieżący obszar z pól jest rysowany na obrazie, więc obrys zawsze odpowiada
+    wartościom pól. Przycisk ``reset_label`` wpisuje ``reset_values``. Kontrolki leżą poza
+    ``st.form``: zmieniają wyłącznie podgląd w RAM. ``initial`` odtwarza pola, których stan
+    Streamlit usunął, gdy komponent nie był wyświetlany.
+
+    Returns:
+        ``(x, y, width, height)`` w pikselach obrazu.
+    """
+    st.button(
+        reset_label,
+        key=f"{field_prefix}-reset",
+        type="secondary",
+        on_click=_set_region_fields,
+        args=(field_prefix, reset_values),
+    )
+    for name, initial_value in zip(REGION_FIELDS, initial, strict=True):
+        st.session_state.setdefault(f"{field_prefix}-{name}", initial_value)
+    _region_chart(preview, shape, field_prefix, tuple(st.session_state[f"{field_prefix}-{name}"] for name in REGION_FIELDS))
+    role_caption(role, path)
+    height, width = shape
+    bounds = {"x": (0, width - 1), "y": (0, height - 1), "width": (1, width), "height": (1, height)}
+    values: dict[str, int] = {}
+    cells = [cell for _ in range(2) for cell in st.columns(2)]
+    for cell, name in zip(cells, REGION_FIELDS, strict=True):
+        low, high = bounds[name]
+        with cell:
+            values[name] = int(
+                st.number_input(
+                    REGION_LABELS[name], min_value=low, max_value=high, step=1, key=f"{field_prefix}-{name}"
+                )
+            )
+    return tuple(values[name] for name in REGION_FIELDS)
+
+
+def _region_chart(
+    preview: image_mgr.Thumbnail, shape: tuple[int, int], field_prefix: str, values: RegionValues
+) -> None:
+    # Edycja uchwytami przywróconego po przeładowaniu zaznaczenia nie zawsze trafia do Streamlit
+    # (sondy zadania 8.5a), dlatego uchwyty są wyłączone, a po każdym zaznaczeniu wykres powstaje
+    # od nowa (nowy klucz) – kolejne zaznaczenie jest zawsze nowym zdarzeniem.
+    chart_round = st.session_state.setdefault(f"{field_prefix}-chart-round", 0)
+    chart_key = f"{field_prefix}-chart-{chart_round}"
+    figure = px.imshow(preview.pixels, binary_string=True)
+    figure.update_xaxes(visible=False)
+    figure.update_yaxes(visible=False)
+    figure.update_traces(hoverinfo="skip")
+    x_edges, y_edges = preview.to_preview(image_mgr.CropRegion(*values))
+    figure.add_shape(
+        type="rect",
+        x0=x_edges[0],
+        x1=x_edges[1],
+        y0=y_edges[0],
+        y1=y_edges[1],
+        line={"color": REGION_OUTLINE_COLOR, "width": REGION_OUTLINE_WIDTH},
+    )
+    figure.update_layout(height=REGION_CHART_HEIGHT, margin={"l": 0, "r": 0, "t": 0, "b": 0})
+    st.plotly_chart(
+        figure,
+        theme="streamlit",
+        key=chart_key,
+        on_select=functools.partial(_apply_box_selection, field_prefix, chart_key, preview, shape),
+        selection_mode="box",
+        config={"editSelection": False, "displaylogo": False},
+    )
+
+
+def _render_image_cell(cell: ImageCell) -> None:
+    if cell.available:
+        st.image(str(cell.image) if isinstance(cell.image, Path) else cell.image, width="stretch")
+    else:
+        st.caption("Brak obrazu")
+    st.caption(cell.role, help=cell.help_text)
+    if cell.scale_max is not None:
+        difference_scale(cell.scale_max)
+
+
+@functools.cache
+def _difference_palette() -> np.ndarray:
+    colors = plotly.colors.sample_colorscale(DIFFERENCE_COLOR_SCALE, DIFFERENCE_LEVELS)
+    return np.array([plotly.colors.unlabel_rgb(color) for color in colors]).round().astype(np.uint8)
+
+
+@functools.cache
+def _difference_scale_bar() -> np.ndarray:
+    return np.repeat(_difference_palette()[np.newaxis], DIFFERENCE_SCALE_BAR_HEIGHT, axis=0)
+
+
+def _colorize_difference(difference: np.ndarray, zmax: int) -> np.ndarray:
+    """Indeks tablicy barw: wartość mapy znormalizowana do ``zmax`` (0 → pierwsza barwa, ``zmax`` → ostatnia)."""
+    return _difference_palette()[(difference.astype(np.uint32) * (DIFFERENCE_LEVELS - 1)) // zmax]
+
+
+def _logo_import_preview(pending: Sequence[Path]) -> None:
+    st.caption(f"Logo trafia do `{display_path(storage_mgr.payloads_dir())}/` bez zmiany rozmiaru.")
+    for column, source in zip(st.columns(min(len(pending), GRID_COLUMNS)), pending[:GRID_COLUMNS]):
+        with column:
+            st.image(_original_image(str(source), source.stat().st_mtime_ns), width="stretch")
+            role_caption(ROLE_REFERENCE_MARK, source)
+    if len(pending) > GRID_COLUMNS:
+        st.caption(f"Podgląd {GRID_COLUMNS} z {len(pending)} plików.")
+    with st.expander("Szczegóły"):
+        st.markdown(
+            "\n".join(
+                f"- `{display_path(source)}` → `{display_path(storage_mgr.import_target(source, logo=True))}`"
+                for source in pending
+            )
+        )
+
+
+def _apply_box_selection(
+    field_prefix: str, chart_key: str, preview: image_mgr.Thumbnail, shape: tuple[int, int]
+) -> None:
+    boxes = st.session_state[chart_key]["selection"].get("box") or []
+    if boxes:
+        x_range, y_range = preview.to_original(boxes[-1]["x"], boxes[-1]["y"])
+        region = attack_mgr.region_from_box(x_range, y_range, shape=shape)
+        if region["width"] and region["height"]:
+            _set_region_fields(field_prefix, tuple(region[name] for name in REGION_FIELDS))
+    st.session_state[f"{field_prefix}-chart-round"] += 1
+
+
+def _set_region_fields(field_prefix: str, values: RegionValues) -> None:
+    for name, value in zip(REGION_FIELDS, values, strict=True):
+        st.session_state[f"{field_prefix}-{name}"] = value
+
+
+def _region_values(region: image_mgr.CropRegion) -> RegionValues:
+    return (region.x, region.y, region.width, region.height)
+
+
+def _chosen_region(values: RegionValues, shape: tuple[int, int]) -> image_mgr.CropRegion | None:
+    """Obszar do importu; kadr środkowy (``image_mgr.center_region``) → ``None``, czyli reguła jak w CLI bez ``--region``."""
+    return None if values == _region_values(image_mgr.center_region(shape)) else image_mgr.CropRegion(*values)
+
+
+def _clear_import(key: str) -> None:
+    """Usuwa wybrane pliki i obszary; nowa generacja kluczy zeruje pola i zaznaczenie na wykresie."""
+    st.session_state.pop(f"{key}-pending", None)
+    st.session_state.pop(f"{key}-regions", None)
+    st.session_state[f"{key}-generation"] = st.session_state.get(f"{key}-generation", 0) + 1
 
 
 @st.cache_data(show_spinner=False)
@@ -799,15 +1204,45 @@ def _original_image(path: str, mtime_ns: int) -> np.ndarray:
     return image_mgr.load_original_rgb(path)
 
 
-@st.cache_data(show_spinner=False)
-def _cover_preview(path: str, mtime_ns: int) -> tuple[np.ndarray, str]:
-    original = image_mgr.load_original_rgb(path)
-    return image_mgr.to_cover(original), image_mgr.cover_operation(original.shape).describe()
+@st.cache_data(show_spinner=False, max_entries=IMPORT_CACHE_ENTRIES)
+def _import_thumbnail(path: str, mtime_ns: int) -> tuple[image_mgr.Thumbnail, tuple[int, int]]:
+    original = _original_image(path, mtime_ns)
+    return image_mgr.thumbnail(original, REGION_PREVIEW_MAX_SIDE), original.shape[:2]
+
+
+@st.cache_data(show_spinner=False, max_entries=IMPORT_CACHE_ENTRIES)
+def _region_cover_preview(
+    path: str, mtime_ns: int, region: image_mgr.CropRegion | None
+) -> tuple[np.ndarray, str]:
+    original = _original_image(path, mtime_ns)
+    return image_mgr.to_cover(original, region), image_mgr.cover_operation(original.shape, region).describe()
 
 
 @st.cache_data(show_spinner=False)
 def _difference_map(reference: str, reference_mtime_ns: int, compared: str, compared_mtime_ns: int) -> np.ndarray:
     return metrics.difference_map(image_mgr.load_image(reference), image_mgr.load_image(compared))
+
+
+@st.cache_data(show_spinner=False)
+def _difference_image(
+    reference: str, reference_mtime_ns: int, compared: str, compared_mtime_ns: int
+) -> tuple[np.ndarray, int]:
+    difference = _difference_map(reference, reference_mtime_ns, compared, compared_mtime_ns)
+    zmax = max(int(difference.max()), 1)
+    return _colorize_difference(difference, zmax), zmax
+
+
+@st.cache_data(show_spinner=False)
+def _embedding_quality(cover: str, cover_mtime_ns: int, embedded: str, embedded_mtime_ns: int) -> tuple[float, float]:
+    cover_image = image_mgr.load_image(cover)
+    embedded_image = image_mgr.load_image(embedded)
+    return metrics.psnr(cover_image, embedded_image), metrics.ssim(cover_image, embedded_image)
+
+
+@st.cache_data(show_spinner=False)
+def _random_mark(image_name: str, profile_name: str, seed: int) -> np.ndarray:
+    profile = payload_mgr.get_profile(profile_name)
+    return enlarge_logo(payload_mgr.bits_to_logo(payload_mgr.random_bits(image_name, profile, seed), profile))
 
 
 @st.cache_data(show_spinner=False)
@@ -825,6 +1260,11 @@ def _session_logo(path: str, mtime_ns: int) -> np.ndarray:
 @st.cache_data(show_spinner=False)
 def _source_image(path: str, mtime_ns: int) -> np.ndarray:
     return image_mgr.load_image(path)
+
+
+@st.cache_data(show_spinner=False)
+def _cover_description(path: str, mtime_ns: int) -> str:
+    return image_mgr.cover_operation(image_mgr.load_original_rgb(path).shape).describe()
 
 
 @st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)

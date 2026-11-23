@@ -54,10 +54,10 @@ WATERapp/
 │   │   └── dwt_svd_plugin.py
 │   └── deep_learning/           # DODATEK D3
 │       ├── hidden_plugin.py
-│       └── checkpoints/         # Wagi modeli (.pt)
+│       └── checkpoints/         # Wagi modeli: hidden_replicate.pth (Meta, pobierany, poza git), hidden64.pt
 │
 ├── training/                    # DODATKI D3 i D4 (poza plugins/, dozwolone I/O)
-│   ├── train_hidden.py          # D3: minimalny trening HiDDeN-64
+│   ├── train_hidden.py          # D3: minimalny trening HiDDeN-64 (wagi własne hidden64.pt)
 │   └── adversarial_env.py       # D4: środowisko treningu adwersarialnego
 │
 ├── cli/
@@ -92,6 +92,7 @@ WATERapp/
 │   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Problem lub decyzja | Rozwiązanie lub uzasadnienie
 │
 ├── docs/
+│   ├── d3_HiDDeN.md             # Dodatek D3: proces dostosowania HiDDeN do aplikacji i wyniki
 │   └── dokumentacja.md          # Dokumentacja końcowa (zadanie E.1), materiał do pracy inżynierskiej
 │
 └── tests/                       # Pytest

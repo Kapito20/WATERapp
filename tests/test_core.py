@@ -160,6 +160,37 @@ def test_to_cover_rejects_region_outside_image(region: image_mgr.CropRegion) -> 
         image_mgr.to_cover(_random_image((900, 1200, 3)), region)
 
 
+@pytest.mark.parametrize(
+    ("shape", "expected"),
+    [
+        ((900, 1200, 3), image_mgr.CropRegion(344, 194, 512, 512)),
+        ((512, 512, 3), image_mgr.CropRegion(0, 0, 512, 512)),
+        ((420, 300, 3), image_mgr.CropRegion(0, 60, 300, 300)),
+    ],
+    ids=["larger", "equal", "smaller"],
+)
+def test_center_region_describes_default_crop_in_original_pixels(
+    shape: tuple[int, ...], expected: image_mgr.CropRegion
+) -> None:
+    assert image_mgr.center_region(shape) == expected
+
+
+def test_center_region_reproduces_default_cover_for_larger_image() -> None:
+    image = _random_image((900, 1200, 3))
+
+    np.testing.assert_array_equal(image_mgr.to_cover(image, image_mgr.center_region(image.shape)), image_mgr.to_cover(image))
+
+
+def test_thumbnail_to_preview_gives_region_edges_on_preview() -> None:
+    preview = image_mgr.thumbnail(_random_image((1024, 2048, 3)), max_side=1024)
+    region = image_mgr.CropRegion(x=301, y=100, width=700, height=401)
+
+    x_edges, y_edges = preview.to_preview(region)
+
+    assert x_edges == [150.0, 500.0] and y_edges == [49.5, 250.0]
+    assert preview.to_original(x_edges, y_edges) == ([300.5, 1000.5], [99.5, 500.5])
+
+
 def test_thumbnail_maps_selection_back_to_original_pixels() -> None:
     image = _random_image((1024, 2048, 3))
 

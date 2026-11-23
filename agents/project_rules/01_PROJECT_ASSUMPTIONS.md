@@ -14,6 +14,8 @@ Wynikiem badawczym są wyłącznie dane z silnika (`results.csv`). `test.py` to 
   - obraz 512x512 pozostaje bez zmian.
 
   Przesunięcie kadru wynosi `(bok − 512) // 2`. Tę samą regułę stosują `test.py` (przez `image_mgr`), import plików z dysku do `workspace/uploads/` (`02_ARCHITECTURE.md` §3) i atak `cropping` z obszarem (§4.3). Zbiory testowe z §4.5 i obrazy `src/` mają już rozmiar 512x512, więc reguła ich nie zmienia.
+
+  **Obszar przy wczytywaniu z dysku:** użytkownik może wskazać obszar `x`, `y`, `width`, `height` obrazu pierwotnego (piksele obrazu pierwotnego; w GUI zaznaczany myszą, w CLI `import --region`). Reguła działa wtedy na fragmencie `obraz[y : y + height, x : x + width]`, tak jak na fragmencie w ataku `cropping` (§4.3): fragment o krótszym boku ≥ 512 – środkowy kadr 512x512 fragmentu bez skalowania, < 512 – powiększenie i kadr. Bez obszaru reguła działa na całym obrazie. Obszar ma dodatnie wymiary i mieści się w obrazie; inaczej `ValueError` (`image_mgr.to_cover(obraz, region)`).
 - **Pomost YCbCr:** Aplikacja przyjmuje obrazy w odcieniach szarości (1 kanał) oraz RGB (3 kanały). `ImageManager` konwertuje obraz kolorowy przez `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB` (8 bitów, pełny zakres, BT.601). Wtyczki `"Grayscale"` (LSB, DCT, DWT, DWT-DCT, DWT-SVD) otrzymują wyłącznie kanał luminancji `Y` o kształcie `(512, 512)`; po osadzeniu rdzeń scala `Y'` z oryginalnymi `Cb` i `Cr` z powrotem do RGB.
 - **Konwersja jako element protokołu:** Przejście RGB → YCbCr → RGB w `uint8` nie jest bezstratne: zmienia część próbek o 1 poziom (pomiar na `src/example.png`: 0,18% próbek Y po scaleniu). Wszystkie metody przechodzą przez tę samą ścieżkę, a ekstrakcja zawsze działa na obrazie RGB zapisanym po scaleniu. Skutek (np. BER ≈ 0,002 dla LSB bez ataku) jest własnością protokołu, raportowaną w wierszu `attack = none`, a nie błędem wtyczki. Obraz szary podany jako wejście przechodzi konwersję bez strat.
 - **Zaokrąglenie:** Każde `embed()` kończy się kwantyzacją do `uint8` (`plugin.md` §3); jest to część protokołu.
@@ -85,7 +87,7 @@ Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ata
 
 ### 4.6. Zakres bazowy i dodatki
 - **Zakres bazowy:** wtyczki LSB (punkt odniesienia), DCT, DWT, DWT-DCT, DWT-SVD; profile A i B; tryby ładunku `logo` i `random`; 8 ataków; GUI (zakładki: `02_ARCHITECTURE.md` §4); CLI.
-- **Dodatki (opcjonalne, wyłącznie na wyraźne polecenie użytkownika):** D1 Profil C i tekst, D2 scrambling, D3 HiDDeN-64, D4 trening adwersarialny. Metoda DL i atak uczony są raportowane osobno od porównania metod klasycznych. Specyfikacja: `aplikacja.md` §2.
+- **Dodatki (opcjonalne, wyłącznie na wyraźne polecenie użytkownika):** D1 Profil C i tekst, D2 scrambling, D3 HiDDeN, D4 trening adwersarialny. Metoda DL i atak uczony są raportowane osobno od porównania metod klasycznych. Specyfikacja: `aplikacja.md` §2.
 
 ### 4.7. Ograniczenia opisywane w pracy
 Poza zakresem: synchronizacja geometryczna, ataki kryptograficzne i protokołowe (copy attack, kolizja, niejednoznaczność), druk–skan, pełny kanał zrzutu ekranu (skalowanie ekranu, profil barw, kompresja – `cropping` z obszarem modeluje wyłącznie wycięcie fragmentu i jego sprowadzenie do 512x512), subiektywna ocena jakości. Payload 1024 bitów jest znacznie większy niż typowe 64 bity w zastosowaniach DRM (Macq i in. 2004), co obniża odporność wszystkich metod w jednakowym stopniu.

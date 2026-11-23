@@ -23,7 +23,7 @@ Jedyne źródło celów i zadań projektu.
 
 E. **Dokumentacja końcowa** (na sam koniec projektu: po celu 8 i po dodatkach zleconych przez użytkownika): `docs/dokumentacja.md` zawiera wszystkie sekcje z zadania E.1, a każda liczba w niej ma wskazane źródło.
 
-**Dodatki** (poza celami, wyłącznie na wyraźne polecenie): D1 Profil C i tekst, D2 scrambling, D3 HiDDeN-64, D4 trening adwersarialny. Specyfikacja: `aplikacja.md` §2.
+**Dodatki** (poza celami, wyłącznie na wyraźne polecenie): D1 Profil C i tekst, D2 scrambling, D3 HiDDeN, D4 trening adwersarialny. Specyfikacja: `aplikacja.md` §2.
 
 ## Zadania
 
@@ -132,8 +132,8 @@ D1. Profil C i ładunek tekstowy.
  Przeczytaj aplikacja.md §2 D1 i plugin.md §4.1. Rozszerz core/payload_mgr.py oraz zadeklaruj Profile_C we wtyczkach o wystarczającej pojemności. Bez zmian w core/engine.py. Weryfikacja: test.py --profile C dla tych wtyczek.
 D2. Scrambling ładunku.
  Przeczytaj aplikacja.md §2 D2. Dodaj do core/payload_mgr.py permutację PRNG seed=42 i jej odwrotność, flagę scramble w embed i extract (CLI i GUI) oraz pole scramble w manifest.json. Weryfikacja: test round-trip w tests/test_core.py.
-D3. HiDDeN-64.
- Przeczytaj plugin.md §4.6 i aplikacja.md §2 D3. Utwórz plugins/deep_learning/hidden_plugin.py oraz minimalny training/train_hidden.py. Weryfikacja: test.py --profile A dla wtyczki z wytrenowanym checkpointem. Wyniki raportuj osobno od metod klasycznych.
+D3. HiDDeN. [wykonane]
+ Przeczytaj plugin.md §4.6 i aplikacja.md §2 D3. Utwórz plugins/deep_learning/hidden_plugin.py (domyślne wagi Meta hidden_replicate.pth, wariant własny hidden64.pt) oraz minimalny training/train_hidden.py. Weryfikacja: test.py --profile A dla wtyczki z oboma checkpointami. Wyniki raportuj osobno od metod klasycznych.
 D4. Trening adwersarialny.
  Przeczytaj aplikacja.md §2 D4. Zapytaj użytkownika o ścieżkę (model zastępczy albo optymalizacja bezgradientowa). Utwórz training/adversarial_env.py wołający wtyczki i core.metrics bezpośrednio w RAM. Bez zmian w core/.
 

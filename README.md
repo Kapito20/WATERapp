@@ -85,17 +85,26 @@ python -m cli.cli_app benchmark workspace/datasets/classic -p lsb -p dct -p dwt 
 
 Sesja robocza `workspace/current/` zawiera katalogi `0_cover/`, `1_embedded/`, `2_attacked/` i `3_extracted/` oraz pliki `manifest.json` (parametry, środowisko) i `results.csv` (16 kolumn).
 
-## Dodatek D3: HiDDeN-64
+## Dodatek D3: HiDDeN
 
-Wtyczka `hidden` (`plugins/deep_learning/hidden_plugin.py`) to sieć HiDDeN (Zhu i in., ECCV 2018) w wariancie 64 bity na kafel 128x128. Obraz 512x512 to 16 kafli, czyli 1024 bity (wyłącznie profil A). Domyślne wagi `plugins/deep_learning/checkpoints/hidden64.pt` są w repozytorium, a inferencja działa na CPU. Wyniki raportuj w osobnej sesji, niezależnie od metod klasycznych.
+Wtyczka `hidden` (`plugins/deep_learning/hidden_plugin.py`) to sieć HiDDeN (Zhu i in., ECCV 2018) dla profilu A (1024 bity). Inferencja działa na CPU. Wyniki raportuj w osobnej sesji, niezależnie od metod klasycznych. Proces dostosowania wtyczki i wyniki opisuje `docs/d3_HiDDeN.md`.
 
-Trening od nowa wymaga folderu kolorowych obrazów (projekt: 9000 obrazów COCO train2017 w `workspace/datasets/coco9k/`). Na GPU NVIDIA zainstaluj torch z CUDA, np. `pip install --force-reinstall --no-deps torch==2.15.0+cu132 torchvision==0.29.2+cu132 --index-url https://download.pytorch.org/whl/cu132`.
+Domyślne wagi to replikacja HiDDeN od Meta (`hidden_replicate.pth`, repozytorium [facebookresearch/stable_signature](https://github.com/facebookresearch/stable_signature/tree/main/hidden), licencja CC-BY-NC 4.0). Plik nie jest częścią repozytorium. Pobierz go raz i sprawdź sumę SHA-256:
 
 ```bash
-python -m training.train_hidden --data workspace/datasets/coco9k            # 400 epok, checkpoint i stan po każdej epoce
-python -m training.train_hidden --data workspace/datasets/coco9k --resume   # kontynuacja po przerwaniu (Ctrl+C)
+curl -L -o plugins/deep_learning/checkpoints/hidden_replicate.pth https://dl.fbaipublicfiles.com/ssl_watermarking/hidden_replicate.pth
+sha256sum plugins/deep_learning/checkpoints/hidden_replicate.pth   # 5a83d4d5c85f6d58abef7d1083d559dae1eb9171bf63ca0e0c13016fd4741443
+```
+
+Model niesie 48 bitów, więc obraz dzielony jest na 64 kafle 64x64, a każdy bit zapisywany 3 razy. Domyślne `strength=1.0` daje PSNR około 40 dB przy BER bez ataku około 0,04, a `strength=2.0` daje BER ≤ 0,01 przy około 34 dB. Profil B nie jest obsługiwany.
+
+Alternatywne wagi własne `hidden64.pt` (w repozytorium, wynik negatywny: BER około 0,29) wybiera `-p hidden:checkpoint=hidden64.pt`. Trening od nowa wymaga folderu kolorowych obrazów (projekt: 9000 obrazów COCO train2017 w `workspace/datasets/coco9k/`). Na GPU NVIDIA zainstaluj torch z CUDA, np. `pip install --force-reinstall --no-deps torch==2.15.0+cu132 torchvision==0.29.2+cu132 --index-url https://download.pytorch.org/whl/cu132`.
+
+```bash
 python test.py --plugin plugins/deep_learning/hidden_plugin.py --profile A --psnr-range 39 41
 python -m cli.cli_app benchmark workspace/datasets/classic -p hidden -a jpeg -a gaussian_noise -a salt_pepper -a gaussian_blur -a median -a rotation -a scaling -a cropping
+python -m training.train_hidden --data workspace/datasets/coco9k            # wagi własne: 400 epok, checkpoint i stan po każdej epoce
+python -m training.train_hidden --data workspace/datasets/coco9k --resume   # kontynuacja po przerwaniu (Ctrl+C)
 ```
 
 ## Testy

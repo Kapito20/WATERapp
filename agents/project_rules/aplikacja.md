@@ -33,11 +33,11 @@ Dodatki nie należą do celów projektu. Agent realizuje dodatek wyłącznie na 
 * Cel: rozproszenie strat po ataku `cropping`.
 * Zmiany: `core/payload_mgr.py`, flaga `scramble` w `embed`/`extract` (GUI i CLI), pole `scramble` w `manifest.json`.
 
-### D3. HiDDeN-64 (najprostsza implementacja)
-* Wtyczka `plugins/deep_learning/hidden_plugin.py` oraz minimalny skrypt `training/train_hidden.py`, bez którego nie ma wag.
-* Reguły architektury, checkpointu i treningu: `plugin.md` §4.6.
-* Zakres minimalny: jeden wariant (128x128, L=64, Profil A), trening na CPU lub GPU z `workspace/datasets/`, bez strojenia hiperparametrów i bez dodatkowych warstw szumu ponad wymagane w `plugin.md` §4.6.
-* Wymaga dopisania `torch` i `torchvision` do `requirements.txt`, jeśli zostały usunięte.
+### D3. HiDDeN (najprostsza implementacja)
+* Wtyczka `plugins/deep_learning/hidden_plugin.py` z domyślnymi wagami Meta `hidden_replicate.pth` (pobierane ręcznie według `README.md`, licencja CC-BY-NC, poza repozytorium) oraz minimalny skrypt `training/train_hidden.py` z wagami własnymi `hidden64.pt` (udokumentowana próba z wynikiem negatywnym, BER ≈ 0,29).
+* Reguły architektury, wariantów wag, checkpointów i treningu: `plugin.md` §4.6.
+* Zakres minimalny: wyłącznie Profil A; jeden wariant treningu własnego (128x128, L=64) na CPU lub GPU z `workspace/datasets/`, bez strojenia hiperparametrów i bez dodatkowych warstw szumu ponad wymagane w `plugin.md` §4.6.
+* Wymaga `torch>=2.5` i `torchvision` w `requirements.txt`.
 
 ### D4. Trening adwersarialny (U-Net usuwający znak)
 `core/` i `plugins/` służą jako wyrocznia w pętli trenującej sieć generującą atak.

@@ -107,6 +107,14 @@ class Thumbnail:
             [(value + 0.5) / self.scale_y - 0.5 for value in y_range],
         )
 
+    def to_preview(self, region: CropRegion) -> tuple[list[float], list[float]]:
+        """Krawędzie obszaru obrazu pierwotnego na podglądzie (odwrotność ``to_original``)."""
+        # Obszar zajmuje piksele x … x + width − 1, czyli krawędzie x − 0,5 i x + width − 0,5.
+        return (
+            [region.x * self.scale_x - 0.5, (region.x + region.width) * self.scale_x - 0.5],
+            [region.y * self.scale_y - 0.5, (region.y + region.height) * self.scale_y - 0.5],
+        )
+
 
 def load_image(path: str | Path) -> np.ndarray:
     """Wczytuje obraz z dysku jako nośnik RGB ``uint8`` o kształcie ``(512, 512, 3)`` (reguła 512x512).
@@ -190,6 +198,24 @@ def to_cover(image: np.ndarray, region: CropRegion | None = None) -> np.ndarray:
         rgb = cv2.resize(rgb, (operation.scaled_width, operation.scaled_height), interpolation=UPSCALE_INTERPOLATION)
     window = rgb[operation.top : operation.top + COVER_SIZE, operation.left : operation.left + COVER_SIZE]
     return window.copy()
+
+
+def center_region(shape: tuple[int, ...]) -> CropRegion:
+    """Obszar obrazu pierwotnego objęty kadrem środkowym reguły 512x512 bez obszaru (§2).
+
+    Dla obrazu o krótszym boku ``S ≥ 512`` jest to dokładnie okno 512x512 kadru, więc
+    ``to_cover(obraz, center_region(...))`` równa się ``to_cover(obraz)``. Dla ``S < 512`` kadr
+    obejmuje kwadrat ``S x S`` obrazu pierwotnego, a jego położenie jest zaokrąglone do piksela.
+
+    Raises:
+        ValueError: Kształt ma mniej niż dwa wymiary albo zerowy bok.
+    """
+    operation = cover_operation(shape)
+    shorter = min(operation.height, operation.width)
+    if shorter >= COVER_SIZE:
+        return CropRegion(operation.left, operation.top, COVER_SIZE, COVER_SIZE)
+    scale = operation.scale
+    return CropRegion(round(operation.left / scale), round(operation.top / scale), shorter, shorter)
 
 
 def thumbnail(image: np.ndarray, max_side: int) -> Thumbnail:

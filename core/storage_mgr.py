@@ -271,12 +271,17 @@ def import_files(
     if logo and any(region is not None for region in file_regions):
         raise ValueError("Obszar dotyczy wyłącznie obrazów nośnych; logo jest wczytywane bez zmiany rozmiaru.")
     prepared = [_prepare_import(source, logo, region) for source, region in zip(sources, file_regions)]
-    target_dir = payloads_dir(workspace) if logo else uploads_dir(workspace)
     imported: list[ImportedFile] = []
     for source, (image, height, width, operation) in zip(sources, prepared):
-        target = save_png(image, target_dir / f"{source.stem}{IMAGE_SUFFIX}")
+        target = save_png(image, import_target(source, logo, workspace))
         imported.append(ImportedFile(source.resolve(), target, height, width, operation))
     return imported
+
+
+def import_target(source: str | Path, logo: bool = False, workspace: Path = WORKSPACE_DIR) -> Path:
+    """Plik docelowy importu: ``uploads/<nazwa>.png`` dla obrazu, ``payloads/<nazwa>.png`` dla logo."""
+    target_dir = payloads_dir(workspace) if logo else uploads_dir(workspace)
+    return target_dir / f"{Path(source).stem}{IMAGE_SUFFIX}"
 
 
 def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
