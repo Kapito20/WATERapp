@@ -219,17 +219,38 @@ def describe_array(array: Any) -> str:
 
 
 def params_schema_problems(schema: dict[str, Any]) -> list[str]:
-    """Zwraca listę naruszeń schematu PLUGIN_CONFIG['params']."""
+    """Zwraca listę naruszeń schematu PLUGIN_CONFIG['params'] według tabeli wpisu parametru (plugin.md §1.3)."""
     problems: list[str] = []
     for name, spec in schema.items():
         if not isinstance(spec, dict) or "default" not in spec or spec.get("type") not in PARAM_TYPES:
             problems.append(f"{name}: wymagane 'default' i 'type' z {sorted(PARAM_TYPES)}")
             continue
-        default = spec["default"]
-        if "min" in spec and default < spec["min"] or "max" in spec and default > spec["max"]:
-            problems.append(f"{name}: default={default} poza zakresem [{spec.get('min')}, {spec.get('max')}]")
-        if "choices" in spec and default not in spec["choices"]:
-            problems.append(f"{name}: default={default!r} spoza choices")
+        problems.extend(f"{name}: {problem}" for problem in param_entry_problems(spec))
+    if schema and not any(isinstance(spec, dict) and spec.get("tunable") is True for spec in schema.values()):
+        problems.append("brak parametru sterowalnego (tunable=True)")
+    return problems
+
+
+def param_entry_problems(spec: dict[str, Any]) -> list[str]:
+    """Naruszenia jednego wpisu parametru: wymagane klucze dla typu, tunable, symbol, description i default."""
+    problems: list[str] = []
+    declared_type = spec["type"]
+    if not isinstance(spec.get("tunable"), bool):
+        problems.append(f"tunable={spec.get('tunable')!r}: wymagana wartość bool")
+    description = spec.get("description")
+    if not isinstance(description, str) or not description.strip():
+        problems.append("wymagany niepusty description")
+    if "symbol" in spec and (not isinstance(spec["symbol"], str) or not spec["symbol"].strip()):
+        problems.append(f"symbol={spec['symbol']!r}: wymagany niepusty napis")
+    if declared_type in ("int", "float") and not ("min" in spec and "max" in spec):
+        problems.append(f"typ {declared_type} wymaga 'min' i 'max'")
+    if declared_type == "str" and not spec.get("choices"):
+        problems.append("typ str wymaga niepustej listy 'choices'")
+    default = spec["default"]
+    if "min" in spec and default < spec["min"] or "max" in spec and default > spec["max"]:
+        problems.append(f"default={default} poza zakresem [{spec.get('min')}, {spec.get('max')}]")
+    if "choices" in spec and default not in spec["choices"]:
+        problems.append(f"default={default!r} spoza choices")
     return problems
 
 

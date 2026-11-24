@@ -206,7 +206,7 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
 
 **Architektura w pliku wtyczki.** Klasy `nn.Module` (`Encoder`, `Decoder`, `MetaEncoder`, `MetaDecoder`) definiuje się na poziomie modułu wtyczki, bez importu zewnętrznych repozytoriów i bibliotek spoza `requirements.txt`. Skrypt treningowy importuje te same klasy z wtyczki – jedno źródło architektury dla treningu i inferencji.
 
-**Warianty wag.** Parametr `checkpoint` wskazuje plik w `plugins/deep_learning/checkpoints/`; wariant wybiera zawartość pliku (klucze `encoder_decoder` i `params` → wagi Meta, klucz `meta` → wagi własne). Obsługiwany jest wyłącznie Profil A (1024 bity).
+**Warianty wag.** Parametr `checkpoint` wskazuje plik w `plugins/deep_learning/checkpoints/` z listy `choices` (`hidden_replicate.pth`, `hidden64.pt`; wagi z innego pliku wymagają dopisania nazwy do `CHECKPOINT_CHOICES`); wariant wybiera zawartość pliku (klucze `encoder_decoder` i `params` → wagi Meta, klucz `meta` → wagi własne). Obsługiwany jest wyłącznie Profil A (1024 bity).
 * **Domyślny: wagi Meta `hidden_replicate.pth`** – replikacja HiDDeN z repozytorium facebookresearch/stable_signature (katalog `hidden/`, Fernandez i in., ICCV 2023): L = 48 bitów, trening na obrazach 256x256 z augmentacjami crop, resize i JPEG. Licencja CC-BY-NC 4.0, dlatego plik nie trafia do repozytorium: użytkownik pobiera go według `README.md` i sprawdza SHA-256 `5a83d4d5c85f6d58abef7d1083d559dae1eb9171bf63ca0e0c13016fd4741443`.
   * Architektura (klasy `MetaEncoder`, `MetaDecoder` przepisane w pliku wtyczki): bloki Conv-BN (eps = 1e-3)-GELU; koder 4 bloki na obrazie, blok po złączeniu kanałów (wiadomość, cechy, obraz), splot 1x1 i tanh; dekoder 8 bloków, blok do 48 kanałów, średnia przestrzenna, `Linear(48, 48)`. Obraz w [0, 1] normalizowany statystykami ImageNet, wiadomość ±1, bit = logit > 0.
   * **Przydział bitów:** 64 kafle 64x64 × 48 = 3072 miejsca = 1024 bity × 3 kopie. Kopia `r` zajmuje miejsca `[1024·r, 1024·(r+1))`, miejsce `s` leży w kaflu `s // 48` w kolejności rastrowej. Odczyt: znak sumy logitów trzech kopii (jak `redundancy` w kodzie źródłowym). Profil B (kafle 32x32) nie jest deklarowany: BER ≈ 0,3 przy 40 dB.
@@ -255,6 +255,7 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
    * spójność `supported_profiles` z `max_capacity_bits`,
    * kontrakt typów i kształtów, brak modyfikacji wejścia, determinizm,
    * dozwolone wartości pól `PLUGIN_CONFIG` (`domain`, `supported_colorspaces`, `is_blind`, `requires_gpu`) według §1.3,
+   * wpis każdego parametru według tabeli z §1.3 (`tunable` typu bool, niepusty `description`, `symbol` – jeśli jest – niepustym napisem, `min` i `max` dla `int`/`float`, `choices` dla `str`) oraz co najmniej jeden parametr sterowalny,
    * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji oraz `ValueError` przy `reference_image=None`,
    * BER bez ataku (domyślnie ≤ 0.01; cel: 0),
    * metryki informacyjne: PSNR i SSIM (RGB), NCC oraz BER po ścieżce aplikacji (scalenie Y do RGB i ponowne rozdzielenie).

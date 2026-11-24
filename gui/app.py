@@ -59,8 +59,8 @@ TABS: tuple[Tab, ...] = (
         shows_plugin_syntax=True,
     ),
     Tab(
-        "views/distortion.py",
-        "Distortion",
+        "views/attack.py",
+        "Attack",
         ":material/bolt:",
         (
             "attack --attack jpeg:quality=50 --attack gaussian_noise:sigma=5+median:kernel=3",

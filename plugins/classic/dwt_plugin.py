@@ -92,17 +92,18 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
                  "description": "Klucz: ziarno permutacji przypisującej bity pozycjom każdego poziomu "
                                 "oraz losowania przy remisie głosów."},
-        "wavelet": {"default": "db5", "type": "str", "choices": WAVELET_CHOICES,
+        "wavelet": {"default": "db5", "type": "str", "choices": WAVELET_CHOICES, "tunable": False,
                     "description": "Falka dekompozycji (artykuł: Daubechies 10-pt = db5)."},
-        "level": {"default": DEFAULT_LEVEL, "type": "int", "min": MIN_LEVEL, "max": MAX_LEVEL,
+        "level": {"default": DEFAULT_LEVEL, "type": "int", "min": MIN_LEVEL, "max": MAX_LEVEL, "tunable": True,
+                  "symbol": "L",
                   "description": "Liczba poziomów dekompozycji L; pojemność = (512 / 2^L)^2 bitów."},
-        "q": {"default": 3, "type": "int", "min": 1, "max": 32,
+        "q": {"default": 3, "type": "int", "min": 1, "max": 32, "tunable": True, "symbol": "Q",
               "description": "Parametr kwantyzacji Q z równania (2); większe Q zagęszcza siatkę "
                              "i monotonicznie zmniejsza zniekształcenie oraz odporność."},
-        "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES,
+        "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": False,
                               "description": "Poziomy głosujące przy ekstrakcji (§4): wszystkie "
                                              "albo tylko najgrubszy."},
     },

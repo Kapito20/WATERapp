@@ -67,13 +67,13 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "start_row": {"default": 199, "type": "int", "min": 0, "max": COVER_SIZE - 1,
+        "start_row": {"default": 199, "type": "int", "min": 0, "max": COVER_SIZE - 1, "tunable": False,
                       "description": "Wiersz pierwszego piksela siatki (artykuł: y = 200 w MATLAB)."},
-        "start_col": {"default": 0, "type": "int", "min": 0, "max": COVER_SIZE - 1,
+        "start_col": {"default": 0, "type": "int", "min": 0, "max": COVER_SIZE - 1, "tunable": False,
                       "description": "Kolumna pierwszego piksela siatki (artykuł: x = 1 w MATLAB)."},
-        "step": {"default": 5, "type": "int", "min": 1, "max": COVER_SIZE - 1,
+        "step": {"default": 5, "type": "int", "min": 1, "max": COVER_SIZE - 1, "tunable": True,
                  "description": "Odstęp pikseli nośnych w wierszu i między wierszami siatki."},
-        "lower_bit_plane": {"default": 2, "type": "int", "min": 0, "max": MAX_LOWER_BIT_PLANE,
+        "lower_bit_plane": {"default": 2, "type": "int", "min": 0, "max": MAX_LOWER_BIT_PLANE, "tunable": True,
                             "description": "Niższa z dwóch płaszczyzn bitowych (2 = 3. LSB, wyższa = 4. LSB); "
                                            "większa wartość monotonicznie zwiększa zniekształcenie."},
     },

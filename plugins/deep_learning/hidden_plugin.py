@@ -71,7 +71,7 @@ CAPACITY_BITS: int = 1024
 CONV_CHANNELS: int = 64
 MIN_STRENGTH: float = 0.1
 MAX_STRENGTH: float = 3.0
-CHECKPOINT_SUFFIXES: tuple[str, ...] = (".pt", ".pth")
+CHECKPOINT_CHOICES: tuple[str, ...] = ("hidden_replicate.pth", "hidden64.pt")
 DEVICE_CHOICES: tuple[str, ...] = ("cpu", "cuda")
 PIXEL_MAX: float = 255.0
 
@@ -123,12 +123,13 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "checkpoint": {"default": "hidden_replicate.pth", "type": "str",
+        "checkpoint": {"default": "hidden_replicate.pth", "type": "str", "choices": list(CHECKPOINT_CHOICES),
+                       "tunable": False,
                        "description": "Plik wag w plugins/deep_learning/checkpoints/: hidden_replicate.pth "
                                       "(Meta, pobierany według README) lub hidden64.pt (training/train_hidden.py)."},
-        "device": {"default": "cpu", "type": "str", "choices": list(DEVICE_CHOICES),
+        "device": {"default": "cpu", "type": "str", "choices": list(DEVICE_CHOICES), "tunable": False,
                    "description": "Urządzenie inferencji; determinizm weryfikowany na CPU."},
-        "strength": {"default": 1.0, "type": "float", "min": MIN_STRENGTH, "max": MAX_STRENGTH,
+        "strength": {"default": 1.0, "type": "float", "min": MIN_STRENGTH, "max": MAX_STRENGTH, "tunable": True,
                      "description": "Siła znaku: mnożnik JND·Δ (wagi Meta) albo różnicy I_en − I_co "
                                     "(hidden64.pt); większa wartość monotonicznie zwiększa zniekształcenie."},
     },
@@ -486,8 +487,8 @@ class WatermarkPlugin(BasePlugin):
 
     @staticmethod
     def _require_checkpoint_name(checkpoint: str) -> None:
-        if Path(checkpoint).name != checkpoint or not checkpoint.endswith(CHECKPOINT_SUFFIXES):
-            raise ValueError(f"checkpoint musi być nazwą pliku {CHECKPOINT_SUFFIXES} w checkpoints/: {checkpoint!r}.")
+        if checkpoint not in CHECKPOINT_CHOICES:
+            raise ValueError(f"Parametr checkpoint={checkpoint!r} spoza {list(CHECKPOINT_CHOICES)}.")
 
     @staticmethod
     def _require_device(device: str) -> None:

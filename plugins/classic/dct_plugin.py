@@ -106,12 +106,12 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
                  "description": "Ziarno permutacji bloków i losowego znaku ±1 z równania (3)."},
-        "quant_scale": {"default": 0.7, "type": "float", "min": 0.1, "max": 4.0,
+        "quant_scale": {"default": 0.7, "type": "float", "min": 0.1, "max": 4.0, "tunable": True,
                         "description": "Mnożnik tablicy kwantyzacji z rys. 2 (artykuł: 0.7, rys. 9); "
                                        "większa wartość monotonicznie zwiększa zniekształcenie."},
-        "num_sets": {"default": 2, "type": "int", "min": 1, "max": MAX_SETS,
+        "num_sets": {"default": 2, "type": "int", "min": 1, "max": MAX_SETS, "tunable": True, "symbol": "L",
                      "description": "Liczba zbiorów R_1..R_L na blok (L z artykułu); "
                                     "pojemność maksymalna = 4096 · L bitów."},
     },

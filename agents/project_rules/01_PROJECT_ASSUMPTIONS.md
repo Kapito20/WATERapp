@@ -3,7 +3,7 @@
 Jedyne źródło celu projektu, protokołu badawczego, formatu obrazów, profili ładunku, zbioru testowego, zakresu funkcjonalnego oraz listy ataków. Sesja robocza i warstwy: `02_ARCHITECTURE.md`. Metryki: `03_TOOLS_AND_ENV.md` §3. Lista zadań: `instrukcje.md`.
 
 ## 1. Cel Główny
-Lokalna, maksymalnie prosta aplikacja do powtarzalnego porównania algorytmów cyfrowego znakowania wodnego obrazów według jednego, stałego protokołu: osadzenie znaku, opcjonalny atak, ekstrakcja, pomiar niewidoczności, odporności i czasu. Użytkownik wybiera obraz lub folder obrazów, algorytm lub kolejkę algorytmów, opcjonalny atak i ogląda wynik dla pojedynczego obrazu albo statystykę (średnia ± odchylenie standardowe) dla zbioru. Wszystko jest dostępne równoważnie w GUI i w CLI.
+Lokalna, aplikacja do powtarzalnego porównania algorytmów cyfrowego znakowania wodnego obrazów według jednego, stałego protokołu: osadzenie znaku, opcjonalny atak, ekstrakcja, pomiar niewidoczności, odporności i czasu. Użytkownik wybiera obraz lub folder obrazów, algorytm lub kolejkę algorytmów, opcjonalny atak i ogląda wynik dla pojedynczego obrazu albo statystykę (średnia ± odchylenie standardowe) dla zbioru. Wszystko jest dostępne równoważnie w GUI i w CLI.
 
 Wynikiem badawczym są wyłącznie dane z silnika (`results.csv`). `test.py` to narzędzie deweloperskie do sprawdzania kontraktu wtyczki i nie jest źródłem wyników pracy.
 

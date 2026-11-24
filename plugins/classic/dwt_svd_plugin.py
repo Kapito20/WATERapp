@@ -96,9 +96,9 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
                  "description": "Klucz: ziarno permutacji bloków w podpasmach LH i HL."},
-        "delta": {"default": 52.0, "type": "float", "min": 4.0, "max": 512.0,
+        "delta": {"default": 52.0, "type": "float", "min": 4.0, "max": 512.0, "tunable": True, "symbol": "Δ",
                   "description": "Krok kraty QIM Δ największej wartości osobliwej bloku; "
                                  "większa Δ zwiększa zniekształcenie i odporność."},
     },

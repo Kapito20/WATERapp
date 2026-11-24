@@ -99,14 +99,14 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": False,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1,
+        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
                  "description": "Klucz: ziarno permutacji przypisującej bity nośnikom."},
-        "wavelet": {"default": "haar", "type": "str", "choices": WAVELET_CHOICES,
+        "wavelet": {"default": "haar", "type": "str", "choices": WAVELET_CHOICES, "tunable": False,
                     "description": "Falka pierwszego poziomu DWT (artykuł: Haar)."},
-        "alpha": {"default": 0.21, "type": "float", "min": 0.001, "max": 0.9,
+        "alpha": {"default": 0.21, "type": "float", "min": 0.001, "max": 0.9, "tunable": True, "symbol": "α",
                   "description": "Siła α z równania (11): względna zmiana współczynnika; "
                                  "większa α monotonicznie zwiększa zniekształcenie i odporność."},
-        "min_change": {"default": 8.0, "type": "float", "min": 0.0, "max": 64.0,
+        "min_change": {"default": 8.0, "type": "float", "min": 0.0, "max": 64.0, "tunable": False,
                        "description": "Dolny próg |f' − f| chroniący bit przed strefą martwą "
                                       "zaokrąglenia do uint8 (odstępstwo od artykułu)."},
     },

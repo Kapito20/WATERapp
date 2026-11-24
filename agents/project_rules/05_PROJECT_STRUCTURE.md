@@ -72,7 +72,7 @@ WATERapp/
 │       ├── __init__.py          # Wspólne komponenty widoków (kafelki, okna Eksploratora, kontrolki, tabele, podglądy)
 │       ├── home.py              # Idea i założenia protokołu, wtyczki, metryki
 │       ├── embedding.py         # Etap embed
-│       ├── distortion.py        # Etap attack i ataki na pliku własnym
+│       ├── attack.py            # Etap attack i ataki na pliku własnym
 │       ├── extraction.py        # Etap extract + metryki
 │       ├── lab.py               # Analiza pojedyncza z kolejką algorytmów
 │       ├── analysis.py          # Analiza statystyczna, raport zbiorczy i wykresy

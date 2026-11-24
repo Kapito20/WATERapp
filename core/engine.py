@@ -124,6 +124,14 @@ class PluginInfo:
         """Pojemność zadeklarowana w ``PLUGIN_CONFIG``."""
         return int(self.config["max_capacity_bits"])
 
+    @property
+    def tunable_params(self) -> tuple[str, ...]:
+        """Nazwy parametrów sterowalnych w GUI (``"tunable": True``) w kolejności deklaracji (``plugin.md`` §1.3).
+
+        Flaga dotyczy wyłącznie kontrolek GUI: ``resolve_plugin_params`` przyjmuje nadpisanie każdego parametru.
+        """
+        return tuple(name for name, spec in self.config["params"].items() if spec.get("tunable") is True)
+
     def default_params(self) -> dict[str, Any]:
         """Wartości domyślne wszystkich hiperparametrów z ``PLUGIN_CONFIG["params"]``."""
         return {name: spec["default"] for name, spec in self.config["params"].items()}

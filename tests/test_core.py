@@ -545,6 +545,37 @@ def test_two_ranges_in_one_plugin_request_raise() -> None:
         engine.resolve_plugins([("dct", {"quant_scale": "0.5..1.0..0.5", "seed": "1..3..1"})], payload_mgr.PROFILES["A"])
 
 
+TUNABLE_PARAMS: dict[str, tuple[str, ...]] = {
+    "lsb": ("step", "lower_bit_plane"),
+    "dct": ("quant_scale", "num_sets"),
+    "dwt": ("level", "q"),
+    "dwt_dct": ("alpha",),
+    "dwt_svd": ("delta",),
+    "hidden": ("strength",),
+}
+
+
+def test_tunable_params_table_covers_every_plugin() -> None:
+    assert sorted(engine.plugin_keys()) == sorted(TUNABLE_PARAMS)
+
+
+@pytest.mark.parametrize(("plugin_key", "expected"), TUNABLE_PARAMS.items(), ids=list(TUNABLE_PARAMS))
+def test_tunable_params_follow_plugin_declaration(plugin_key: str, expected: tuple[str, ...]) -> None:
+    info = engine.get_plugin(plugin_key)
+    declared = tuple(name for name, spec in info.config["params"].items() if spec["tunable"])
+
+    assert info.tunable_params == declared == expected
+
+
+def test_one_plugin_with_different_params_gives_two_branches_and_identical_params_one() -> None:
+    profile = payload_mgr.PROFILES["A"]
+    different = engine.resolve_plugins([("dct", {"quant_scale": 0.5}), ("dct", {"quant_scale": 1.0})], profile)
+    identical = engine.resolve_plugins([("dct", {"quant_scale": 0.5}), ("dct", {"quant_scale": 0.5})], profile)
+
+    assert [entry.params["quant_scale"] for entry in different] == [0.5, 1.0]
+    assert [entry.params["quant_scale"] for entry in identical] == [0.5]
+
+
 ENGINE_PLUGINS: list[engine.PluginRequest] = [
     ("dwt_dct", {"alpha": 0.21}),
     ("dwt_dct", {"alpha": 0.3}),

@@ -158,7 +158,7 @@ def _render_session_results() -> None:
     if results is None or results.empty:
         st.info(
             "Brak wyników oceny – kliknij „Wyodrębnij i oceń” w panelu sterowania; obrazy ze znakiem tworzy "
-            "zakładka Embedding, a obrazy po ataku – zakładka Distortion."
+            "zakładka Embedding, a obrazy po ataku – zakładka Attack."
         )
         return
     ui.session_caption(manifest)
@@ -253,7 +253,7 @@ def _render_own_file_controls() -> OwnFileRequest | None:
             st.markdown(f"**{info.key}** · {info.config['name']}")
             if not info.config["params"]:
                 st.caption("Wtyczka nie ma hiperparametrów.")
-            params = ui.plugin_params_controls(info, "extraction-own")
+            params = ui.plugin_params_controls(info, f"extraction-own-{info.key}")
         ready = ui.action_ready(_own_file_missing(source, info, cover, output))
         submitted = st.form_submit_button(
             "Odczytaj znak",

@@ -112,7 +112,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 |---|---|---|---|
 | Home | `home.py` | `plugins` | `engine.discover_plugins()` – opis protokołu, kafelki algorytmów i metryk |
 | Embedding | `embedding.py` | `embed`, `import`, `logo` | `engine.embed()`; `storage_mgr.import_files()`; `storage_mgr.prepare_logo()` |
-| Distortion | `distortion.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
+| Attack | `attack.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
 | Extraction | `extraction.py` | `extract`, `extract --file … --output …`, `report --pdf` | `engine.extract()`; `engine.extract_file()`; `report_mgr.export_pdf()` |
 | Lab | `lab.py` | `run` | `engine.run()` – analiza pojedyncza z kolejką algorytmów |
 | Analysis | `analysis.py` | `benchmark`, `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna; raport zbiorczy, scenariusze i wykresy z `results.csv`; `report_mgr.export_pdf()` |

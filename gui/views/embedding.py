@@ -22,10 +22,10 @@ PROFILE_KEY: str = "embedding-profile"
 PAYLOAD_MODE_KEY: str = "embedding-payload"
 LOGO_IMPORT_KEY: str = "embedding-logo-import"
 LOGO_KEY: str = "embedding-logo"
-PLUGINS_KEY: str = "embedding-plugins"
+QUEUE_KEY: str = "embedding"
 SEED_KEY: str = "embedding-seed"
 COMPARISON_IMAGE_KEY: str = "embedding-comparison-image"
-DISTORTION_PAGE: str = "views/distortion.py"
+ATTACK_PAGE: str = "views/attack.py"
 EXTRACTION_PAGE: str = "views/extraction.py"
 
 
@@ -67,24 +67,22 @@ def _render_configuration() -> EmbeddingRequest | None:
     with payload_column, ui.tile(ui.TILE_INPUT, "embedding-step-payload", fill_row=True):
         profile, payload_mode, logo = _render_payload_step()
     with plugins_column, ui.tile(ui.TILE_INPUT, "embedding-step-plugins", fill_row=True):
-        selected = _render_plugins_step(plugins)
+        entries = _render_plugins_step(plugins)
 
     with st.form("embedding-form", border=False):
-        _, seed_column, params_column = st.columns(3)
-        with seed_column:
-            seed = _render_seed(payload_mode)
-        with params_column, ui.tile(ui.TILE_INPUT, "embedding-params"):
-            requests = ui.plugin_queue_controls(selected, plugins, "embedding")
-        ready = ui.action_ready([] if selected else ["algorytmu (krok 3. Algorytmy)"])
+        seed = _render_seed(payload_mode)
+        requests = ui.plugin_queue_tiles(entries, plugins, QUEUE_KEY)
+        ready = ui.action_ready([] if entries else ["algorytmu (krok 3. Algorytmy)"])
+        distinct = ui.queue_distinct(requests)
         submitted = st.form_submit_button(
             "Uruchom osadzanie",
             type="primary",
             width="stretch",
             disabled=not ready,
-            on_click=ui.collapse_panel,
-            args=(PANEL_KEY,),
+            on_click=ui.collapse_panel_when_queue_distinct,
+            args=(PANEL_KEY, QUEUE_KEY, plugins),
         )
-    if not submitted:
+    if not submitted or not distinct:
         return None
     return EmbeddingRequest(source, requests, profile, payload_mode, logo, seed)
 
@@ -145,30 +143,23 @@ def _render_payload_step() -> tuple[str, str, Path | None]:
     return profile, payload_mode, logo
 
 
-def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> list[str]:
+def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> list[ui.QueueEntry]:
     st.markdown("**3. Algorytmy**")
     if not plugins:
         st.info("Nie wykryto żadnej wtyczki; szczegóły w workspace/logs/app_errors.jsonl.")
         return []
-    selected = st.multiselect(
-        "Algorytmy (gałęzie)",
-        list(plugins),
-        key=PLUGINS_KEY,
-        help="Każdy algorytm osadza znak w tym samym nośniku, nigdy w wyniku poprzedniego algorytmu.",
+    st.caption(
+        "Każdy wpis kolejki to osobna gałąź tego samego nośnika (nigdy wynik poprzedniego algorytmu); "
+        "ten sam algorytm można dodać kilka razy z innymi parametrami."
     )
-    for key in selected:
-        info = plugins[key]
-        st.caption(
-            f"`{key}` · {info.config['name']} · pojemność `{info.max_capacity_bits}` bit · "
-            f"ślepa `{ui.yes_no(info.is_blind)}`"
-        )
-    return selected
+    return ui.plugin_queue_editor(plugins, QUEUE_KEY)
 
 
 def _render_seed(payload_mode: str) -> int:
     if payload_mode != engine.PAYLOAD_RANDOM:
         return payload_mgr.DEFAULT_RANDOM_SEED
-    with ui.tile(ui.TILE_INPUT, "embedding-seed"):
+    _, seed_column, _ = st.columns(3)
+    with seed_column, ui.tile(ui.TILE_INPUT, "embedding-seed"):
         seed = st.number_input(
             "Ziarno ładunku random (seed)", min_value=0, value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, key=SEED_KEY
         )
@@ -205,7 +196,7 @@ def _render_comparison() -> None:
     with ui.input_errors():
         for plugin_key, params in ui.manifest_plugins(manifest):
             _render_branch(manifest, image_name, cover, plugin_key, params)
-    st.page_link(DISTORTION_PAGE, label="Przejdź do zakładki Distortion")
+    st.page_link(ATTACK_PAGE, label="Przejdź do zakładki Attack")
     st.page_link(
         EXTRACTION_PAGE,
         label="Pomiń ataki – przejdź do zakładki Extraction",

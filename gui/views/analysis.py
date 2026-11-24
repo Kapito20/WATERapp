@@ -20,6 +20,7 @@ from core import engine, metrics, storage_mgr
 from gui import views as ui
 
 SOURCE_KEY: str = "dashboard-source"
+QUEUE_KEY: str = "dashboard"
 PLUGIN_FILTER_KEY: str = "dashboard-chart-plugins"
 ATTACK_FILTER_KEY: str = "dashboard-chart-attacks"
 
@@ -116,9 +117,9 @@ def _render_benchmark_generator() -> None:
         st.markdown("**Profil i ładunek**")
         logo = ui.logo_control("dashboard-logo")
     with plugin_column:
-        st.markdown("**Kolejka wtyczek**")
+        st.markdown("**Kolejka algorytmów**")
         plugins = engine.discover_plugins()
-        selected = st.multiselect("Wtyczki", list(plugins), key="dashboard-plugins")
+        queue = ui.plugin_queue_editor(plugins, QUEUE_KEY)
     with attack_column:
         st.markdown("**Ataki i kaskady**")
         entries = ui.attack_entries_control("dashboard")
@@ -130,18 +131,25 @@ def _render_benchmark_generator() -> None:
         with payload_column:
             payload = ui.payload_controls("dashboard", default_mode=engine.PAYLOAD_RANDOM)
         with plugin_column:
-            requests = ui.plugin_queue_controls(selected, plugins, "dashboard")
+            st.caption("Parametry wpisów kolejki – kafelki pod wierszem.")
         with attack_column:
             cascades = ui.cascade_queue_controls(entries, "dashboard")
             st.caption(ui.NONE_VARIANT_NOTE)
+        requests = ui.plugin_queue_tiles(queue, plugins, QUEUE_KEY)
         missing = [] if folder is not None else ["folderu obrazów"]
-        if not selected:
-            missing.append("wtyczki (kolejka wtyczek)")
+        if not queue:
+            missing.append("algorytmu (kolejka algorytmów)")
         ready = ui.action_ready(missing)
+        distinct = ui.queue_distinct(requests)
         submitted = st.form_submit_button(
-            "Uruchom benchmark", type="primary", width="stretch", disabled=not ready, on_click=_show_current_session
+            "Uruchom benchmark",
+            type="primary",
+            width="stretch",
+            disabled=not ready,
+            on_click=_show_current_session,
+            args=(plugins,),
         )
-    if submitted and folder is not None:
+    if submitted and distinct and folder is not None:
         _run_benchmark(folder, requests, cascades, payload, logo)
 
 
@@ -152,9 +160,13 @@ def _render_folder_summary(folder: Path | None) -> None:
     st.caption(f"{ui.display_path(folder)}: {len(ui.image_files(folder))} obrazów (bez podkatalogów).")
 
 
-def _show_current_session() -> None:
-    """Wyniki benchmarku trafiają do bieżącej sesji, więc po kliknięciu źródłem wyników staje się ``current``."""
-    st.session_state[SOURCE_KEY] = ui.CURRENT_SESSION_LABEL
+def _show_current_session(plugins: Mapping[str, engine.PluginInfo]) -> None:
+    """Wyniki benchmarku trafiają do bieżącej sesji, więc po kliknięciu źródłem wyników staje się ``current``.
+
+    Kolejka z powtórzonym wpisem nie uruchamia benchmarku, więc źródło zostaje bez zmian.
+    """
+    if ui.queue_state_distinct(QUEUE_KEY, plugins):
+        st.session_state[SOURCE_KEY] = ui.CURRENT_SESSION_LABEL
 
 
 def _run_benchmark(
