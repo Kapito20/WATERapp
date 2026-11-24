@@ -85,10 +85,17 @@ PIXEL_BLOCKS_PER_SIDE: int = COVER_SIZE // PIXEL_BLOCK_SIZE
 PIXEL_MAX: float = 255.0
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "DWT-SVD_LaiTsai2010",
+    "name": "DWT-SVD",
     "version": "1.0.0",
-    "author_reference": "Lai, Tsai (2010), IEEE Trans. Instrum. Meas. 59(11):3060–3063, "
-                        "DOI 10.1109/TIM.2010.2066770",
+    "summary": "kwantyzacja QIM największej wartości osobliwej bloków 4x4 podpasm LH i HL pierwszego poziomu "
+               "transformaty falkowej",
+    "source": {
+        "title": "Digital Image Watermarking Using Discrete Wavelet Transform and Singular Value Decomposition",
+        "authors": ["C.-C. Lai", "C.-C. Tsai"],
+        "year": 2010,
+        "venue": "IEEE Transactions on Instrumentation and Measurement 59(11), s. 3060–3063",
+        "identifier": "DOI 10.1109/TIM.2010.2066770",
+    },
     "domain": "DWT-SVD",
     "supported_colorspaces": ["Grayscale"],
     "supported_profiles": ["Profile_A", "Profile_B"],

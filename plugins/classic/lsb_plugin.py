@@ -57,9 +57,18 @@ BITS_PER_PIXEL: int = 2
 MAX_LOWER_BIT_PLANE: int = 6
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "LSB-3-4_Bamatraf2010",
+    "name": "LSB",
     "version": "1.0.0",
-    "author_reference": "Bamatraf, Ibrahim, Mohd Salleh (2010), ICCAIE 2010, s. 155-159",
+    "summary": "zapis dwóch bitów znaku w trzeciej i czwartej najmłodszej płaszczyźnie bitowej pikseli "
+               "rzadkiej siatki kanału Y",
+    "source": {
+        "title": "Digital Watermarking Algorithm Using LSB",
+        "authors": ["A. Bamatraf", "R. Ibrahim", "M. N. B. Mohd Salleh"],
+        "year": 2010,
+        "venue": "2010 International Conference on Computer Applications and Industrial Electronics "
+                 "(ICCAIE 2010), Kuala Lumpur, IEEE, s. 155–159",
+        "identifier": "ISBN 978-1-4244-9055-4",
+    },
     "domain": "Spatial",
     "supported_colorspaces": ["Grayscale"],
     "supported_profiles": ["Profile_A", "Profile_B"],

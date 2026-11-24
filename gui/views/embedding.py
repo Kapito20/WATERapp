@@ -122,7 +122,7 @@ def _render_cover_preview(source: Path) -> None:
 def _render_payload_step() -> tuple[str, str, Path | None]:
     st.markdown("**2. Ładunek**")
     profile = ui.profile_control(PROFILE_KEY)
-    payload_mode = st.radio("Tryb ładunku", ui.PAYLOAD_MODES, horizontal=True, key=PAYLOAD_MODE_KEY)
+    payload_mode = ui.payload_mode_control(PAYLOAD_MODE_KEY)
     if payload_mode == engine.PAYLOAD_RANDOM:
         st.caption("Bity losowe zależą od ziarna (pole pod krokami) i nazwy obrazu nośnego.")
         return profile, payload_mode, None
@@ -160,10 +160,7 @@ def _render_seed(payload_mode: str) -> int:
         return payload_mgr.DEFAULT_RANDOM_SEED
     _, seed_column, _ = st.columns(3)
     with seed_column, ui.tile(ui.TILE_INPUT, "embedding-seed"):
-        seed = st.number_input(
-            "Ziarno ładunku random (seed)", min_value=0, value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, key=SEED_KEY
-        )
-    return int(seed)
+        return ui.payload_seed_control("Ziarno ładunku random (seed)", SEED_KEY)
 
 
 def _run_embedding(request: EmbeddingRequest) -> None:
@@ -211,7 +208,7 @@ def _render_branch(
     embedded = ui.embedded_file(image_name, plugin_key, params)
     identifier = f"embedding-branch-{embedded.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        st.markdown(f"**Gałąź `{plugin_key}`**")
+        st.markdown(f"**Gałąź {ui.plugin_label(plugin_key)}**")
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, ui.ROLE_ORIGINAL, cover),
@@ -220,15 +217,15 @@ def _render_branch(
             ],
             key=identifier,
         )
-        ui.badge_row([(plugin_key, "blue"), (ui.format_params(params), "gray"), *_quality_badges(cover, embedded)])
+        ui.badge_row([*ui.plugin_badges(plugin_key, params), *_quality_badges(cover, embedded)])
         ui.details(
             [
                 f"Obraz źródłowy analizy → `{_source_path(manifest, image_name)}`",
                 f"{ui.ROLE_ORIGINAL} → `{ui.display_path(cover)}`",
                 f"{ui.ROLE_EMBEDDED} → `{ui.display_path(embedded)}`",
                 f"{ui.ROLE_EMBEDDING_MAP}: `metrics.difference_map` pary powyżej",
-                f"Wtyczka `{plugin_key}` · params `{ui.format_params(params)}` · profil `{manifest['profile']}` · "
-                f"ładunek `{ui.format_payload(manifest['payload'])}`",
+                f"Algorytm {ui.plugin_label(plugin_key)} · params `{ui.format_plugin_params(plugin_key, params)}` · "
+                f"profil `{manifest['profile']}` · ładunek `{ui.format_payload(manifest['payload'])}`",
             ]
         )
 

@@ -89,9 +89,17 @@ MID_BAND: np.ndarray = _mid_band_positions()
 CAPACITY_BITS: int = BLOCKS_PER_SIDE * BLOCKS_PER_SIDE * MID_BAND.size
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "DWT-DCT_Singh2017",
+    "name": "DWT-DCT",
     "version": "1.0.0",
-    "author_reference": "Singh (2017), Multimed Tools Appl 76:8881–8900, DOI 10.1007/s11042-016-3514-z",
+    "summary": "multiplikatywna modulacja największych współczynników średnich częstotliwości transformaty "
+               "kosinusowej bloków aproksymacji falkowej",
+    "source": {
+        "title": "Improved hybrid algorithm for robust and imperceptible multiple watermarking using digital images",
+        "authors": ["A. K. Singh"],
+        "year": 2017,
+        "venue": "Multimedia Tools and Applications 76, s. 8881–8900",
+        "identifier": "DOI 10.1007/s11042-016-3514-z",
+    },
     "domain": "DWT-DCT",
     "supported_colorspaces": ["Grayscale"],
     "supported_profiles": ["Profile_A", "Profile_B"],

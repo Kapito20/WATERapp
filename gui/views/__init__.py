@@ -75,6 +75,7 @@ EXPLORER_IMAGE_FILETYPES: tuple[tuple[str, str], ...] = (
     ("Obrazy", " ".join(f"*{extension}" for extension in sorted(image_mgr.IMAGE_EXTENSIONS))),
 )
 PDF_FILETYPES: tuple[tuple[str, str], ...] = (("Raport PDF", "*.pdf"),)
+EXPLORER_PLUGIN_FILETYPES: tuple[tuple[str, str], ...] = (("Wtyczka Python", "*.py"),)
 
 ROLE_ORIGINAL: str = "Obraz oryginalny"
 ROLE_IMPORTED: str = "Obraz wczytany (512x512)"
@@ -98,7 +99,12 @@ NONE_VARIANT_NOTE: str = (
 PDF_SAVE_TITLE: str = "Zapisz raport PDF"
 
 REGION_FIELDS: tuple[str, ...] = ("x", "y", "width", "height")
-REGION_LABELS: Mapping[str, str] = {"x": "x [px]", "y": "y [px]", "width": "szerokość [px]", "height": "wysokość [px]"}
+IMPORT_REGION_TEXTS: Mapping[str, tuple[str, str]] = {
+    "x": ("x [px]", "Kolumna lewego górnego narożnika obszaru w pikselach obrazu wczytanego."),
+    "y": ("y [px]", "Wiersz lewego górnego narożnika obszaru w pikselach obrazu wczytanego."),
+    "width": ("szerokość [px]", "Szerokość obszaru w pikselach obrazu wczytanego."),
+    "height": ("wysokość [px]", "Wysokość obszaru w pikselach obrazu wczytanego."),
+}
 REGION_PREVIEW_MAX_SIDE: int = 1024
 REGION_CHART_HEIGHT: int = 360
 REGION_OUTLINE_COLOR: str = "#22D3EE"
@@ -127,8 +133,35 @@ RANGE_BOUNDS: tuple[str, ...] = ("start", "stop", "step")
 
 YES: str = "tak"
 NO: str = "nie"
+BLIND_EXTRACTION: str = "ślepa"
+NON_BLIND_EXTRACTION: str = "nieślepa"
 MISSING_VALUE: str = "—"
+THOUSANDS_MIN: int = 10_000
+# Twarda spacja: liczba z odstępem tysięcy nie łamie się między wierszami chipu ani stopki.
+THOUSANDS_SEPARATOR: str = " "
+PARAMS_DISPLAY_SEPARATOR: str = ", "
+CASCADE_DISPLAY_SEPARATOR: str = " + "
+CITATION_TWO_AUTHORS: str = " i "
+CITATION_ET_AL: str = " i in."
+NO_ATTACK_HELP: str = f"Wariant `{metrics.NO_ATTACK}`: ekstrakcja z obrazu ze znakiem, bez ataku."
+PAYLOAD_MODE_HELP: str = (
+    f"`{engine.PAYLOAD_LOGO}` – bity z binaryzacji pliku logo w rozmiarze profilu; "
+    f"`{engine.PAYLOAD_RANDOM}` – bity pseudolosowe z ziarna i nazwy obrazu nośnego."
+)
+PAYLOAD_SEED_HELP: str = (
+    f"Ziarno generatora bitów trybu `{engine.PAYLOAD_RANDOM}`; ten sam obraz nośny i to samo ziarno dają ten sam ładunek."
+)
+CROP_MODE_HELP: str = (
+    "Fragment zaznaczony myszą staje się nowym obrazem 512x512; bez obszaru atak zeruje brzeg obrazu "
+    "(wariant fraction, 01_PROJECT_ASSUMPTIONS.md §4.3)."
+)
+RANGE_BOUND_HELP: Mapping[str, str] = {
+    "start": "Pierwsza wartość parametru w zakresie.",
+    "stop": "Ostatnia wartość parametru (włącznie, gdy wypada na krok).",
+    "step": "Odstęp kolejnych wartości zakresu.",
+}
 PASSED_COLUMN: str = "passed"
+PLUGIN_COLUMN: str = "plugin"
 PAYLOAD_MODES: tuple[str, ...] = (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)
 RESULTS_CACHE_ENTRIES: int = 8
 
@@ -144,7 +177,8 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
 PluginRequest = tuple[str, dict[str, Any]]
 AttackCascade = list[tuple[str, dict[str, Any]]]
 RegionValues = tuple[int, int, int, int]
-Badge = tuple[str, str]
+Badge = tuple[str, str] | tuple[str, str, str | None]
+ParamHelpRow = tuple[str, Any, str]
 
 
 @dataclass(frozen=True)
@@ -289,10 +323,102 @@ def source_control(key: str) -> str:
 
 
 def badge_row(badges: Sequence[Badge]) -> None:
-    """Rząd chipów ``st.badge`` (tekst, kolor) w jednej linii (``gui.md`` §4)."""
+    """Rząd chipów ``st.badge`` (tekst, kolor, opcjonalny dymek ``help``) w jednej linii (``gui.md`` §4, §6)."""
     with st.container(horizontal=True):
-        for label, color in badges:
-            st.badge(label, color=color)
+        for label, color, *help_text in badges:
+            st.badge(label, color=color, help=help_text[0] if help_text else None)
+
+
+def plugin_label(key: str) -> str:
+    """Nazwa algorytmu w widokach (``gui.md`` §4): ``PLUGIN_CONFIG["name"]``; wtyczka spoza rejestru – klucz wielkimi literami."""
+    info = _plugin_registry().get(key)
+    return str(info.config["name"]) if info is not None else key.upper()
+
+
+def short_citation(source: Mapping[str, Any]) -> str:
+    """Cytat skrócony ``source`` (``gui.md`` §6): „Singh, 2017”, „Kundur i Hatzinakos, 1998”, „Chang i in., 2007”."""
+    surnames = [_surname(str(author)) for author in source["authors"]]
+    if len(surnames) == 1:
+        authors = surnames[0]
+    elif len(surnames) == 2:
+        authors = CITATION_TWO_AUTHORS.join(surnames)
+    else:
+        authors = f"{surnames[0]}{CITATION_ET_AL}"
+    return f"{authors}, {source['year']}"
+
+
+def plugin_chip(key: str) -> Badge:
+    """Chip algorytmu (``blue``) z dymkiem „<cytat skrócony>: <summary>.” (``gui.md`` §6)."""
+    info = _plugin_registry().get(key)
+    if info is None:
+        return plugin_label(key), "blue"
+    return plugin_label(key), "blue", f"{short_citation(info.config['source'])}: {info.description}."
+
+
+def plugin_badges(key: str, params: Mapping[str, Any]) -> list[Badge]:
+    """Chip algorytmu i chip parametrów ``nazwa=wartość, …`` z opisem każdego parametru w dymku (``gui.md`` §4)."""
+    badges = [plugin_chip(key)]
+    if params:
+        badges.append((format_plugin_params(key, params), "gray", plugin_params_help(key, params)))
+    return badges
+
+
+def plugin_params(key: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """``params`` w kolejności deklaracji ``PLUGIN_CONFIG["params"]`` (kolejność kontrolek).
+
+    ``results.csv`` i nazwy plików przechowują ``params`` z kluczami posortowanymi (``storage_mgr.canonical_json``),
+    więc bez tego porządku ten sam chip miałby w różnych widokach inną kolejność parametrów.
+    """
+    declared = [name for name in _plugin_schema(key) if name in params]
+    return {name: params[name] for name in [*declared, *(name for name in params if name not in declared)]}
+
+
+def format_plugin_params(key: str, params: Mapping[str, Any]) -> str:
+    """Parametry wtyczki do wyświetlenia w kolejności deklaracji: ``nazwa=wartość, nazwa=wartość``."""
+    return format_params(plugin_params(key, params))
+
+
+def plugin_params_help(key: str, params: Mapping[str, Any]) -> str:
+    """Dymek chipu parametrów wtyczki: ``symbol (nazwa) = wartość – opis`` z ``PLUGIN_CONFIG["params"]``."""
+    schema = _plugin_schema(key)
+    rows = [
+        (plugin_param_label(name, schema.get(name, {})), value, str(schema.get(name, {}).get("description", "")))
+        for name, value in plugin_params(key, params).items()
+    ]
+    return params_help(rows)
+
+
+def attack_params_help(name: str, params: Mapping[str, Any]) -> str:
+    """Dymek parametrów kroku ataku: ``nazwa = wartość – opis`` z ``attack_mgr.PARAM_INFO``."""
+    texts = attack_mgr.PARAM_INFO.get(name, {})
+    return params_help(
+        [(param, value, texts[param].description if param in texts else "") for param, value in params.items()]
+    )
+
+
+def params_help(rows: Sequence[ParamHelpRow]) -> str:
+    """Treść dymku parametrów (``gui.md`` §4): lista Markdown z wierszem ``etykieta = wartość – opis`` na parametr."""
+    return "\n".join(
+        f"- {label} = {format_value(value)}" + (f" – {description}" if description else "")
+        for label, value, description in rows
+    )
+
+
+def attack_chip(cascade: AttackCascade) -> Badge:
+    """Chip ataku ``nazwa(param=wartość, …)``, kroki kaskady połączone `` + ``, z opisami parametrów w dymku.
+
+    Pusta kaskada to wariant ``none`` (ekstrakcja z obrazu ze znakiem).
+    """
+    if not cascade:
+        return metrics.NO_ATTACK, "gray", NO_ATTACK_HELP
+    if len(cascade) == 1:
+        name, params = cascade[0]
+        return cascade_label(cascade), "gray", attack_params_help(name, params)
+    sections = [
+        f"{step_role(position, name)}\n\n{attack_params_help(name, params)}"
+        for position, (name, params) in enumerate(cascade, start=1)
+    ]
+    return cascade_label(cascade), "gray", "\n\n".join(sections)
 
 
 def details(lines: Sequence[str]) -> None:
@@ -422,6 +548,15 @@ def explorer_open_images(title: str, multiple: bool = True) -> list[Path]:
             single = filedialog.askopenfilename(parent=root, title=title, filetypes=EXPLORER_IMAGE_FILETYPES)
             selected = (single,) if single else ()
     return [Path(path) for path in selected]
+
+
+def explorer_open_plugin(title: str) -> Path | None:
+    """Okno Eksploratora „Otwórz” z filtrem ``*.py`` (wtyczka użytkownika, ``plugin.md`` §7); anulowanie → ``None``."""
+    with _explorer_root() as root:
+        if root is None:
+            return None
+        selected = filedialog.askopenfilename(parent=root, title=title, filetypes=EXPLORER_PLUGIN_FILETYPES)
+    return Path(selected) if selected else None
 
 
 def explorer_save_file(title: str, initial_name: str, filetypes: Sequence[tuple[str, str]]) -> Path | None:
@@ -648,8 +783,13 @@ def extracted_file(row: Mapping[str, Any]) -> Path:
 
 
 def attack_label(row: Mapping[str, Any]) -> str:
-    """Atak wiersza wyników z parametrami w składni ``--attack`` CLI albo ``none``."""
-    return format_cascade(row_cascade(row)) or metrics.NO_ATTACK
+    """Atak wiersza wyników do wyświetlenia (``cascade_label``) albo ``none``."""
+    return cascade_label(row_cascade(row)) or metrics.NO_ATTACK
+
+
+def cascade_label(cascade: AttackCascade) -> str:
+    """Kaskada do wyświetlenia (``gui.md`` §4): ``jpeg(quality=50) + median(kernel=3)``; pusta – pusty napis."""
+    return CASCADE_DISPLAY_SEPARATOR.join(step_chip(name, params) for name, params in cascade)
 
 
 def find_result_row(
@@ -672,13 +812,22 @@ def find_result_row(
 
 
 def format_params(params: Mapping[str, Any]) -> str:
-    """Parametry w składni CLI: ``nazwa=wartość,nazwa=wartość``."""
-    return ",".join(f"{name}={value}" for name, value in params.items())
+    """Parametry do wyświetlenia (``gui.md`` §4): ``nazwa=wartość, nazwa=wartość``."""
+    return PARAMS_DISPLAY_SEPARATOR.join(f"{name}={format_value(value)}" for name, value in params.items())
+
+
+def format_value(value: Any) -> str:
+    """Wartość do wyświetlenia: liczba całkowita ≥ 10 000 z odstępem tysięcy (``gui.md`` §4), pozostałe bez zmian."""
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= THOUSANDS_MIN:
+        return f"{value:,}".replace(",", THOUSANDS_SEPARATOR)
+    return str(value)
 
 
 def format_cascade(cascade: AttackCascade) -> str:
-    """Kaskada w składni ``--attack`` CLI: ``jpeg:quality=50+median:kernel=3``."""
-    return storage_mgr.CASCADE_SEPARATOR.join(f"{name}:{format_params(params)}" for name, params in cascade)
+    """Kaskada w składni ``--attack`` CLI, bez spacji: ``jpeg:quality=50+median:kernel=3``."""
+    return storage_mgr.CASCADE_SEPARATOR.join(
+        f"{name}{engine.ATTACK_NAME_SEPARATOR}{_cli_params(params)}" for name, params in cascade
+    )
 
 
 def format_payload(payload: Mapping[str, Any]) -> str:
@@ -705,10 +854,21 @@ def yes_no(value: Any) -> str:
     return YES if value else NO
 
 
+def extraction_kind(info: engine.PluginInfo) -> str:
+    """Rodzaj ekstrakcji wtyczki: ``ślepa`` albo ``nieślepa`` (wymaga obrazu oryginalnego)."""
+    return BLIND_EXTRACTION if info.is_blind else NON_BLIND_EXTRACTION
+
+
 def profile_label(name: str) -> str:
     """Opis profilu ładunku z ``payload_mgr.PROFILES``."""
     profile = payload_mgr.PROFILES[name]
     return f"{name} – {profile.n_bits} bitów, logo {profile.side}x{profile.side} px"
+
+
+def profile_help() -> str:
+    """Dymek wyboru profilu: liczba bitów i wymiary logo każdego profilu z ``payload_mgr.PROFILES``."""
+    profiles = "; ".join(profile_label(name) for name in payload_mgr.PROFILES)
+    return f"Długość ładunku znaku: {profiles}. Algorytm musi deklarować profil w supported_profiles."
 
 
 def profile_control(key: str) -> str:
@@ -720,24 +880,38 @@ def profile_control(key: str) -> str:
         index=names.index(engine.DEFAULT_PROFILE),
         format_func=profile_label,
         horizontal=True,
+        help=profile_help(),
         key=key,
+    )
+
+
+def payload_mode_control(key: str, default_mode: str = engine.PAYLOAD_LOGO) -> str:
+    """Wybór trybu ładunku ``logo`` / ``random`` z opisem w dymku."""
+    return st.radio(
+        "Tryb ładunku",
+        PAYLOAD_MODES,
+        index=PAYLOAD_MODES.index(default_mode),
+        horizontal=True,
+        help=PAYLOAD_MODE_HELP,
+        key=key,
+    )
+
+
+def payload_seed_control(label: str, key: str) -> int:
+    """Ziarno trybu ``random`` (pole liczbowe ≥ 0) z opisem w dymku."""
+    return int(
+        st.number_input(
+            label, min_value=0, value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, help=PAYLOAD_SEED_HELP, key=key
+        )
     )
 
 
 def payload_controls(key_prefix: str, default_mode: str = engine.PAYLOAD_LOGO) -> PayloadSettings:
     """Profil, tryb ładunku i ziarno trybu ``random`` (kontrolki formularza)."""
     profile = profile_control(f"{key_prefix}-profile")
-    mode = st.radio(
-        "Tryb ładunku",
-        PAYLOAD_MODES,
-        index=PAYLOAD_MODES.index(default_mode),
-        horizontal=True,
-        key=f"{key_prefix}-payload",
-    )
-    seed = st.number_input(
-        "Ziarno trybu random (seed)", value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, key=f"{key_prefix}-seed"
-    )
-    return PayloadSettings(profile, mode, int(seed))
+    mode = payload_mode_control(f"{key_prefix}-payload", default_mode)
+    seed = payload_seed_control("Ziarno trybu random (seed)", f"{key_prefix}-seed")
+    return PayloadSettings(profile, mode, seed)
 
 
 def dataset_folder_control(key: str) -> Path | None:
@@ -837,7 +1011,7 @@ def fixed_params_badges(info: engine.PluginInfo) -> None:
     st.caption("Parametry stałe (wartości domyślne)")
     with st.container(horizontal=True):
         for name, spec in fixed.items():
-            st.badge(f"{name}={spec['default']}", color="gray", help=spec.get("description"))
+            st.badge(f"{name}={format_value(spec['default'])}", color="gray", help=spec.get("description"))
 
 
 def queue_entries(key_prefix: str) -> list[QueueEntry]:
@@ -853,7 +1027,7 @@ def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: st
     """
     choice_column, add_column = st.columns([2, 1], vertical_alignment="bottom")
     with choice_column:
-        choice = st.selectbox("Algorytm", list(plugins), key=f"{key_prefix}-queue-choice")
+        choice = st.selectbox("Algorytm", list(plugins), format_func=plugin_label, key=f"{key_prefix}-queue-choice")
     with add_column:
         st.button(
             "Dodaj do kolejki",
@@ -869,7 +1043,7 @@ def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: st
         st.caption("Kolejka jest pusta: wybierz algorytm i kliknij „Dodaj do kolejki”.")
     for number, entry in enumerate(entries, start=1):
         label_column, remove_column = st.columns([2, 1], vertical_alignment="center")
-        label_column.markdown(f"**#{number}** · `{entry.plugin}`")
+        label_column.markdown(f"**#{number} · {plugin_label(entry.plugin)}**")
         remove_column.button(
             "Usuń",
             key=f"{key_prefix}-queue-remove-{entry.entry_id}",
@@ -886,7 +1060,7 @@ def plugin_queue_tiles(
 ) -> list[PluginRequest]:
     """Siatka kafelków wpisów kolejki (wewnątrz ``st.form``, ``gui.md`` §6) jako lista ``(klucz, params)``.
 
-    Kafelek wpisu: nagłówek ``#n · wtyczka · nazwa z PLUGIN_CONFIG``, kontrolki parametrów
+    Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, kontrolki parametrów
     sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>`` i chipy parametrów stałych.
     """
     numbered = list(enumerate(entries, start=1))
@@ -896,10 +1070,22 @@ def plugin_queue_tiles(
         for column, (number, entry) in zip(st.columns(QUEUE_GRID_COLUMNS), row):
             info = plugins[entry.plugin]
             with column, tile(TILE_INPUT, f"{key_prefix}-entry-{entry.entry_id}", fill_row=True):
-                st.markdown(f"**#{number} · {entry.plugin} · {info.config['name']}**")
-                st.caption(f"Pojemność {info.max_capacity_bits} bit · ślepa: {yes_no(info.is_blind)}")
+                st.markdown(f"**#{number} · {plugin_title(info)}**")
+                st.caption(plugin_footer(info))
                 requests.append((entry.plugin, plugin_params_controls(info, _entry_key_prefix(key_prefix, entry))))
     return requests
+
+
+def plugin_title(info: engine.PluginInfo) -> str:
+    """Tytuł kafelka algorytmu: ``<name> · <cytat skrócony>`` (np. „DCT · Chang i in., 2007”)."""
+    return f"{plugin_label(info.key)} · {short_citation(info.config['source'])}"
+
+
+def plugin_footer(info: engine.PluginInfo) -> str:
+    """Pojemność z jednostką w etykiecie i rodzaj ekstrakcji: „Pojemność [bit] `8192` · Ekstrakcja `ślepa`”."""
+    return (
+        f"Pojemność [bit] `{format_value(info.max_capacity_bits)}` · Ekstrakcja `{extraction_kind(info)}`"
+    )
 
 
 def queue_distinct(requests: Sequence[PluginRequest]) -> bool:
@@ -912,8 +1098,9 @@ def queue_distinct(requests: Sequence[PluginRequest]) -> bool:
     groups = _duplicate_groups(requests)
     for numbers in groups:
         listed = ", ".join(f"#{number}" for number in numbers)
+        name = plugin_label(requests[numbers[0] - 1][0])
         st.info(
-            f"Wpisy {listed} ({requests[numbers[0] - 1][0]}) mają identyczne parametry – silnik wykonałby jedną "
+            f"Wpisy {listed} ({name}) mają identyczne parametry – silnik wykonałby jedną "
             "gałąź. Zmień parametr jednego z wpisów albo usuń wpis."
         )
     return not groups
@@ -939,13 +1126,14 @@ def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
 
     ``int`` → suwak o kroku 1, ``kernel`` → suwak o kroku 2 (wartości nieparzyste), ``float`` → suwak
     o kroku 0.01 dla zakresu o długości ≤ 1 i 0.1 dla pozostałych, ``seed`` → pole liczbowe,
-    ``bool`` → pole wyboru. Wartość ``float`` jest zaokrąglana do kroku suwaka.
+    ``bool`` → pole wyboru. Wartość ``float`` jest zaokrąglana do kroku suwaka. Etykieta
+    ``<etykieta> (nazwa)`` i opis w dymku pochodzą z ``attack_mgr.PARAM_INFO`` (``gui.md`` §6).
     """
-    label = f"{attack}.{name}"
+    label, description = attack_param_texts(attack, name)
     if isinstance(default, bool):
-        return st.checkbox(label, value=default, key=key)
+        return st.checkbox(label, value=default, help=description, key=key)
     low, high = attack_mgr.PARAM_RANGES[attack][name]
-    range_help = f"Zakres {low} … {high} (attack_mgr.PARAM_RANGES)."
+    range_help = f"{description} Zakres {format_value(low)} … {format_value(high)}."
     if name == SEED_PARAM:
         return int(
             st.number_input(
@@ -969,6 +1157,14 @@ def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
         key=key,
     )
     return round(value, decimals)
+
+
+def attack_param_texts(attack: str, name: str) -> tuple[str, str]:
+    """Etykieta kontrolki ``<etykieta> (nazwa)`` i opis parametru ataku z ``attack_mgr.PARAM_INFO``."""
+    info = attack_mgr.PARAM_INFO.get(attack, {}).get(name)
+    if info is None:
+        return name, ""
+    return f"{info.label} ({name})", info.description
 
 
 def attack_float_decimals(low: float, high: float) -> int:
@@ -1045,7 +1241,7 @@ def step_role(position: int, name: str) -> str:
 
 def step_chip(name: str, params: Mapping[str, Any]) -> str:
     """Chip kroku na liście kaskad: ``nazwa(param=wartość, …)`` (``gui.md`` §6)."""
-    return f"{name}({', '.join(f'{param}={value}' for param, value in params.items())})"
+    return f"{name}({format_params(params)})"
 
 
 def attack_list_control(key_prefix: str, preview: PreviewSource | None) -> list[AttackCascade]:
@@ -1150,6 +1346,7 @@ def attack_range_bounds_control(target: RangeTarget, key: str) -> str:
         "step": (unit, max(span, unit)),
     }
     values: list[int | float] = []
+    domain = f"Dziedzina {target.attack}.{target.param}: {format_value(cast(target.low))} … {format_value(cast(target.high))}."
     for column, name, default in zip(st.columns(len(RANGE_BOUNDS)), RANGE_BOUNDS, _range_defaults(target), strict=True):
         low, high = bounds[name]
         with column:
@@ -1160,6 +1357,7 @@ def attack_range_bounds_control(target: RangeTarget, key: str) -> str:
                 value=default,
                 step=unit,
                 format=None if target.is_int else f"%.{decimals}f",
+                help=f"{RANGE_BOUND_HELP[name]} {domain}",
                 key=f"{key}-{target.key}-{name}",
             )
         values.append(int(value) if target.is_int else round(float(value), decimals))
@@ -1204,8 +1402,13 @@ def session_caption(manifest: Mapping[str, Any]) -> None:
     created = str(manifest.get("created", "")).replace("T", " ")
     images = manifest_image_names(manifest)
     shown = ", ".join(images[:SESSION_CAPTION_IMAGES]) + ("…" if len(images) > SESSION_CAPTION_IMAGES else "")
-    plugins = ", ".join(Path(plugin["path"]).name.removesuffix(engine.PLUGIN_FILE_SUFFIX) for plugin in manifest["plugins"])
-    st.caption(f"Bieżąca sesja z {created} · obrazy ({len(images)}): {shown} · wtyczki: {plugins or 'brak'}")
+    plugins = ", ".join(plugin_label(manifest_plugin_key(plugin)) for plugin in manifest["plugins"])
+    st.caption(f"Bieżąca sesja z {created} · obrazy ({len(images)}): {shown} · algorytmy: {plugins or 'brak'}")
+
+
+def manifest_plugin_key(plugin: Mapping[str, Any]) -> str:
+    """Klucz wtyczki wpisu ``plugins`` manifestu (nazwa pliku bez ``_plugin.py``), także dla wtyczki usuniętej."""
+    return Path(plugin["path"]).name.removesuffix(engine.PLUGIN_FILE_SUFFIX)
 
 
 def plain_text(text: str) -> str:
@@ -1239,13 +1442,23 @@ def stage_errors(errors: Sequence[str]) -> None:
 
 
 def results_table(results: pd.DataFrame) -> None:
-    """Tabela ``results.csv``: nazwy kolumn bez tłumaczenia, liczby według ``metrics.METRIC_DECIMALS``."""
-    display = results.assign(**{PASSED_COLUMN: results[PASSED_COLUMN].map(yes_no)})
+    """Tabela ``results.csv``: nazwy kolumn bez tłumaczenia, liczby według ``metrics.METRIC_DECIMALS``.
+
+    Kolumna ``plugin`` pokazuje nazwę algorytmu (``plugin_label``); dane ``results.csv`` pozostają bez zmian.
+    """
+    display = results.assign(
+        **{PASSED_COLUMN: results[PASSED_COLUMN].map(yes_no), PLUGIN_COLUMN: plugin_labels(results[PLUGIN_COLUMN])}
+    )
     column_config = {
         column: st.column_config.NumberColumn(column, format=f"%.{decimals}f")
         for column, decimals in metrics.METRIC_DECIMALS.items()
     }
     st.dataframe(display, hide_index=True, column_config=column_config)
+
+
+def plugin_labels(keys: pd.Series) -> pd.Series:
+    """Kolumna kluczy wtyczek jako nazwy algorytmów (``plugin_label``) – wyłącznie do wyświetlenia."""
+    return keys.map(plugin_label)
 
 
 def cached_difference_map(reference: Path, compared: Path) -> np.ndarray | None:
@@ -1372,6 +1585,7 @@ def region_selector(
     initial: RegionValues,
     reset_values: RegionValues,
     reset_label: str = "Kadr środkowy",
+    field_texts: Mapping[str, tuple[str, str]] = IMPORT_REGION_TEXTS,
 ) -> RegionValues:
     """Zaznaczenie obszaru myszą na obrazie i pola ``x``, ``y``, szerokość, wysokość (``gui.md`` §6).
 
@@ -1380,7 +1594,8 @@ def region_selector(
     edytowalne; bieżący obszar z pól jest rysowany na obrazie, więc obrys zawsze odpowiada
     wartościom pól. Przycisk ``reset_label`` wpisuje ``reset_values``. Kontrolki leżą poza
     ``st.form``: zmieniają wyłącznie podgląd w RAM. ``initial`` odtwarza pola, których stan
-    Streamlit usunął, gdy komponent nie był wyświetlany.
+    Streamlit usunął, gdy komponent nie był wyświetlany. ``field_texts`` – etykieta i dymek
+    każdego pola (wczytanie z dysku albo parametry ``cropping`` z ``attack_mgr.PARAM_INFO``).
 
     Returns:
         ``(x, y, width, height)`` w pikselach obrazu.
@@ -1402,10 +1617,11 @@ def region_selector(
     cells = [cell for _ in range(2) for cell in st.columns(2)]
     for cell, name in zip(cells, REGION_FIELDS, strict=True):
         low, high = bounds[name]
+        label, description = field_texts[name]
         with cell:
             values[name] = int(
                 st.number_input(
-                    REGION_LABELS[name], min_value=low, max_value=high, step=1, key=f"{field_prefix}-{name}"
+                    label, min_value=low, max_value=high, step=1, help=description, key=f"{field_prefix}-{name}"
                 )
             )
     return tuple(values[name] for name in REGION_FIELDS)
@@ -1624,7 +1840,9 @@ def _render_cascade_entry(key_prefix: str, index: int, cascade: AttackCascade, e
         st.markdown(f"**{index + 1}.** {kind}")
         for position, (name, params) in enumerate(cascade):
             with st.container(horizontal=True, vertical_alignment="center"):
-                st.badge(f"{position + 1}. {step_chip(name, params)}", color="gray")
+                st.badge(
+                    f"{position + 1}. {step_chip(name, params)}", color="gray", help=attack_params_help(name, params)
+                )
                 st.button(
                     "Edytuj",
                     key=f"{key_prefix}-edit-{index}-{position}",
@@ -1737,6 +1955,7 @@ def _cropping_controls(
         CROP_MODES,
         default=CROP_MODE_REGION if has_region else CROP_MODE_FRACTION,
         required=True,
+        help=CROP_MODE_HELP,
         key=f"{key}-mode",
     )
     oracle_resync = attack_param_control(CROP_ATTACK, CROP_RESYNC_PARAM, bool(values[CROP_RESYNC_PARAM]), f"{key}-{CROP_RESYNC_PARAM}")
@@ -1754,6 +1973,7 @@ def _cropping_controls(
             initial=current if has_region else FULL_REGION,
             reset_values=FULL_REGION,
             reset_label="Cały obraz",
+            field_texts={field: attack_param_texts(CROP_ATTACK, field) for field in REGION_FIELDS},
         )
     return {
         **dict(zip(REGION_FIELDS, region, strict=True)),
@@ -1881,6 +2101,38 @@ def _remove_queue_entry(key_prefix: str, entry_id: int) -> None:
     st.session_state[_queue_key(key_prefix)] = [
         entry for entry in queue_entries(key_prefix) if entry.entry_id != entry_id
     ]
+
+
+@st.cache_resource(show_spinner=False)
+def _plugin_registry() -> dict[str, engine.PluginInfo]:
+    """Rejestr wtyczek do nazw i opisów w widokach; serwer nie przeładowuje modułów (``fileWatcherType = none``)."""
+    return engine.discover_plugins()
+
+
+def refresh_plugin_registry() -> None:
+    """Czyści pamięć rejestru wtyczek po wczytaniu lub usunięciu wtyczki użytkownika (``engine.install_plugin``)."""
+    _plugin_registry.clear()
+
+
+def _plugin_schema(key: str) -> Mapping[str, Mapping[str, Any]]:
+    """``PLUGIN_CONFIG["params"]`` wtyczki z rejestru; wtyczka spoza rejestru – pusty schemat."""
+    info = _plugin_registry().get(key)
+    return info.config["params"] if info is not None else {}
+
+
+def _surname(author: str) -> str:
+    """Nazwisko z zapisu „Inicjały Nazwisko” (``plugin.md`` §1.3): słowa po ostatnim inicjale zakończonym kropką."""
+    words = author.split()
+    initials = [index for index, word in enumerate(words) if word.endswith(".")]
+    start = initials[-1] + 1 if initials and initials[-1] + 1 < len(words) else 0
+    return " ".join(words[start:])
+
+
+def _cli_params(params: Mapping[str, Any]) -> str:
+    """Parametry kroku w składni CLI ``nazwa=wartość,nazwa=wartość`` (``02_ARCHITECTURE.md`` §2)."""
+    return engine.ATTACK_PARAM_SEPARATOR.join(
+        f"{name}{engine.ATTACK_VALUE_SEPARATOR}{value}" for name, value in params.items()
+    )
 
 
 def _stage_file(stage: str, stem: str) -> Path:

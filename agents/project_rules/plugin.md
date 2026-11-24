@@ -5,7 +5,7 @@ Dokument opisuje, jak przenieść algorytm znakowania wodnego opisany w literatu
 Zakres bazowy projektu to rodziny LSB, DCT, DWT, DWT-DCT i DWT-SVD z profilami A i B. Profil C to Dodatek D1, a rodzina DL (HiDDeN) to Dodatek D3 (`aplikacja.md` §2); reguły tych dodatków obowiązują dopiero po ich zleceniu przez użytkownika.
 
 * **`projekt.md`** – szablon kodu pliku wtyczki (sekcje A–C, walidacja, docstringi). Obowiązuje zawsze.
-* **`plugin.md` (ten plik)** – kontrakt plug and play, metodologia przenoszenia algorytmu z artykułu oraz reguły dla rodzin: **DCT, DWT, DWT-DCT, DWT-SVD, DL (HiDDeN)**.
+* **`plugin.md` (ten plik)** – kontrakt plug and play, metodologia przenoszenia algorytmu z artykułu, reguły dla rodzin: **DCT, DWT, DWT-DCT, DWT-SVD, DL (HiDDeN)** oraz instrukcja autora wtyczki wczytywanej z pliku (§7).
 
 W razie sprzeczności rozstrzyga kolejność: `CLAUDE.md` → `plugin.md` → `projekt.md`.
 
@@ -16,17 +16,18 @@ W razie sprzeczności rozstrzyga kolejność: `CLAUDE.md` → `plugin.md` → `p
 ### 1.1. Lokalizacja, nazwa i wykrywanie
 | Rodzina | Katalog | Wzorzec nazwy pliku | Przykład |
 |---|---|---|---|
-| Klasyczne bazowe (plan główny) | `plugins/classic/` | nazwy stałe | `lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py` |
-| Klasyczne dodatkowe (z artykułów) | `plugins/classic/` | `<rodzina>_<autor><rok>_plugin.py` | `dwt_svd_lai2010_plugin.py` |
+| Klasyczne bazowe (plan główny) | `plugins/classic/` | nazwy stałe | `lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py`, `dwt_svd_plugin.py` |
+| Klasyczne dodatkowe (z artykułów) | `plugins/classic/` | `<rodzina>_<autor><rok>_plugin.py` | `dct_koch1995_plugin.py` |
 | Deep Learning | `plugins/deep_learning/` | `<model>_plugin.py` | `hidden_plugin.py` |
+| Wtyczka użytkownika (wczytana z pliku, §7) | `workspace/plugins/` | `<klucz>_plugin.py` | `moj_algorytm_plugin.py` |
 
-Cztery bazowe wtyczki klasyczne z planu głównego (Etapy 2–3 w `CLAUDE.md`) zachowują stałe nazwy: `lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py` i `dwt_dct_plugin.py`. Wzorzec `<rodzina>_<autor><rok>_plugin.py` obowiązuje dla każdej dodatkowej wtyczki implementowanej na podstawie konkretnego artykułu.
+Pięć bazowych wtyczek klasycznych z planu głównego (cele 3–4 w `instrukcje.md`) zachowuje stałe nazwy: `lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py`, `dwt_dct_plugin.py` i `dwt_svd_plugin.py`. Wzorzec `<rodzina>_<autor><rok>_plugin.py` obowiązuje dla każdej dodatkowej wtyczki implementowanej w repozytorium na podstawie konkretnego artykułu.
 
-Silnik wykrywa wtyczki wyłącznie po wzorcu `*_plugin.py`. Dla każdego pliku:
-1. importuje moduł jako `plugins.<podkatalog>.<nazwa>`,
+Klucz wtyczki to nazwa pliku bez `_plugin.py` (małe litery ASCII, cyfry i `_`); jest identyfikatorem w CLI, w nazwach plików sesji i w `results.csv`. Silnik wykrywa wtyczki wyłącznie po wzorcu `*_plugin.py` w `plugins/<podkatalog>/` i w `workspace/plugins/` (§7); powtórzony klucz jest pomijany z wpisem w `app_errors.jsonl` (pierwszeństwo mają wtyczki bazowe). Dla każdego pliku:
+1. importuje moduł jako `plugins.<podkatalog>.<nazwa>` (wtyczkę użytkownika – z pliku, ponownie po zmianie pliku),
 2. odczytuje słownik `PLUGIN_CONFIG` z poziomu modułu,
 3. waliduje nadpisania hiperparametrów względem `PLUGIN_CONFIG["params"]`,
-4. tworzy instancję `WatermarkPlugin(**params)`,
+4. tworzy instancję `WatermarkPlugin(**params)` (klasa dziedziczy po `plugins.base_plugin.BasePlugin`),
 5. wywołuje `embed()` / `extract()` na danych przygotowanych przez `ImageManager` i `PayloadManager`.
 
 Jeden plik = jeden algorytm = jedna klasa `WatermarkPlugin`. Warianty tego samego artykułu różniące się tylko liczbami są hiperparametrami (`params`), a nie osobnymi plikami. Warianty różniące się regułą osadzania lub ślepotą są osobnymi plikami.
@@ -57,9 +58,16 @@ class WatermarkPlugin(BasePlugin):
 ### 1.3. Schemat `PLUGIN_CONFIG`
 ```python
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "DWT-SVD_Blind_QIM",
+    "name": "DWT-SVD",                        # akronim algorytmu w GUI i CLI
     "version": "1.0.0",
-    "author_reference": "Autor et al. (Rok), DOI",
+    "summary": "kwantyzacja QIM największej wartości osobliwej bloków podpasm transformaty falkowej",
+    "source": {
+        "title": "Digital Image Watermarking Using Discrete Wavelet Transform and Singular Value Decomposition",
+        "authors": ["C.-C. Lai", "C.-C. Tsai"],
+        "year": 2010,
+        "venue": "IEEE Transactions on Instrumentation and Measurement 59(11), s. 3060–3063",
+        "identifier": "DOI 10.1109/TIM.2010.2066770",
+    },
     "domain": "DWT-SVD",                      # Spatial | DCT | DWT | DWT-DCT | DWT-SVD | DL
     "supported_colorspaces": ["Grayscale"],   # ["Grayscale"] (kanał Y) lub ["RGB"]
     "supported_profiles": ["Profile_A", "Profile_B"],
@@ -75,13 +83,20 @@ PLUGIN_CONFIG: dict[str, Any] = {
 }
 ```
 
+Klucze wymagane: `name`, `summary`, `source`, `domain`, `supported_colorspaces`, `supported_profiles`, `max_capacity_bits`, `is_blind`, `requires_gpu`, `params`; bez któregokolwiek silnik pomija wtyczkę, a `test.py` i `test_plugin.py` ją odrzucają. `version` jest opcjonalny.
+
 | Klucz | Reguła |
 |---|---|
+| `name` | Krótka nazwa algorytmu w GUI i CLI: akronim wielkimi literami (`LSB`, `DCT`, `DWT`, `DWT-DCT`, `DWT-SVD`); wyjątek – nazwa własna z artykułu (np. `HiDDeN`). Bez nazwisk i roku – te niesie `source`. Unikalna wśród wszystkich wtyczek bez rozróżniania wielkości liter (drugi algorytm rodziny DCT to np. `DCT-QIM`, nie `DCT`). |
+| `version` | Opcjonalny: wersja implementacji `MAJOR.MINOR.PATCH`; nie wpływa na wyniki. |
+| `summary` | Fraza opisu działania pisana małą literą, bez akronimu `name`, nazwisk i kropki końcowej; kończy zdanie kafelka algorytmu (`gui.md` §7.1) i jest polem `PluginInfo.description`. |
+| `source` | Słownik źródła naukowego – te same dane co linia „Źródło naukowe” docstringu modułu: `title` (tytuł pracy), `authors` (lista `"Inicjały Nazwisko"`, np. `"C.-C. Lai"`; inicjały zakończone kropką), `year` (`int`), `venue` (czasopismo lub konferencja z tomem i stronami), `identifier` (`DOI …`, `arXiv:…` albo `ISBN …`), opcjonalnie `note` (np. pochodzenie wag sieci). |
 | `domain` | Jedna z wartości: `Spatial`, `DCT`, `DWT`, `DWT-DCT`, `DWT-SVD`, `DL`. |
 | `supported_colorspaces` | Pierwszy element decyduje o pomoście: `"Grayscale"` → wtyczka dostaje kanał Y, `"RGB"` → pełny obraz. |
-| `supported_profiles` | Deklaruj profil tylko wtedy, gdy jego długość mieści się w `max_capacity_bits` (A = 1024, B = 4096, C = 32 768). |
+| `supported_profiles` | Niepusta lista nazw z `payload_mgr.PROFILES` (`Profile_A`, `Profile_B`; `Profile_C` po Dodatku D1). Deklaruj profil tylko wtedy, gdy jego długość mieści się w `max_capacity_bits` (A = 1024, B = 4096, C = 32 768). |
 | `max_capacity_bits` | Pojemność przy domyślnych `params` dla obrazu 512x512, policzona według sekcji 4. |
 | `is_blind` | `False` wyłącznie, gdy reguła ekstrakcji z artykułu wymaga oryginału (sekcja 1.4). |
+| `requires_gpu` | `True` wyłącznie, gdy wtyczka nie działa na CPU; metody klasyczne `False`. |
 | `params` | Słownik `nazwa → wpis` według tabeli poniżej; kolejność wpisów jest kolejnością kontrolek w GUI. |
 
 **Cel pola `params`:** silnik i GUI mogą stroić siłę osadzania (np. `alpha`, `delta`, `k`) tak, aby porównywać algorytmy przy wspólnym poziomie niewidoczności (np. PSNR ≈ 40 dB) oraz ten sam algorytm przy różnych parametrach. Parametr siły musi wpływać na zniekształcenie monotonicznie i być opisany w `description`.
@@ -259,11 +274,12 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
    * dla wtyczek ślepych – niezależność wyniku od `reference_image`; dla nieślepych – przekazanie referencji oraz `ValueError` przy `reference_image=None`,
    * BER bez ataku (domyślnie ≤ 0.01; cel: 0),
    * metryki informacyjne: PSNR i SSIM (RGB), NCC oraz BER po ścieżce aplikacji (scalenie Y do RGB i ponowne rozdzielenie).
-2. Kalibracja siły (wyłącznie profil A): `python test.py --plugin ... --profile A --param <nazwa>=<wartość> --psnr-range 39 41`; opcja `--psnr-range` zamienia PSNR (RGB) i SSIM (RGB) z metryk w kontrole. Wartość domyślna parametru siły daje na `src/example.png` dla profilu A **PSNR 40 ± 1 dB** (RGB) przy **SSIM ≥ 0.95** (`01_PROJECT_ASSUMPTIONS.md` §4.4); nie dotyczy LSB. Progi jakości nie obowiązują profilu B: ta sama siła osadza w nim 4× więcej bitów, co obniża PSNR o ok. 6 dB (np. DCT: 34,37 dB, SSIM 0,930), a PSNR i SSIM profilu B są metrykami raportowanymi. Zbiorczo: `python agents/tool/check_plugins.py --calibration` (kontrole jakości tylko w przebiegach profilu A).
+2. Pełny zestaw kontroli jednym poleceniem: `python test_plugin.py --plugin <plik>` – skan statyczny, rejestr, `test.py` dla każdego zadeklarowanego profilu, walidacja `params` w `__init__()` i potok silnika z 8 atakami (§7). Obowiązkowy dla wtyczki użytkownika; wtyczki klasyczne i szablon `plugins/plugin_template.py` (w kopii `<klucz>_plugin.py`) kończą go kodem 0. Wtyczka bazowa HiDDeN go nie przechodzi, bo wczytuje wagi (wyjątek z §4.6).
+3. Kalibracja siły (wyłącznie profil A): `python test.py --plugin ... --profile A --param <nazwa>=<wartość> --psnr-range 39 41`; opcja `--psnr-range` zamienia PSNR (RGB) i SSIM (RGB) z metryk w kontrole. Wartość domyślna parametru siły daje na `src/example.png` dla profilu A **PSNR 40 ± 1 dB** (RGB) przy **SSIM ≥ 0.95** (`01_PROJECT_ASSUMPTIONS.md` §4.4); nie dotyczy LSB. Progi jakości nie obowiązują profilu B: ta sama siła osadza w nim 4× więcej bitów, co obniża PSNR o ok. 6 dB (np. DCT: 34,37 dB, SSIM 0,930), a PSNR i SSIM profilu B są metrykami raportowanymi. Zbiorczo: `python agents/tool/check_plugins.py --calibration` (kontrole jakości tylko w przebiegach profilu A).
 
 `test.py` liczy BER w kanale Y z pominięciem scalenia do RGB, więc jest kontrolą kontraktu, a nie wynikiem pracy. BER w silniku może być nieznacznie wyższy (`01_PROJECT_ASSUMPTIONS.md` §2).
-3. `pre-commit run --all-files` → wszystkie hooki `Passed`.
-4. Wpis w `logs/dev_journal.md`, jeśli w trakcie wystąpił nieoczywisty problem numeryczny.
+4. `pre-commit run --all-files` → wszystkie hooki `Passed`.
+5. Wpis w `logs/dev_journal.md`, jeśli w trakcie wystąpił nieoczywisty problem numeryczny.
 
 ---
 
@@ -280,3 +296,39 @@ Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie
 | `print`, logowanie, `open`, `cv2.imread/imwrite`, import GUI | Łamie izolację Zero I/O (wyjątek: `torch.load` w `__init__()` wtyczki DL). |
 | Ładowanie wag w `embed()` / `extract()`, inferencja bez `torch.no_grad()` | Narzut I/O i wyciek pamięci VRAM w pętli benchmarku. |
 | Zmiana rozmiaru obrazu lub przestrzeni barw wewnątrz wtyczki | To zadanie `ImageManager`; wtyczka dostaje gotowe dane. |
+
+Antywzorce I/O, konsoli i globalnej losowości wykrywa bez wykonania kodu skan statyczny `test_plugin.py` (§7); stan między `embed()` a `extract()`, korzystanie z `reference_image` przez wtyczkę ślepą i rozjazd `params` z `__init__()` – kontrole `test.py` (§5). Dane pomocnicze z ładunku i zmianę rozmiaru wewnątrz wtyczki sprawdza przegląd kodu.
+
+---
+
+## 7. Wtyczka Użytkownika (Ładowanie z Pliku)
+
+Własny algorytm dodaje się bez zmiany repozytorium: plik wskazany przyciskiem „Załaduj swój algorytm” w `Home` (`gui.md` §7.1) albo komendą `python -m cli.cli_app import --plugin <plik>` przechodzi automatyczne testy `test_plugin.py` i po ich zaliczeniu trafia do `workspace/plugins/` (`02_ARCHITECTURE.md` §3, reguła 9). Obowiązują wszystkie reguły §1–§6; ten rozdział zbiera je w kolejności pracy autora.
+
+**Kroki autora:**
+1. Skopiuj szablon `plugins/plugin_template.py` jako `<klucz>_plugin.py`; klucz: małe litery ASCII, cyfry i `_`, na początku litera, różny od kluczy wtyczek bazowych (`lsb`, `dct`, `dwt`, `dwt_dct`, `dwt_svd`, `hidden`). Szablon to działający przykład (QIM średniej bloku 8x8, `projekt.md` §4), który przechodzi wszystkie testy.
+2. Zastąp docstring modułu według §2 krok 7 i `projekt.md` §3: źródło, domena, typ ekstrakcji, mapowanie równań na metody `_nazwa_kroku`, „Odstępstwa od artykułu”.
+3. Wypełnij `PLUGIN_CONFIG` według §1.3: unikalne `name`, `summary`, `source`, `params` z co najmniej jednym parametrem `tunable=True` i wartościami domyślnymi identycznymi z `__init__()`, `max_capacity_bits` i `supported_profiles` według §4.1.
+4. Zaimplementuj kroki algorytmu; zachowaj sygnatury z §1.2, walidację obrazu, ładunku i parametrów (`ValueError` dla wartości spoza `min`/`max`/`choices`), dopełnienie zerami powyżej pojemności i końcowe `np.clip(np.round(img), 0, 255).astype(np.uint8)`. Dla `"RGB"` obraz ma kształt `(512, 512, 3)`; dla `is_blind=False` – §1.4.
+5. Skalibruj parametr siły do PSNR 40 ± 1 dB dla profilu A (§5); wartość poza zakresem daje ostrzeżenie, nie odrzucenie.
+6. Sprawdź plik: `python test_plugin.py --plugin <plik>`; kod 0 („WYNIK: PRZYJĘTO”) oznacza, że aplikacja go przyjmie. Następnie wczytaj go w `Home` albo w CLI.
+
+**Ograniczenia** (sprawdzane bez wykonania kodu):
+* Jeden samodzielny plik; importy wyłącznie z listy `ALLOWED_IMPORTS` w `test_plugin.py`: `numpy`, `cv2`, `pywt`, `scipy`, `skimage`, `torch`, `torchvision`, `plugins.base_plugin` oraz `__future__`, `abc`, `collections`, `dataclasses`, `enum`, `functools`, `itertools`, `math`, `numbers`, `typing`. Bez importów względnych.
+* Zero I/O (§6): bez `open`, `print`, `input`, `eval`, `exec`, `compile`, `__import__`, `cv2.imread`/`imwrite`/`imshow`, `np.load`/`save`, `torch.load`/`save`. Wtyczka użytkownika nie wczytuje wag – wyjątek z §4.6 dotyczy wyłącznie wtyczki bazowej HiDDeN.
+* Losowość wyłącznie z `np.random.default_rng(self.seed)` (§3); `np.random.seed`, `np.random.rand` itd. są odrzucane.
+* Skan statyczny wymusza izolację, ale nie jest piaskownicą: import wtyczki wykonuje jej kod z uprawnieniami użytkownika. Wczytuj wyłącznie pliki, którym ufasz.
+
+**Testy przy wczytaniu** (`test_plugin.py` w osobnym procesie, limit `engine.PLUGIN_TEST_TIMEOUT_S` = 600 s; niezaliczona grupa zatrzymuje następne):
+
+| Grupa | Kontrole |
+|---|---|
+| Plik | nazwa `<klucz>_plugin.py`, składnia Pythona w UTF-8 |
+| Skan statyczny | dozwolone importy, brak wywołań I/O i konsoli, brak globalnego generatora `numpy.random`, `PLUGIN_CONFIG` i `WatermarkPlugin` na poziomie modułu |
+| Import i rejestr | import modułu, klucze wymagane z §1.3, dziedziczenie po `BasePlugin`, klucz różny od kluczy wtyczek bazowych, `name` różne od `name` pozostałych wtyczek |
+| Kontrakt | `supported_profiles` z `payload_mgr.PROFILES`; wszystkie kontrole `test.py` (§5) dla każdego zadeklarowanego profilu; `ValueError` z `__init__()` dla wartości spoza `min`/`max`/`choices` każdego parametru |
+| Silnik | wykrycie przez `engine.discover_plugins()` i `engine.run` na `src/example.png` z 8 atakami dla każdego profilu w tymczasowym `workspace/`: bez błędów, wiersz `none` i wiersz każdego ataku w `results.csv` |
+
+Informacyjnie, z ostrzeżeniem i bez odrzucenia (decyzja użytkownika 2026-11-24): PSNR (RGB) profilu A poza 39–41 dB i SSIM < 0,95 dla domen innych niż `Spatial` oraz BER wiersza `none` w silniku powyżej `metrics.BER_MAX_UNATTACKED`.
+
+**Wynik:** wtyczka zaliczona jest kopiowana do `workspace/plugins/<klucz>_plugin.py` i od razu dostępna we wszystkich zakładkach i w CLI (kafelek `Home` z chipem „Użytkownika”); niezaliczona nie jest zapisywana, a GUI i CLI pokazują niezaliczone kontrole ze szczegółami (np. `linia 99: print()`). Ponowne wczytanie pliku o tym samym kluczu zastępuje wtyczkę. Usunięcie: przycisk „Usuń” na kafelku albo `plugins --remove <klucz>`; plik źródłowy pozostaje, a sesje, które używały wtyczki, zachowują wyniki.

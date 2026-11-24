@@ -6,7 +6,8 @@ Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §4.3. Każdy atak to funkcja
 i typie. Ataki losowe są deterministyczne dzięki jawnemu parametrowi ``seed``.
 Kaskada to lista kroków ``(nazwa, parametry)`` wykonywanych po kolei;
 ``cascade_steps`` zwraca obraz po każdym kroku (łańcuch kaskady w GUI).
-Parametry liczbowe są walidowane w ``resolve_params`` według ``PARAM_RANGES``.
+Parametry liczbowe są walidowane w ``resolve_params`` według ``PARAM_RANGES``;
+``PARAM_INFO`` niesie etykietę i opis każdego parametru dla kontrolek GUI.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -30,6 +31,14 @@ class AttackSpec:
 
     function: Callable[..., np.ndarray]
     defaults: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ParamInfo:
+    """Etykieta parametru ataku (z jednostką, jeśli parametr ją ma) i jednozdaniowy opis."""
+
+    label: str
+    description: str
 
 
 SEED_RANGE: tuple[int, int] = (0, 2**31 - 1)
@@ -57,6 +66,100 @@ PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType
     }
 )
 """Domknięte zakresy ``(min, max)`` wszystkich parametrów liczbowych ataków z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
+
+PARAM_INFO: Mapping[str, Mapping[str, ParamInfo]] = MappingProxyType(
+    {
+        "jpeg": MappingProxyType(
+            {
+                "quality": ParamInfo(
+                    "Jakość kompresji",
+                    "Współczynnik jakości kodera JPEG; mniejsza wartość to silniejsza kompresja i większe zniekształcenie.",
+                ),
+            }
+        ),
+        "gaussian_noise": MappingProxyType(
+            {
+                "sigma": ParamInfo(
+                    "Odchylenie szumu [poziomy jasności]",
+                    "Odchylenie standardowe addytywnego szumu N(0, σ²) dodawanego niezależnie do każdego kanału.",
+                ),
+                "seed": ParamInfo("Ziarno generatora", "Ziarno generatora szumu; ta sama wartość daje identyczny atak."),
+            }
+        ),
+        "salt_pepper": MappingProxyType(
+            {
+                "amount": ParamInfo(
+                    "Udział zakłóconych pikseli",
+                    "Ułamek pikseli ustawianych na 0 albo 255 z równym prawdopodobieństwem.",
+                ),
+                "seed": ParamInfo(
+                    "Ziarno generatora", "Ziarno generatora wyboru pikseli; ta sama wartość daje identyczny atak."
+                ),
+            }
+        ),
+        "gaussian_blur": MappingProxyType(
+            {
+                "kernel": ParamInfo(
+                    "Rozmiar jądra [px]",
+                    "Bok kwadratowego jądra rozmycia (wartość nieparzysta); odchylenie gaussianu wynika z rozmiaru jądra.",
+                ),
+            }
+        ),
+        "median": MappingProxyType(
+            {
+                "kernel": ParamInfo(
+                    "Rozmiar okna [px]", "Bok kwadratowego okna filtru medianowego (wartość nieparzysta)."
+                ),
+            }
+        ),
+        "rotation": MappingProxyType(
+            {
+                "angle": ParamInfo(
+                    "Kąt obrotu [°]", "Kąt obrotu wokół środka obrazu; narożniki spoza obrazu wypełnia czerń."
+                ),
+                "oracle_resync": ParamInfo(
+                    "Obrót odwrotny o znany kąt",
+                    "Po obrocie wykonuje obrót odwrotny, co oddziela utratę synchronizacji od strat interpolacji.",
+                ),
+            }
+        ),
+        "scaling": MappingProxyType(
+            {
+                "factor": ParamInfo(
+                    "Współczynnik skali",
+                    "Krotność skalowania przed powrotem do 512x512; wartość poniżej 1 usuwa wysokie częstotliwości.",
+                ),
+            }
+        ),
+        "cropping": MappingProxyType(
+            {
+                "x": ParamInfo(
+                    "Lewa krawędź fragmentu [px]", "Kolumna lewego górnego narożnika fragmentu na siatce 512x512."
+                ),
+                "y": ParamInfo(
+                    "Górna krawędź fragmentu [px]", "Wiersz lewego górnego narożnika fragmentu na siatce 512x512."
+                ),
+                "width": ParamInfo(
+                    "Szerokość fragmentu [px]",
+                    "Szerokość fragmentu; 0 razem z wysokością 0 oznacza wariant `fraction`.",
+                ),
+                "height": ParamInfo(
+                    "Wysokość fragmentu [px]",
+                    "Wysokość fragmentu; 0 razem z szerokością 0 oznacza wariant `fraction`.",
+                ),
+                "oracle_resync": ParamInfo(
+                    "Fragment w pierwotnym położeniu",
+                    "Zostawia fragment w pierwotnym położeniu na wyzerowanym tle zamiast sprowadzać go do 512x512.",
+                ),
+                "fraction": ParamInfo(
+                    "Udział wyzerowanego brzegu",
+                    "Ułamek powierzchni obrazu wyzerowany na brzegu w wariancie bez obszaru.",
+                ),
+            }
+        ),
+    }
+)
+"""Etykieta i opis każdego parametru każdego ataku – jedyne źródło: ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
 
 
 def jpeg(image: np.ndarray, quality: int = 75) -> np.ndarray:

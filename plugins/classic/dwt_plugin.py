@@ -82,9 +82,17 @@ def _coarsest_position_count(level: int) -> int:
 
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "DWT_Kundur1998",
+    "name": "DWT",
     "version": "1.0.0",
-    "author_reference": "Kundur, Hatzinakos (1998), Proc. IEEE ICASSP, DOI 10.1109/ICASSP.1998.678149",
+    "summary": "kwantyzacja środkowego współczynnika trójki szczegółów poziomych, pionowych i diagonalnych "
+               "wielopoziomowej transformaty falkowej",
+    "source": {
+        "title": "Digital watermarking using multiresolution wavelet decomposition",
+        "authors": ["D. Kundur", "D. Hatzinakos"],
+        "year": 1998,
+        "venue": "Proc. IEEE ICASSP 1998, vol. 5, s. 2969–2972",
+        "identifier": "DOI 10.1109/ICASSP.1998.678149",
+    },
     "domain": "DWT",
     "supported_colorspaces": ["Grayscale"],
     "supported_profiles": ["Profile_A", "Profile_B"],

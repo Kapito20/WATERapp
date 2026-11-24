@@ -40,8 +40,8 @@ class EmbeddedBranch:
 
     @property
     def badges(self) -> list[ui.Badge]:
-        """Chipy wtyczki i jej parametrów (``gui.md`` §4)."""
-        return [(self.plugin, "blue"), (ui.format_params(self.params), "gray")]
+        """Chipy algorytmu i jego parametrów z opisami w dymku (``gui.md`` §4)."""
+        return ui.plugin_badges(self.plugin, self.params)
 
 
 @dataclass(frozen=True)
@@ -318,7 +318,7 @@ def _embedded_branches(manifest: Mapping[str, Any]) -> dict[Path, EmbeddedBranch
 
 
 def _branch_label(branch: EmbeddedBranch) -> str:
-    return f"{branch.image_name} · {branch.plugin} · {ui.format_params(branch.params)}"
+    return f"{branch.image_name} · {ui.plugin_label(branch.plugin)} · {ui.format_plugin_params(branch.plugin, branch.params)}"
 
 
 render()

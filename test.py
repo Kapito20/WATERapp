@@ -37,6 +37,7 @@ DEFAULT_LOGO = PROJECT_ROOT / "src" / "logo.png"
 MIN_SSIM = 0.95
 ALLOWED_DOMAINS = ("Spatial", "DCT", "DWT", "DWT-DCT", "DWT-SVD", "DL")
 ALLOWED_COLORSPACES = ("Grayscale", "RGB")
+SOURCE_TEXT_KEYS = ("title", "venue", "identifier")
 
 
 def parse_bool(raw: str) -> bool:
@@ -270,6 +271,30 @@ def config_value_problems(config: dict[str, Any]) -> list[str]:
     for flag in ("is_blind", "requires_gpu"):
         if not isinstance(config.get(flag), bool):
             problems.append(f"{flag}={config.get(flag)!r}: wymagana wartość bool")
+    for text_key in ("name", "summary"):
+        if not is_nonempty_text(config.get(text_key)):
+            problems.append(f"{text_key}={config.get(text_key)!r}: wymagany niepusty napis")
+    problems.extend(f"source: {problem}" for problem in source_problems(config.get("source")))
+    return problems
+
+
+def is_nonempty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def source_problems(source: Any) -> list[str]:
+    """Naruszenia słownika źródła naukowego PLUGIN_CONFIG['source'] (plugin.md §1.3)."""
+    if not isinstance(source, dict):
+        return [f"wymagany słownik z kluczami {list(SOURCE_TEXT_KEYS)}, authors, year"]
+    problems = [f"{key}: wymagany niepusty napis" for key in SOURCE_TEXT_KEYS if not is_nonempty_text(source.get(key))]
+    authors = source.get("authors")
+    if not isinstance(authors, list) or not authors or not all(is_nonempty_text(author) for author in authors):
+        problems.append(f"authors={authors!r}: wymagana niepusta lista niepustych napisów")
+    year = source.get("year")
+    if not isinstance(year, int) or isinstance(year, bool):
+        problems.append(f"year={year!r}: wymagana liczba całkowita")
+    if "note" in source and not is_nonempty_text(source["note"]):
+        problems.append(f"note={source['note']!r}: wymagany niepusty napis")
     return problems
 
 
@@ -326,7 +351,7 @@ def check_declarations(
 
     value_problems = config_value_problems(config)
     report.check(
-        "Dozwolone wartości domain, supported_colorspaces, is_blind, requires_gpu",
+        "Dozwolone wartości name, summary, source, domain, supported_colorspaces, is_blind, requires_gpu",
         not value_problems,
         "; ".join(value_problems),
     )

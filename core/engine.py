@@ -5,6 +5,8 @@ Każdy etap czyta cały katalog etapu poprzedniego w ``workspace/current/`` i za
 wynik do własnego katalogu; ``run()`` i ``benchmark()`` są wyłącznie złożeniem tych
 etapów, a nowa analiza zaczyna się od przeniesienia ``current/`` do ``previous/``.
 ``attack_file()`` i ``extract_file()`` przetwarzają plik własny bez zmiany sesji.
+Wtyczki użytkownika z ``workspace/plugins/`` są wykrywane obok wtyczek bazowych z ``plugins/``;
+``install_plugin()`` przyjmuje plik dopiero po zaliczeniu ``test_plugin.py`` (``plugin.md`` §7).
 Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
 ``workspace/logs/app_errors.jsonl``, a etap przechodzi do następnej kombinacji.
 Błędne dane wejściowe (nieznana wtyczka, parametr, atak, profil) zgłaszają wyjątek
@@ -15,13 +17,17 @@ i ``extract()`` każdej kombinacji, bo etapy są osobnymi wywołaniami (osobnymi
 komendami CLI), a kolumny czasów wypełnia dopiero ``evaluate()``.
 """
 
+import hashlib
 import importlib
-import inspect
-import re
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
 import time
 from decimal import Decimal, InvalidOperation
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -47,8 +53,14 @@ PLUGINS_DIR: Path = PROJECT_ROOT / "plugins"
 PLUGIN_FILE_SUFFIX: str = "_plugin.py"
 PLUGIN_CLASS_NAME: str = "WatermarkPlugin"
 PLUGIN_CONFIG_NAME: str = "PLUGIN_CONFIG"
+USER_PLUGIN_MODULE_PREFIX: str = "waterapp_user_plugin_"
+PLUGIN_TEST_SCRIPT: Path = PROJECT_ROOT / "test_plugin.py"
+PLUGIN_TEST_TIMEOUT_S: int = 600
+PLUGIN_TEST_STDERR_LINES: int = 5
 REQUIRED_CONFIG_KEYS: tuple[str, ...] = (
     "name",
+    "summary",
+    "source",
     "domain",
     "supported_colorspaces",
     "supported_profiles",
@@ -82,9 +94,6 @@ ATTACK_NAME_SEPARATOR: str = ":"
 ATTACK_PARAM_SEPARATOR: str = ","
 ATTACK_VALUE_SEPARATOR: str = "="
 
-PLUGIN_DOC_LABEL: str = "Algorytm:"
-FIRST_SENTENCE_PATTERN: re.Pattern[str] = re.compile(r"^(.+?\.)(?:\s|$)")
-
 RANGE_SEPARATOR: str = ".."
 RANGE_PARTS: int = 3
 MAX_RANGE_VALUES: int = 50
@@ -97,17 +106,21 @@ PathLike = str | Path
 
 @dataclass(frozen=True)
 class PluginInfo:
-    """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG``, klasa i opis.
+    """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG`` i klasa.
 
-    ``description`` to pierwsze zdanie docstringu modułu wtyczki bez etykiety ``Algorytm:``
-    (szablon ``projekt.md``), np. ``Chang-DCT-2007 (ukrywanie w ciągach zer ...).``.
+    ``user`` – wtyczka użytkownika z ``workspace/plugins/`` (``plugin.md`` §7), a nie bazowa z ``plugins/``.
     """
 
     key: str
     path: str
     config: Mapping[str, Any]
     plugin_class: type[BasePlugin]
-    description: str = ""
+    user: bool = False
+
+    @property
+    def description(self) -> str:
+        """Fraza opisu działania ``PLUGIN_CONFIG["summary"]`` (``plugin.md`` §1.3)."""
+        return str(self.config["summary"])
 
     @property
     def is_blind(self) -> bool:
@@ -160,6 +173,38 @@ class PluginEntry:
     def create(self) -> BasePlugin:
         """Nowa instancja ``WatermarkPlugin(**params)``."""
         return self.info.plugin_class(**self.params)
+
+
+@dataclass(frozen=True)
+class PluginCheck:
+    """Jedna kontrola ``test_plugin.py``: grupa, nazwa, wynik i szczegóły niezaliczenia."""
+
+    group: str
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class PluginInstallReport:
+    """Wynik wczytania wtyczki użytkownika: kontrole ``test_plugin.py`` i ścieżka kopii po przyjęciu.
+
+    ``metrics`` i ``warnings`` są informacyjne (np. PSNR poza zakresem kalibracji); o przyjęciu
+    decydują wyłącznie ``checks``.
+    """
+
+    source: Path
+    key: str
+    passed: bool
+    checks: tuple[PluginCheck, ...]
+    metrics: tuple[tuple[str, str], ...] = ()
+    warnings: tuple[str, ...] = ()
+    installed: Path | None = None
+
+    @property
+    def failed_checks(self) -> tuple[PluginCheck, ...]:
+        """Kontrole niezaliczone w kolejności wykonania."""
+        return tuple(check for check in self.checks if not check.passed)
 
 
 @dataclass(frozen=True)
@@ -300,47 +345,107 @@ class _PluginPool:
 
 
 def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
-    """Wykrywa wtyczki ``plugins/<podkatalog>/*_plugin.py`` (``plugin.md`` §1.1).
+    """Wykrywa wtyczki bazowe ``plugins/<podkatalog>/*_plugin.py`` i wtyczki użytkownika ``workspace/plugins/*_plugin.py``.
 
     Wtyczka, której nie da się zaimportować lub której ``PLUGIN_CONFIG`` jest niekompletny,
-    jest pomijana, a błąd trafia do ``app_errors.jsonl``.
+    jest pomijana, a błąd trafia do ``app_errors.jsonl`` (``plugin.md`` §1.1). Powtórzony klucz
+    też: zostaje pierwszy plik w kolejności rejestru (wtyczki bazowe przed wtyczkami użytkownika).
 
     Returns:
-        Słownik klucz → ``PluginInfo`` posortowany po ścieżce pliku.
+        Słownik klucz → ``PluginInfo`` w kolejności rejestru.
     """
     discovered: dict[str, PluginInfo] = {}
-    for path in _plugin_files():
+    first_paths: dict[str, Path] = {}
+    for path in _plugin_files(workspace):
+        key = _plugin_key(path)
+        context = {"stage": "discover", "plugin": _display_path(path)}
+        if key in first_paths:
+            duplicate = ValueError(
+                f"Klucz {key!r} powtarza się: {_display_path(first_paths[key])} i {_display_path(path)}; "
+                "pominięto drugi plik."
+            )
+            storage_mgr.log_error(duplicate, context, workspace)
+            continue
+        first_paths[key] = path
         try:
             info = _load_plugin_file(path)
         except Exception as error:
-            storage_mgr.log_error(error, {"stage": "discover", "plugin": _display_path(path)}, workspace)
+            storage_mgr.log_error(error, context, workspace)
             continue
         discovered[info.key] = info
     return discovered
 
 
-def plugin_keys() -> list[str]:
-    """Klucze wtyczek w kolejności rejestru (posortowane ścieżki plików), bez importu modułów."""
-    return [_plugin_key(path) for path in _plugin_files()]
+def plugin_keys(workspace: Path = WORKSPACE_DIR) -> list[str]:
+    """Klucze wtyczek w kolejności rejestru (bazowe, potem użytkownika), bez importu modułów."""
+    return list(dict.fromkeys(_plugin_key(path) for path in _plugin_files(workspace)))
 
 
-def get_plugin(identifier: str) -> PluginInfo:
-    """Zwraca wtyczkę po kluczu (``dct``) lub ścieżce (``plugins/classic/dct_plugin.py``).
+def builtin_plugin_keys() -> list[str]:
+    """Klucze wtyczek bazowych z ``plugins/<podkatalog>/`` (zastrzeżone dla wtyczek użytkownika)."""
+    return [_plugin_key(path) for path in _builtin_plugin_files()]
+
+
+def get_plugin(identifier: str, workspace: Path = WORKSPACE_DIR) -> PluginInfo:
+    """Zwraca wtyczkę po kluczu (``dct``) lub ścieżce (``plugins/classic/dct_plugin.py``, ``workspace/plugins/…``).
 
     Raises:
         KeyError: Brak wtyczki o tym kluczu.
-        ValueError: Ścieżka spoza ``plugins/<podkatalog>/`` lub niezgodna ze wzorcem ``*_plugin.py``.
+        ValueError: Ścieżka spoza ``plugins/<podkatalog>/`` i ``workspace/plugins/`` lub niezgodna
+            ze wzorcem ``*_plugin.py``.
         FileNotFoundError: Plik wtyczki nie istnieje.
     """
     if identifier.endswith(".py") or "/" in identifier or "\\" in identifier:
-        return _load_plugin_file(_plugin_path_from_identifier(identifier))
-    matches = [path for path in _plugin_files() if _plugin_key(path) == identifier]
+        return _load_plugin_file(_plugin_path_from_identifier(identifier, workspace))
+    matches = [path for path in _plugin_files(workspace) if _plugin_key(path) == identifier]
     if not matches:
-        available = sorted(_plugin_key(path) for path in _plugin_files())
+        available = sorted({_plugin_key(path) for path in _plugin_files(workspace)})
         raise KeyError(f"Nieznana wtyczka {identifier!r}; dostępne: {available}.")
     if len(matches) > 1:
         raise ValueError(f"Klucz {identifier!r} jest niejednoznaczny: {[_display_path(path) for path in matches]}.")
     return _load_plugin_file(matches[0])
+
+
+def install_plugin(source: PathLike, workspace: Path = WORKSPACE_DIR) -> PluginInstallReport:
+    """Wczytuje wtyczkę użytkownika: testy ``test_plugin.py``, a po ich zaliczeniu kopia do ``workspace/plugins/``.
+
+    Testy biegną w osobnym procesie z limitem ``PLUGIN_TEST_TIMEOUT_S``, więc zawieszona lub
+    przerwana wtyczka nie blokuje GUI ani CLI. Plik o kluczu wtyczki użytkownika już wczytanej
+    zastępuje ją (aktualizacja); wtyczka niezaliczona nie jest zapisywana (``plugin.md`` §7).
+
+    Raises:
+        FileNotFoundError: Plik nie istnieje.
+    """
+    path = Path(source).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Nie znaleziono pliku wtyczki: {source}")
+    report = _run_plugin_tests(path, workspace)
+    if not report.passed:
+        return report
+    target = storage_mgr.plugins_dir(workspace) / path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.resolve() != path:
+        shutil.copyfile(path, target)
+    return replace(report, installed=target)
+
+
+def remove_plugin(key: str, workspace: Path = WORKSPACE_DIR) -> Path:
+    """Usuwa wtyczkę użytkownika ``workspace/plugins/<klucz>_plugin.py``; plik źródłowy użytkownika zostaje.
+
+    Sesje, które jej używały, zachowują wyniki, ale ich etapów nie da się już wykonać ponownie.
+
+    Raises:
+        ValueError: Klucz wtyczki bazowej z ``plugins/``.
+        KeyError: Brak wtyczki użytkownika o tym kluczu.
+    """
+    if key in builtin_plugin_keys():
+        raise ValueError(f"Wtyczka {key!r} jest wtyczką bazową z plugins/ i nie może zostać usunięta.")
+    target = storage_mgr.plugins_dir(workspace) / f"{key}{PLUGIN_FILE_SUFFIX}"
+    if not target.is_file():
+        raise KeyError(f"Brak wtyczki użytkownika {key!r} w {_display_path(target.parent)}/.")
+    target.unlink()
+    _USER_MODULES.pop(target.resolve(), None)
+    return target
 
 
 def resolve_plugin_params(info: PluginInfo, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -362,7 +467,9 @@ def resolve_plugin_params(info: PluginInfo, overrides: Mapping[str, Any] | None 
     return resolved
 
 
-def resolve_plugins(requests: Sequence[PluginRequest], profile: PayloadProfile) -> list[PluginEntry]:
+def resolve_plugins(
+    requests: Sequence[PluginRequest], profile: PayloadProfile, workspace: Path = WORKSPACE_DIR
+) -> list[PluginEntry]:
     """Zamienia kolejkę algorytmów na wtyczki z rozwiązanymi parametrami (bez powtórzeń).
 
     Parametr liczbowy zapisany jako zakres ``start..stop..step`` daje jedną gałąź na wartość.
@@ -375,7 +482,7 @@ def resolve_plugins(requests: Sequence[PluginRequest], profile: PayloadProfile) 
     seen: set[tuple[str, str]] = set()
     for request in requests:
         identifier, overrides = _split_plugin_request(request)
-        info = get_plugin(identifier)
+        info = get_plugin(identifier, workspace)
         if not info.supports(profile):
             raise ValueError(
                 f"Wtyczka {info.key!r} nie obsługuje profilu {profile.name}; "
@@ -534,7 +641,7 @@ def embed(
     """
     images = resolve_images(source)
     payload_profile = payload_mgr.get_profile(profile)
-    entries = resolve_plugins(plugins, payload_profile)
+    entries = resolve_plugins(plugins, payload_profile, workspace)
     payload = make_payload(payload_mode, logo, seed)
     analysis_mode = _analysis_mode(mode, images)
 
@@ -676,7 +783,7 @@ def extract(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | Non
     session = storage_mgr.current_dir(workspace)
     manifest = storage_mgr.read_manifest(session)
     payload_profile = payload_mgr.get_profile(manifest["profile"])
-    combinations = {combination.source_stem: combination for combination in _session_combinations(manifest)}
+    combinations = {combination.source_stem: combination for combination in _session_combinations(manifest, workspace)}
     inputs = storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace) + storage_mgr.list_stage_images(
         ATTACKED_STAGE, workspace
     )
@@ -739,7 +846,7 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
     quality: dict[str, tuple[float, float]] = {}
     reference_bits: dict[str, np.ndarray] = {}
     extracted_dir = storage_mgr.stage_dir(EXTRACTED_STAGE, workspace)
-    for combination in _session_combinations(manifest):
+    for combination in _session_combinations(manifest, workspace):
         extracted_path = extracted_dir / f"{combination.extracted_stem}{storage_mgr.IMAGE_SUFFIX}"
         if not extracted_path.is_file():
             continue
@@ -868,7 +975,7 @@ def extract_file(
         FileNotFoundError: Brak pliku obrazu, logo lub nośnika.
     """
     payload_profile = payload_mgr.get_profile(profile)
-    entry = resolve_plugins([plugin], payload_profile)[0]
+    entry = resolve_plugins([plugin], payload_profile, workspace)[0]
     if not entry.info.is_blind and cover is None:
         raise ValueError(f"Wtyczka nieślepa {entry.info.key!r} wymaga oryginalnego obrazu nośnego (cover).")
     output_dir = None if output is None else _require_output_outside_session(output, workspace)
@@ -1039,8 +1146,8 @@ def _capacity_bits(info: PluginInfo, profile: PayloadProfile) -> int:
     return min(profile.n_bits, info.max_capacity_bits)
 
 
-def _session_combinations(manifest: Mapping[str, Any]) -> list[_Combination]:
-    entries = [_manifest_plugin_entry(plugin) for plugin in manifest["plugins"]]
+def _session_combinations(manifest: Mapping[str, Any], workspace: Path) -> list[_Combination]:
+    entries = [_manifest_plugin_entry(plugin, workspace) for plugin in manifest["plugins"]]
     cascades: list[attack_mgr.Cascade] = [(), *resolve_cascades(_manifest_cascades(manifest))]
     return [
         _Combination(Path(image).name, entry, cascade)
@@ -1050,8 +1157,8 @@ def _session_combinations(manifest: Mapping[str, Any]) -> list[_Combination]:
     ]
 
 
-def _manifest_plugin_entry(plugin: Mapping[str, Any]) -> PluginEntry:
-    info = get_plugin(plugin["path"])
+def _manifest_plugin_entry(plugin: Mapping[str, Any], workspace: Path) -> PluginEntry:
+    info = get_plugin(plugin["path"], workspace)
     return PluginEntry(info, resolve_plugin_params(info, plugin["params"]))
 
 
@@ -1099,26 +1206,40 @@ def _record_error(report: StageReport, error: Exception, context: Mapping[str, A
     report.errors.append(f"[{context.get('stage', report.stage)}] {where}: {type(error).__name__}: {error}")
 
 
-def _plugin_files() -> list[Path]:
+def _plugin_files(workspace: Path) -> list[Path]:
+    return [*_builtin_plugin_files(), *_user_plugin_files(workspace)]
+
+
+def _builtin_plugin_files() -> list[Path]:
     return sorted(PLUGINS_DIR.glob(f"*/*{PLUGIN_FILE_SUFFIX}"))
+
+
+def _user_plugin_files(workspace: Path) -> list[Path]:
+    return sorted(storage_mgr.plugins_dir(workspace).glob(f"*{PLUGIN_FILE_SUFFIX}"))
 
 
 def _plugin_key(path: Path) -> str:
     return path.name.removesuffix(PLUGIN_FILE_SUFFIX)
 
 
-def _plugin_path_from_identifier(identifier: str) -> Path:
+def _plugin_path_from_identifier(identifier: str, workspace: Path) -> Path:
     path = Path(identifier)
     resolved = (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
-    if resolved.parent.parent != PLUGINS_DIR.resolve() or not resolved.name.endswith(PLUGIN_FILE_SUFFIX):
-        raise ValueError(f"Wtyczka musi leżeć w plugins/<podkatalog>/ i pasować do *{PLUGIN_FILE_SUFFIX}: {identifier}")
+    in_builtin = resolved.parent.parent == PLUGINS_DIR.resolve()
+    in_user = resolved.parent == storage_mgr.plugins_dir(workspace).resolve()
+    if not (in_builtin or in_user) or not resolved.name.endswith(PLUGIN_FILE_SUFFIX):
+        raise ValueError(
+            f"Wtyczka musi leżeć w plugins/<podkatalog>/ albo {_display_path(storage_mgr.plugins_dir(workspace))}/ "
+            f"i pasować do *{PLUGIN_FILE_SUFFIX}: {identifier}"
+        )
     if not resolved.is_file():
         raise FileNotFoundError(f"Nie znaleziono pliku wtyczki: {identifier}")
     return resolved
 
 
 def _load_plugin_file(path: Path) -> PluginInfo:
-    module = _import_plugin_module(path)
+    user = PLUGINS_DIR.resolve() not in path.resolve().parents
+    module = _import_user_plugin_module(path) if user else _import_plugin_module(path)
     config = getattr(module, PLUGIN_CONFIG_NAME, None)
     plugin_class = getattr(module, PLUGIN_CLASS_NAME, None)
     if not isinstance(config, dict):
@@ -1129,23 +1250,92 @@ def _load_plugin_file(path: Path) -> PluginInfo:
     if not (isinstance(plugin_class, type) and issubclass(plugin_class, BasePlugin)):
         raise TypeError(f"{_display_path(path)}: brak klasy {PLUGIN_CLASS_NAME} dziedziczącej po BasePlugin.")
     return PluginInfo(
-        key=_plugin_key(path),
-        path=_display_path(path),
-        config=config,
-        plugin_class=plugin_class,
-        description=_module_description(module),
+        key=_plugin_key(path), path=_display_path(path), config=config, plugin_class=plugin_class, user=user
     )
-
-
-def _module_description(module: ModuleType) -> str:
-    text = " ".join((inspect.getdoc(module) or "").split()).removeprefix(PLUGIN_DOC_LABEL).strip()
-    match = FIRST_SENTENCE_PATTERN.match(text)
-    return match.group(1) if match else text
 
 
 def _import_plugin_module(path: Path) -> ModuleType:
     dotted_name = ".".join(path.resolve().relative_to(PROJECT_ROOT).with_suffix("").parts)
     return importlib.import_module(dotted_name)
+
+
+_USER_MODULES: dict[Path, tuple[tuple[int, int], ModuleType]] = {}
+"""Moduły wtyczek użytkownika: ścieżka → (czas modyfikacji, rozmiar) i moduł; zmiana pliku wymusza ponowny import."""
+
+
+def _import_user_plugin_module(path: Path) -> ModuleType:
+    resolved = path.resolve()
+    status = resolved.stat()
+    stamp = (status.st_mtime_ns, status.st_size)
+    cached = _USER_MODULES.get(resolved)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    path_digest = hashlib.sha1(str(resolved).encode("utf-8")).hexdigest()[:8]
+    module_name = f"{USER_PLUGIN_MODULE_PREFIX}{_plugin_key(resolved)}_{path_digest}"
+    spec = importlib.util.spec_from_file_location(module_name, resolved)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Nie można załadować wtyczki: {_display_path(resolved)}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(module_name, None)
+        raise
+    _USER_MODULES[resolved] = (stamp, module)
+    return module
+
+
+def _run_plugin_tests(path: Path, workspace: Path) -> PluginInstallReport:
+    command = [
+        sys.executable,
+        str(PLUGIN_TEST_SCRIPT),
+        "--plugin",
+        str(path),
+        "--workspace",
+        str(Path(workspace).resolve()),
+        "--json",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PLUGIN_TEST_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        detail = f"testy przerwane po {PLUGIN_TEST_TIMEOUT_S} s (zawieszona lub zbyt wolna wtyczka)"
+        return _single_failure_report(path, "Limit czasu testów", detail)
+    lines = completed.stdout.strip().splitlines()
+    try:
+        return _install_report_from_json(path, json.loads(lines[-1]))
+    except (IndexError, json.JSONDecodeError, KeyError, TypeError):
+        stderr_tail = " | ".join(completed.stderr.strip().splitlines()[-PLUGIN_TEST_STDERR_LINES:])
+        detail = stderr_tail or f"kod wyjścia {completed.returncode} bez raportu"
+        return _single_failure_report(path, "Uruchomienie test_plugin.py", detail)
+
+
+def _install_report_from_json(path: Path, payload: Mapping[str, Any]) -> PluginInstallReport:
+    checks = tuple(
+        PluginCheck(str(item["group"]), str(item["name"]), bool(item["passed"]), str(item.get("detail", "")))
+        for item in payload["checks"]
+    )
+    return PluginInstallReport(
+        source=path,
+        key=str(payload["key"]),
+        passed=bool(payload["passed"]) and bool(checks) and all(check.passed for check in checks),
+        checks=checks,
+        metrics=tuple((str(name), str(value)) for name, value in payload.get("metrics", [])),
+        warnings=tuple(str(warning) for warning in payload.get("warnings", [])),
+    )
+
+
+def _single_failure_report(path: Path, name: str, detail: str) -> PluginInstallReport:
+    check = PluginCheck("Testy", name, False, detail)
+    return PluginInstallReport(source=path, key=_plugin_key(path), passed=False, checks=(check,))
 
 
 def _expand_plugin_overrides(info: PluginInfo, overrides: Mapping[str, Any]) -> list[dict[str, Any]]:

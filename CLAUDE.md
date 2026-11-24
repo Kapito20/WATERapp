@@ -14,7 +14,7 @@
 * **Profile ładunku:** Profil A = 1024 bity (logo binarne 32x32). Profil B = 4096 bity (logo binarne 64x64).
 * **Jeden proces, bez serwera:** GUI (Streamlit, 7 zakładek z `02_ARCHITECTURE.md` §4, wyłącznie `localhost`) i CLI (Typer) wywołują bezpośrednio `core.engine` i nie zawierają logiki obliczeniowej. Każdy etap (`embed`, `attack`, `extract`) jest uruchamialny samodzielnie w GUI i w CLI. Zakaz serwerów HTTP i baz danych.
 * **Sesja robocza:** stan to wyłącznie pliki w slotach `workspace/current/` (z `manifest.json`), `workspace/previous/` (jedna poprzednia sesja, przenoszona automatycznie przy nowej analizie) i `workspace/saved/<nazwa>/`; reguły slotów i katalogu `workspace/uploads/`: `02_ARCHITECTURE.md` §3.
-* **Zamknięty zakres:** wtyczki LSB, DCT, DWT, DWT-DCT, DWT-SVD; 8 ataków z `01_PROJECT_ASSUMPTIONS.md` §4.3. Profil C, scrambling, HiDDeN i trening adwersarialny to dodatki D1–D4 (`aplikacja.md` §2), realizowane wyłącznie na wyraźne polecenie użytkownika.
+* **Zamknięty zakres:** wtyczki LSB, DCT, DWT, DWT-DCT, DWT-SVD; 8 ataków z `01_PROJECT_ASSUMPTIONS.md` §4.3. Algorytmy użytkownika wczytywane z pliku trafiają do `workspace/plugins/` wyłącznie po zaliczeniu `test_plugin.py` (`plugin.md` §7). Profil C, scrambling, HiDDeN i trening adwersarialny to dodatki D1–D4 (`aplikacja.md` §2), realizowane wyłącznie na wyraźne polecenie użytkownika.
 * **Deep Learning (Dodatek D3):** Wagi `.pt` ładowane jednorazowo w `__init__()`, inferencja zawsze w bloku `with torch.no_grad():`.
 
 ## 2. Mapa Dokumentacji (`agents/project_rules/`) – Zasada Lazy Loading
@@ -42,7 +42,7 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 
 ## 4. Weryfikacja i Dziennik Dydaktyczny (`logs/`)
 * Domyślne obrazy testowe znajdują się w `src/example.png` oraz `src/logo.png`.
-* Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
+* Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`, a pełny zestaw kontroli (jak przy wczytaniu z GUI): `python test_plugin.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
 * Po zakończeniu każdego zadania dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Problem (Root Cause) lub decyzja | Rozwiązanie lub uzasadnienie`. Osobny wpis należy się każdemu nieoczywistemu błędowi logicznemu lub matematycznemu oraz każdej decyzji, której nie rozstrzyga specyfikacja: wybór wariantu algorytmu, wartość parametru (np. kalibracja siły z wartościami odrzuconymi), odrzucona alternatywa. Dziennik jest źródłem uzasadnień dla dokumentacji końcowej (zadanie E.1).
 
 ## 5. Plan Realizacji (Task-Driven Development)

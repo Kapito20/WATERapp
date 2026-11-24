@@ -1,8 +1,10 @@
 """Zakładka Home: idea i założenia protokołu, kafelki wtyczek znakowania i kafelki metryk.
 
-Odpowiednik CLI: ``plugins`` (``02_ARCHITECTURE.md`` §4). Układ: ``agents/prompts/gui.md`` §7.1
-(wzorowany na ``OverviewView.tsx``). Wszystkie wartości pochodzą ze stałych ``core`` i z
-``engine.discover_plugins()``; stan sesji pokazuje wyłącznie zakładka Session.
+Odpowiednik CLI: ``plugins``, ``import --plugin`` i ``plugins --remove`` (``02_ARCHITECTURE.md`` §4).
+Układ: ``agents/prompts/gui.md`` §7.1 (wzorowany na ``OverviewView.tsx``). Wszystkie wartości pochodzą
+ze stałych ``core`` i z ``engine.discover_plugins()``; stan sesji pokazuje wyłącznie zakładka Session.
+Przycisk „Załaduj swój algorytm” wywołuje ``engine.install_plugin`` (testy ``test_plugin.py``,
+``plugin.md`` §7), a raport testów zostaje w stanie widoku do zamknięcia.
 """
 
 from dataclasses import dataclass
@@ -15,8 +17,31 @@ from gui import views as ui
 ANALYSIS_PAGE: str = "views/analysis.py"
 EMBEDDING_PAGE: str = "views/embedding.py"
 PLANNER_QUERY: dict[str, str] = {"plan": "1"}
+PLUGIN_REPORT_KEY: str = "home-plugin-report"
+FAILED_CHECK_SEPARATOR: str = "\n"
+USER_PLUGIN_BADGE: str = "Użytkownika"
+USER_PLUGIN_BADGE_COLOR: str = "violet"
+LOAD_PLUGIN_HELP: str = (
+    "Plik <klucz>_plugin.py przygotowany według szablonu plugins/plugin_template.py i instrukcji "
+    "agents/project_rules/plugin.md §7. Przed przyjęciem przechodzi automatyczne testy test_plugin.py: "
+    "skan Zero I/O, kontrakt dla każdego profilu i potok z 8 atakami. Wtyczka niezaliczona nie jest zapisywana."
+)
+REMOVE_PLUGIN_HELP: str = (
+    "Usuwa kopię z workspace/plugins/; plik źródłowy i wyniki zapisanych sesji pozostają bez zmian, "
+    "ale etapów tych sesji nie da się wykonać ponownie."
+)
 PLUGIN_GRID_COLUMNS: int = 3
 PROFILE_PREFIX: str = "Profile_"
+CLASSIC_FAMILY: str = "Klasyczny"
+DOMAIN_CATEGORIES: dict[str, tuple[str, str]] = {
+    "Spatial": (CLASSIC_FAMILY, "Dziedzina przestrzenna"),
+    "DCT": (CLASSIC_FAMILY, "Dziedzina częstotliwości"),
+    "DWT": (CLASSIC_FAMILY, "Dziedzina częstotliwości"),
+    "DWT-DCT": (CLASSIC_FAMILY, "Hybrydowy"),
+    "DWT-SVD": (CLASSIC_FAMILY, "Hybrydowy"),
+    "DL": ("DL", "Koder-dekoder CNN"),
+}
+"""Rodzina i podkategoria algorytmu według ``PLUGIN_CONFIG["domain"]`` (``gui.md`` §7.1)."""
 
 
 @dataclass(frozen=True)
@@ -79,6 +104,7 @@ def render() -> None:
     )
     plugins = engine.discover_plugins()
     _render_overview(len(plugins))
+    _render_plugin_report()
     _render_plugins(plugins)
     _render_metrics()
 
@@ -105,6 +131,62 @@ def _render_navigation() -> None:
             st.switch_page(ANALYSIS_PAGE, query_params=PLANNER_QUERY)
         if st.button("Znakowanie", type="secondary"):
             st.switch_page(EMBEDDING_PAGE)
+        if st.button("Załaduj swój algorytm", type="secondary", help=LOAD_PLUGIN_HELP):
+            _load_user_plugin()
+
+
+def _load_user_plugin() -> None:
+    """Okno Eksploratora ``*.py``, testy przez ``engine.install_plugin`` i raport w stanie widoku."""
+    source = ui.explorer_open_plugin("Wybierz plik wtyczki <klucz>_plugin.py")
+    if source is None:
+        return
+    with ui.input_errors(), st.spinner(f"Testy wtyczki {source.name} (test_plugin.py)…"):
+        st.session_state[PLUGIN_REPORT_KEY] = engine.install_plugin(source)
+        ui.refresh_plugin_registry()
+        st.rerun()
+
+
+def _render_plugin_report() -> None:
+    """Raport ostatniego wczytania wtyczki (``gui.md`` §7.1): przyjęcie albo niezaliczone kontrole z komunikatem."""
+    report: engine.PluginInstallReport | None = st.session_state.get(PLUGIN_REPORT_KEY)
+    if report is None:
+        return
+    with ui.tile(ui.TILE_NEUTRAL, "home-plugin-report"):
+        st.markdown("**Wczytanie własnego algorytmu**")
+        if report.passed:
+            st.success(
+                f"Przyjęto wtyczkę {ui.plain_text(ui.plugin_label(report.key))} z pliku "
+                f"{ui.plain_text(report.source.name)}: zaliczone wszystkie kontrole ({len(report.checks)}). "
+                "Algorytm jest dostępny we wszystkich zakładkach i w CLI."
+            )
+        else:
+            st.error(
+                f"Odrzucono wtyczkę z pliku {ui.plain_text(report.source.name)}: niezaliczone kontrole "
+                f"{len(report.failed_checks)} z {len(report.checks)}. Plik nie został zapisany; popraw go według "
+                + ui.plain_text("agents/project_rules/plugin.md §7 i szablonu plugins/plugin_template.py.")
+            )
+            st.markdown(FAILED_CHECK_SEPARATOR.join(_failed_check_line(check) for check in report.failed_checks))
+        for warning in report.warnings:
+            st.warning(ui.plain_text(warning))
+        with st.expander(f"Wszystkie kontrole ({len(report.checks)}) i metryki informacyjne"):
+            st.dataframe(
+                [
+                    {"grupa": check.group, "kontrola": check.name, "wynik": "tak" if check.passed else "nie",
+                     "szczegóły": check.detail}
+                    for check in report.checks
+                ],
+                hide_index=True,
+            )
+            if report.metrics:
+                st.dataframe([{"metryka": name, "wartość": value} for name, value in report.metrics], hide_index=True)
+        if st.button("Zamknij raport", key="home-plugin-report-close", type="secondary"):
+            st.session_state.pop(PLUGIN_REPORT_KEY, None)
+            st.rerun()
+
+
+def _failed_check_line(check: engine.PluginCheck) -> str:
+    detail = f": `{check.detail}`" if check.detail else ""
+    return f"* {ui.plain_text(check.group)} – {ui.plain_text(check.name)}{detail}"
 
 
 def _assumptions(plugin_count: int) -> list[Assumption]:
@@ -117,7 +199,7 @@ def _assumptions(plugin_count: int) -> list[Assumption]:
         Assumption("Rozdzielczość", f"{side}x{side}", "pomost RGB ↔ YCbCr, kanał Y"),
         *profiles,
         Assumption("Ataki", str(len(attack_mgr.attack_names())), "zamknięta lista, także kaskady"),
-        Assumption("Wtyczki", str(plugin_count), "wykryte w plugins/"),
+        Assumption("Wtyczki", str(plugin_count), "bazowe z plugins/ i własne z workspace/plugins/"),
     ]
 
 
@@ -135,17 +217,31 @@ def _render_plugins(plugins: dict[str, engine.PluginInfo]) -> None:
 
 
 def _plugin_card(info: engine.PluginInfo) -> None:
+    """Kafelek algorytmu (``gui.md`` §7.1): chipy nazwa · rodzina · podkategoria, zdanie o pracy, autorzy, stopka."""
     config = info.config
-    with st.container(horizontal=True):
-        st.badge(info.key, color="blue")
-        st.badge(str(config["domain"]), color="gray")
-    st.markdown(f"**{config['name']}**")
-    st.markdown(info.description)
-    st.markdown(f"`{config['author_reference']}`")
-    profiles = ", ".join(str(profile).removeprefix(PROFILE_PREFIX) for profile in config["supported_profiles"])
-    st.caption(
-        f"Pojemność `{info.max_capacity_bits}` bit · ślepa `{ui.yes_no(info.is_blind)}` · profile `{profiles}`"
+    source = config["source"]
+    domain = str(config["domain"])
+    family, subcategory = DOMAIN_CATEGORIES.get(domain, (domain, ui.MISSING_VALUE))
+    badges: list[ui.Badge] = [(ui.plugin_label(info.key), "blue"), (family, "gray"), (subcategory, "gray")]
+    if info.user:
+        badges.append((USER_PLUGIN_BADGE, USER_PLUGIN_BADGE_COLOR, f"Wtyczka wczytana z pliku: {info.path}"))
+    ui.badge_row(badges)
+    st.markdown(
+        f"Algorytm opracowany w pracy „{source['title']}” w roku {source['year']}, "
+        f"opublikowanej w {source['venue']}: {info.description}."
     )
+    st.markdown(f"Autorzy: {', '.join(source['authors'])}")
+    st.markdown(f"`{source['identifier']}`")
+    if source.get("note"):
+        st.markdown(source["note"])
+    profiles = ", ".join(str(profile).removeprefix(PROFILE_PREFIX) for profile in config["supported_profiles"])
+    st.markdown(f"{ui.plugin_footer(info)} · Profile `{profiles}`")
+    if info.user and st.button("Usuń", key=f"home-remove-{info.key}", type="secondary", help=REMOVE_PLUGIN_HELP):
+        with ui.input_errors():
+            engine.remove_plugin(info.key)
+            ui.refresh_plugin_registry()
+            st.session_state.pop(PLUGIN_REPORT_KEY, None)
+            st.rerun()
 
 
 def _render_metrics() -> None:

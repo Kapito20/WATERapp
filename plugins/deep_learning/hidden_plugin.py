@@ -112,10 +112,19 @@ LUMA_WEIGHTS: tuple[float, float, float] = (0.299, 0.587, 0.114)
 JND_CONTRAST_WEIGHT: float = 0.3
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "HiDDeN_Zhu2018",
+    "name": "HiDDeN",
     "version": "2.0.0",
-    "author_reference": "Zhu, Kaplan, Johnson, Fei-Fei (2018), ECCV 2018, arXiv:1807.09937; "
-                        "wagi: Fernandez i in. (2023), ICCV 2023, facebookresearch/stable_signature",
+    "summary": "koder i dekoder konwolucyjny trenowane z warstwami szumu, osadzające bity na kaflach obrazu RGB",
+    "source": {
+        "title": "HiDDeN: Hiding Data With Deep Networks",
+        "authors": ["J. Zhu", "R. Kaplan", "J. Johnson", "L. Fei-Fei"],
+        "year": 2018,
+        "venue": "European Conference on Computer Vision (ECCV 2018)",
+        "identifier": "arXiv:1807.09937",
+        "note": "Wagi domyślne: replikacja z repozytorium facebookresearch/stable_signature (P. Fernandez i in., "
+                "„The Stable Signature: Rooting Watermarks in Latent Diffusion Models”, ICCV 2023), "
+                "licencja CC-BY-NC 4.0.",
+    },
     "domain": "DL",
     "supported_colorspaces": ["RGB"],
     "supported_profiles": ["Profile_A"],

@@ -68,6 +68,27 @@ Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ata
 | `cropping` | `x`, `y`: int 0–511; `width`, `height`: int 0–512; `oracle_resync`: bool; `fraction`: float 0–1 | 0, 0, 0, 0, `false`, 0.1 | fragment jako obiekt analizy, patrz niżej |
 
 - Kolumna zakresów jest jedynym źródłem stałej `attack_mgr.PARAM_RANGES`: domknięty przedział `(min, max)` każdego parametru liczbowego. Walidacja w `resolve_params` (wartość spoza zakresu → `ValueError`) oraz granice kontrolek GUI (`gui.md` §6). `kernel` musi być dodatkowo nieparzysty; zakres `seed` jest taki sam jak `seed` wtyczek. Typ wartości (int, float) jest zgodny z wartością domyślną.
+- Tabela niżej jest jedynym źródłem stałej `attack_mgr.PARAM_INFO`: etykieta (z jednostką, jeśli parametr ją ma) i jednozdaniowy opis każdego parametru każdego ataku. GUI buduje z niej etykietę kontrolki `<etykieta> (nazwa)` i dymek z opisem (`gui.md` §6); nazwy parametrów w CLI, `manifest.json` i `attack_params` pozostają bez zmian.
+
+| Atak | Parametr | Etykieta | Opis |
+|---|---|---|---|
+| `jpeg` | `quality` | Jakość kompresji | Współczynnik jakości kodera JPEG; mniejsza wartość to silniejsza kompresja i większe zniekształcenie. |
+| `gaussian_noise` | `sigma` | Odchylenie szumu [poziomy jasności] | Odchylenie standardowe addytywnego szumu N(0, σ²) dodawanego niezależnie do każdego kanału. |
+| `gaussian_noise` | `seed` | Ziarno generatora | Ziarno generatora szumu; ta sama wartość daje identyczny atak. |
+| `salt_pepper` | `amount` | Udział zakłóconych pikseli | Ułamek pikseli ustawianych na 0 albo 255 z równym prawdopodobieństwem. |
+| `salt_pepper` | `seed` | Ziarno generatora | Ziarno generatora wyboru pikseli; ta sama wartość daje identyczny atak. |
+| `gaussian_blur` | `kernel` | Rozmiar jądra [px] | Bok kwadratowego jądra rozmycia (wartość nieparzysta); odchylenie gaussianu wynika z rozmiaru jądra. |
+| `median` | `kernel` | Rozmiar okna [px] | Bok kwadratowego okna filtru medianowego (wartość nieparzysta). |
+| `rotation` | `angle` | Kąt obrotu [°] | Kąt obrotu wokół środka obrazu; narożniki spoza obrazu wypełnia czerń. |
+| `rotation` | `oracle_resync` | Obrót odwrotny o znany kąt | Po obrocie wykonuje obrót odwrotny, co oddziela utratę synchronizacji od strat interpolacji. |
+| `scaling` | `factor` | Współczynnik skali | Krotność skalowania przed powrotem do 512x512; wartość poniżej 1 usuwa wysokie częstotliwości. |
+| `cropping` | `x` | Lewa krawędź fragmentu [px] | Kolumna lewego górnego narożnika fragmentu na siatce 512x512. |
+| `cropping` | `y` | Górna krawędź fragmentu [px] | Wiersz lewego górnego narożnika fragmentu na siatce 512x512. |
+| `cropping` | `width` | Szerokość fragmentu [px] | Szerokość fragmentu; 0 razem z wysokością 0 oznacza wariant `fraction`. |
+| `cropping` | `height` | Wysokość fragmentu [px] | Wysokość fragmentu; 0 razem z szerokością 0 oznacza wariant `fraction`. |
+| `cropping` | `oracle_resync` | Fragment w pierwotnym położeniu | Zostawia fragment w pierwotnym położeniu na wyzerowanym tle zamiast sprowadzać go do 512x512. |
+| `cropping` | `fraction` | Udział wyzerowanego brzegu | Ułamek powierzchni obrazu wyzerowany na brzegu w wariancie bez obszaru. |
+
 - Kaskada to lista ataków z tej tabeli wykonywana po kolei. Atak zawsze zwraca obraz `512 x 512` `uint8` i jest deterministyczny.
 - Parametry każdego ataku zapisywane są w `manifest.json` i w kolumnie `attack_params` („manifest ataków”).
 - **`cropping` – fragment jako obiekt analizy:** atak naśladuje kradzież podpisanego obrazu przez zrzut ekranu jego fragmentu. Obszar `x`, `y`, `width`, `height` (piksele siatki 512, w GUI zaznaczany myszą) staje się nowym obrazem: fragment `obraz[y : y + height, x : x + width]` jest sprowadzany do 512x512 regułą z §2, jak zrzut ekranu wczytany do aplikacji.

@@ -13,6 +13,7 @@ WATERapp/
 ├── requirements.txt             # Jedyne źródło zależności (Python 3.12)
 ├── CLAUDE.md                    # Konstytucja projektu dla agenta
 ├── test.py                      # Narzędzie deweloperskie: kontrakt pojedynczej wtyczki (nie jest źródłem wyników)
+├── test_plugin.py               # Pełna weryfikacja nowej wtyczki: skan statyczny, rejestr, test.py, potok silnika; bramka wczytania (plugin.md §7)
 ├── README.md                    # Opis projektu i instrukcja uruchomienia
 │
 ├── src/                         # Domyślne pliki testowe dla test.py
@@ -36,7 +37,7 @@ WATERapp/
 │   └── scratchpad/              # Pliki robocze agenta (ignorowane przez Git)
 │
 ├── core/                        # SILNIK
-│   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie wtyczek
+│   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie, wczytanie i usuwanie wtyczek
 │   ├── image_mgr.py             # Wczytanie, reguła 512x512 (kadr / powiększenie), pomost RGB <-> YCbCr, zapis PNG
 │   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
 │   ├── attack_mgr.py            # 8 ataków i kaskada
@@ -46,6 +47,7 @@ WATERapp/
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
+│   ├── plugin_template.py       # Szablon wtyczki (projekt.md §4), działający przykład; nie jest wykrywany
 │   ├── classic/
 │   │   ├── lsb_plugin.py        # Punkt odniesienia (kruchy)
 │   │   ├── dct_plugin.py
@@ -82,6 +84,7 @@ WATERapp/
 │   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
 │   ├── payloads/                # Pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
 │   ├── uploads/                 # Obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG)
+│   ├── plugins/                 # Wtyczki użytkownika <klucz>_plugin.py przyjęte po test_plugin.py
 │   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
 │   ├── previous/                # Jedna poprzednia sesja (przeniesiona automatycznie przy nowej analizie)
 │   ├── saved/                   # Zapisane sesje: saved/<nazwa>/
@@ -96,7 +99,7 @@ WATERapp/
 │   └── dokumentacja.md          # Dokumentacja końcowa (zadanie E.1), materiał do pracy inżynierskiej
 │
 └── tests/                       # Pytest
-    ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika
+    ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika, wtyczki użytkownika
     ├── test_metrics.py          # PSNR, SSIM, BER, NCC
     └── test_report.py           # Scenariusze, tabele scenariuszy, raport PDF
 ```

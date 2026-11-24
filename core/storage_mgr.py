@@ -47,6 +47,7 @@ PREVIOUS_DIR_NAME: str = "previous"
 SAVED_DIR_NAME: str = "saved"
 UPLOADS_DIR_NAME: str = "uploads"
 PAYLOADS_DIR_NAME: str = "payloads"
+PLUGINS_DIR_NAME: str = "plugins"
 LOGS_DIR_NAME: str = "logs"
 PLACEHOLDER_NAME: str = ".gitkeep"
 RESERVED_SESSION_NAMES: frozenset[str] = frozenset({CURRENT_DIR_NAME, PREVIOUS_DIR_NAME})
@@ -151,6 +152,11 @@ def uploads_dir(workspace: Path = WORKSPACE_DIR) -> Path:
 def payloads_dir(workspace: Path = WORKSPACE_DIR) -> Path:
     """Katalog plików logo ``workspace/payloads/``."""
     return Path(workspace) / PAYLOADS_DIR_NAME
+
+
+def plugins_dir(workspace: Path = WORKSPACE_DIR) -> Path:
+    """Katalog wtyczek użytkownika ``workspace/plugins/`` (``plugin.md`` §7)."""
+    return Path(workspace) / PLUGINS_DIR_NAME
 
 
 def session_slot_dir(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:

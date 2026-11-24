@@ -96,9 +96,16 @@ STANDARD_LUMINANCE_TABLE: np.ndarray = np.array(
 )
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "DCT_Chang2007",
+    "name": "DCT",
     "version": "1.0.0",
-    "author_reference": "Chang, Lin, Tseng, Tai (2007), Information Sciences 177, DOI 10.1016/j.ins.2007.02.019",
+    "summary": "ukrywanie bitów w ciągach zer skwantowanych współczynników transformaty kosinusowej bloków 8x8",
+    "source": {
+        "title": "Reversible hiding in DCT-based compressed images",
+        "authors": ["C.-C. Chang", "C.-C. Lin", "C.-S. Tseng", "W.-L. Tai"],
+        "year": 2007,
+        "venue": "Information Sciences 177, s. 2768–2786",
+        "identifier": "DOI 10.1016/j.ins.2007.02.019",
+    },
     "domain": "DCT",
     "supported_colorspaces": ["Grayscale"],
     "supported_profiles": ["Profile_A", "Profile_B"],

@@ -189,12 +189,11 @@ def _render_current_session(current: Mapping[str, Any]) -> None:
     images = [Path(image).name for image in manifest.get("images", [])]
     with st.expander(f"Obrazy ({len(images)})"):
         st.markdown("\n".join(f"- `{name}`" for name in images))
-    st.markdown("Wtyczki:")
-    st.markdown(
-        "\n".join(f"- `{Path(plugin['path']).name}` `{ui.format_params(plugin['params'])}`" for plugin in manifest.get("plugins", []))
-    )
-    cascades = ui.manifest_cascades(manifest)
-    st.markdown("Ataki: " + (", ".join(f"`{ui.format_cascade(cascade)}`" for cascade in cascades) or "`none`"))
+    st.markdown("Algorytmy:")
+    for plugin in manifest.get("plugins", []):
+        ui.badge_row(ui.plugin_badges(ui.manifest_plugin_key(plugin), plugin["params"]))
+    st.markdown("Ataki:")
+    ui.badge_row([ui.attack_chip(cascade) for cascade in ui.manifest_cascades(manifest)] or [ui.attack_chip([])])
     stages = pd.DataFrame(
         {
             "katalog": [*current["stages"], storage_mgr.RESULTS_NAME],

@@ -165,7 +165,8 @@ def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | 
     extracted = ui.extracted_file(row)
     no_attack = row["attack"] == metrics.NO_ATTACK
     verified_role = ui.ROLE_EMBEDDED if no_attack else ui.ROLE_ATTACKED
-    params = ui.format_params(json.loads(row["params"]))
+    plugin_params = json.loads(row["params"])
+    params = ui.format_plugin_params(row["plugin"], plugin_params)
     attack = ui.attack_label(row)
     passed = ui.yes_no(row[ui.PASSED_COLUMN])
     recovered = ui.session_logo(extracted) if extracted.is_file() else None
@@ -173,9 +174,8 @@ def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | 
     with ui.tile(ui.TILE_NEUTRAL, identifier):
         ui.badge_row(
             [
-                (row["plugin"], "blue"),
-                (params, "gray"),
-                (attack, "gray"),
+                *ui.plugin_badges(row["plugin"], plugin_params),
+                ui.attack_chip(ui.row_cascade(row)),
                 (f"BER {ui.format_metric('ber', row['ber'])}", "gray"),
                 (f"passed: {passed}", "green" if passed == ui.YES else "red"),
             ]
@@ -198,7 +198,8 @@ def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | 
                 f"{ui.ROLE_EMBEDDED} → `{ui.display_path(embedded)}`",
                 f"{verified_role} → `{ui.display_path(attacked)}`",
                 f"{ui.ROLE_RECOVERED_MARK} → `{ui.display_path(extracted)}`",
-                f"Wtyczka `{row['plugin']}` · params `{params}` · atak `{attack}` · profil `{row['profile']}`",
+                f"Algorytm {ui.plugin_label(row['plugin'])} · params `{params}` · atak `{attack}` · "
+                f"profil `{row['profile']}`",
             ]
         )
 

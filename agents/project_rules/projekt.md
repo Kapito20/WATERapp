@@ -2,7 +2,7 @@
 
 Niniejszy dokument stanowi ścisłą specyfikację inżynierską (przepis wykonawczy) służącą do przekształcenia pseudokodu lub opisu matematycznego z artykułu naukowego w działający moduł języka Python (`.py`), w pełni kompatybilny z architekturą benchmarku **WMBench-ET**.
 
-Ten plik jest jedynym źródłem dwóch elementów: specyfikacji typów i kształtów danych metod wtyczki (§2) oraz szablonu kodu pliku wtyczki (§3–§4). Kontrakt plug and play (sygnatury, `PLUGIN_CONFIG`, `params`, `reference_image`), wymagania metodologiczne i reguły rodzin algorytmów opisuje `plugin.md`. Oba dokumenty obowiązują łącznie.
+Ten plik jest jedynym źródłem dwóch elementów: specyfikacji typów i kształtów danych metod wtyczki (§2) oraz struktury pliku wtyczki (§3); kod szablonu to plik `plugins/plugin_template.py` opisany w §4. Kontrakt plug and play (sygnatury, `PLUGIN_CONFIG`, `params`, `reference_image`), wymagania metodologiczne i reguły rodzin algorytmów opisuje `plugin.md`. Oba dokumenty obowiązują łącznie.
 
 ---
 
@@ -40,10 +40,10 @@ Główny silnik aplikacji (`ImageManager` oraz `PayloadManager`) odpowiada za ws
 
 ## 3. Obowiązkowa Struktura Pliku `.py`
 
-Każdy plik algorytmu musi składać się z **4 sekcji** ułożonych w ścisłej kolejności:
+Każdy plik algorytmu musi składać się z **3 sekcji** ułożonych w ścisłej kolejności:
 
 ### Sekcja A: Nagłówek Modułu (Docstring na samym początku pliku)
-Plik musi rozpoczynać się od docstringu opisującego pochodzenie algorytmu, transformatę, parametry oraz mapowanie pseudokodu z artykułu na funkcje w kodzie. Wymagane pozycje docstringu (mapowanie równań, „Odstępstwa od artykułu”): `plugin.md` §2 krok 7.
+Plik musi rozpoczynać się od docstringu opisującego pochodzenie algorytmu, transformatę, parametry oraz mapowanie pseudokodu z artykułu na funkcje w kodzie. Pola „Domena” (wartość `domain` z `plugin.md` §1.3) i „Typ ekstrakcji” (ślepa albo nieślepa, zgodnie z `is_blind`); wymagane pozycje docstringu (mapowanie równań, „Odstępstwa od artykułu”): `plugin.md` §2 krok 7.
 
 ### Sekcja B: Słownik Metadanych (`PLUGIN_CONFIG`)
 Deklaracja na poziomie modułu. Schemat i reguły pól: `plugin.md` §1.3.
@@ -54,137 +54,12 @@ Klasa implementuje `__init__()`, `embed()` i `extract()` o sygnaturach z `plugin
 
 ---
 
-## 4. Szablon Wzorcowy Pliku Algorytmu (`template_plugin.py`)
+## 4. Szablon Wzorcowy Pliku Algorytmu (`plugins/plugin_template.py`)
 
-Poniższy szablon stanowi bezpośrednią bazę konstrukcyjną dla każdego nowego algorytmu:
+Jedynym źródłem kodu szablonu jest plik `plugins/plugin_template.py`: działający przykład (QIM średniej bloku 8x8 kanału Y; B. Chen, G. W. Wornell, 2001), który przechodzi `test_plugin.py` (test w `tests/test_core.py`). Nazwa pliku nie pasuje do wzorca `*_plugin.py`, więc silnik go nie wykrywa; nowy algorytm powstaje z kopii `<klucz>_plugin.py` (`plugin.md` §7). Szablon pokazuje:
+* sekcję A z polami „Algorytm”, „Źródło naukowe”, „Domena” (wartość `domain` z `plugin.md` §1.3), „Typ ekstrakcji” (ślepa albo nieślepa – `is_blind`), mapowaniem kroków na metody, pojemnością, kalibracją i „Odstępstwami od artykułu”;
+* sekcję B: `PLUGIN_CONFIG` z kompletem kluczy z `plugin.md` §1.3, parametrem sterowalnym (`delta`, symbol `Δ`) i stałym kluczem (`seed`);
+* sekcję C: `__init__()` z walidacją zakresów (`ValueError`) i kolejnością bloków wyliczoną raz z `seed`; `embed()` i `extract()` z walidacją obrazu i ładunku, osadzeniem pierwszych `max_capacity_bits` bitów, dopełnieniem zerami w `extract()` i końcowym `clip/round/uint8`; metody kroków `_nazwa_kroku` oraz jawną kompensację obcinania (`plugin.md` §3);
+* kalibrację parametru siły do PSNR 40 ± 1 dB dla profilu A z wartościami odrzuconymi w docstringu (`plugin.md` §5).
 
-```python
-"""
-Algorytm: [Nazwa algorytmu / akronim, np. Chang-DCT-2007]
-Źródło naukowe: [Autorzy, "Tytuł artykułu", Czasopismo/Konferencja, Rok, DOI]
-Domena: [Spatial / DCT / DWT / DFT / SVD / Deep Learning]
-Typ ekstrakcji: [Blind / Semi-Blind]
-
-Opis działania i mapowanie pseudokodu:
-- Krok 1 (Pre-processing): Podział obrazu 512x512 na niepokrywające się bloki (np. 8x8) i transformacja.
-- Krok 2 (Embedding): Modyfikacja wybranych współczynników zgodnie z równaniami z artykułu.
-- Krok 3 (Post-processing): Transformacja odwrotna, obcięcie do zakresu [0, 255] i rzutowanie na uint8.
-- Krok 4 (Extraction): Odtworzenie przestrzeni transformaty i odczyt bitów na podstawie reguł decyzyjnych.
-
-Ograniczenia i pojemność:
-- Maksymalna pojemność teoretyczna dla 512x512: [np. 36 864 bitów]
-- Hiperparametry domyślne: [np. L=9, modyfikowana tablica kwantyzacji, seed=42]
-"""
-
-from typing import Any
-import numpy as np
-import cv2
-
-from plugins.base_plugin import BasePlugin
-
-# =====================================================================
-# 1. METADANE WTYCZKI (Wymagane przez silnik WMBench-ET)
-# =====================================================================
-PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "Template_Algorithm_Name",
-    "version": "1.0.0",
-    "author_reference": "Author et al. (Year)",
-    "domain": "DCT",                           # Spatial | DCT | DWT | DWT-DCT | DWT-SVD | DL
-    "supported_colorspaces": ["Grayscale"],    # ["Grayscale"] (kanał Y z YCbCr) lub ["RGB"]
-    "supported_profiles": ["Profile_A", "Profile_B"],
-    "max_capacity_bits": 36864,
-    "is_blind": True,
-    "requires_gpu": False,
-    "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
-                 "description": "Ziarno lokalnego generatora losowego."},
-    },
-}
-
-
-# =====================================================================
-# 2. GŁÓWNA KLASA ALGORYTMU
-# =====================================================================
-class WatermarkPlugin(BasePlugin):
-    """Implementacja algorytmu znakowania wodnego zgodna z kontraktem WMBench-ET."""
-
-    def __init__(self, seed: int = 42) -> None:
-        """
-        Inicjalizacja parametrów algorytmu, tablic stałych lub wag modelu (.pt).
-        Argumenty odpowiadają kluczom PLUGIN_CONFIG["params"] i mają identyczne wartości domyślne.
-        Wszystkie operacje kosztowne pamięciowo muszą znaleźć się tutaj.
-        """
-        self.seed = seed
-        self.default_expected_length = 1024
-        self._init_constants()
-
-    def _init_constants(self) -> None:
-        """Inicjalizacja tablic kwantyzacji, masek częstotliwości lub wag sieci."""
-        pass
-
-    def _validate_image(self, image: np.ndarray) -> None:
-        """Wewnętrzna weryfikacja zgodności wymiarów i typu obrazu wejściowego."""
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if "Grayscale" in PLUGIN_CONFIG["supported_colorspaces"] and image.shape != (512, 512):
-            raise ValueError(f"Oczekiwano kształtu (512, 512), otrzymano: {image.shape}.")
-
-    def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
-        """
-        Osadza jednowymiarowy wektor bitów w obrazie nośnym.
-
-        Args:
-            image: Macierz obrazu nośnego (512, 512) lub (512, 512, 3), dtype=uint8.
-            payload_bits: Wektor bitów (N,) o wartościach {0, 1}, dtype=uint8.
-
-        Returns:
-            Macierz obrazu ze znakiem wodnym o tym samym kształcie i dtype=uint8.
-        """
-        self._validate_image(image)
-        bits = np.asarray(payload_bits, dtype=np.uint8).flatten()
-        rng = np.random.default_rng(self.seed)
-
-        work_img = image.astype(np.float64)
-
-        # --- MIEJSCE NA IMPLEMENTACJĘ PSEUDOKODU OSADZANIA ---
-        # Przykład pomocniczy (do zastąpienia logiką z artykułu):
-        flat_img = work_img.flatten()
-        limit = min(len(bits), len(flat_img))
-        flat_img[:limit] = (flat_img[:limit].astype(np.uint8) & 0xFE) | bits[:limit]
-        watermarked = flat_img.reshape(image.shape)
-        # -----------------------------------------------------
-
-        return np.clip(np.round(watermarked), 0, 255).astype(np.uint8)
-
-    def extract(
-        self,
-        watermarked_image: np.ndarray,
-        expected_length: int = 1024,
-        reference_image: np.ndarray | None = None,
-    ) -> np.ndarray:
-        """
-        Wyodrębnia wektor bitów znaku wodnego z obrazu.
-
-        Args:
-            watermarked_image: Macierz obrazu ze znakiem wodnym, dtype=uint8.
-            expected_length: Liczba bitów do wyodrębnienia (1024 / 4096 dla Profili A / B; 32768 dla Profilu C z Dodatku D1).
-            reference_image: Oryginalny nośnik dla wtyczek z is_blind=False; wtyczki ślepe go ignorują.
-
-        Returns:
-            Jednowymiarowy wektor wyodrębnionych bitów (expected_length,), dtype=uint8.
-        """
-        self._validate_image(watermarked_image)
-        work_img = watermarked_image.astype(np.float64)
-
-        extracted = np.zeros(expected_length, dtype=np.uint8)
-
-        # --- MIEJSCE NA IMPLEMENTACJĘ PSEUDOKODU EKSTRAKCJI ---
-        # Przykład pomocniczy (do zastąpienia logiką z artykułu):
-        flat_img = work_img.flatten().astype(np.uint8)
-        limit = min(expected_length, len(flat_img))
-        extracted[:limit] = flat_img[:limit] & 1
-        # ------------------------------------------------------
-
-        return (extracted > 0).astype(np.uint8)
+Wtyczka `"RGB"` waliduje kształt `(512, 512, 3)`, a wtyczka z `is_blind=False` zgłasza w `extract()` `ValueError` dla `reference_image=None` (`plugin.md` §1.4).

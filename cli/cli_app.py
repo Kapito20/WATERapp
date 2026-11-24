@@ -15,6 +15,8 @@ Składnia opcji:
     i zapisują wynik do folderu ``--output``.
     ``logo <plik> --profile A [--threshold 200] [--invert]`` zapisuje logo czarno-białe
     w rozmiarze profilu do ``workspace/payloads/``.
+    ``import --plugin <plik>_plugin.py`` uruchamia ``test_plugin.py`` i po zaliczeniu kopiuje
+    wtyczkę do ``workspace/plugins/``; ``plugins --remove <klucz>`` usuwa wtyczkę użytkownika.
 """
 
 from enum import StrEnum
@@ -94,6 +96,12 @@ PREVIEW_GLYPHS: dict[tuple[bool, bool], str] = {
     (True, True): "█",
 }
 SLOT_HELP = "Slot sesji: current, previous albo nazwa sesji z workspace/saved/."
+PLUGIN_IMPORT_HELP: str = (
+    "Pliki wtyczek <klucz>_plugin.py: testy test_plugin.py w osobnym procesie, po zaliczeniu kopia do "
+    "workspace/plugins/ (plugin.md §7)."
+)
+PLUGIN_ORIGIN_BUILTIN: str = "bazowa"
+PLUGIN_ORIGIN_USER: str = "użytkownika"
 
 app = typer.Typer(
     name="waterapp",
@@ -108,18 +116,30 @@ console = Console()
 
 
 @app.command("plugins")
-def list_plugins() -> None:
-    """Lista wykrytych wtyczek z deklaracjami PLUGIN_CONFIG."""
+def list_plugins(
+    remove: Annotated[
+        str | None,
+        typer.Option("--remove", help="Usuń wtyczkę użytkownika o tym kluczu z workspace/plugins/ (plik źródłowy zostaje)."),
+    ] = None,
+) -> None:
+    """Lista wykrytych wtyczek (bazowych i użytkownika) z deklaracjami PLUGIN_CONFIG."""
+    if remove is not None:
+        with _user_errors():
+            removed = engine.remove_plugin(remove)
+        console.print(f"Usunięto wtyczkę użytkownika {remove!r}: {removed}")
+        return
     with _user_errors():
         discovered = engine.discover_plugins()
     table = Table(title="Wtyczki", show_lines=True)
-    for column in ("klucz", "nazwa", "ścieżka", "domena", "przestrzeń", "profile", "pojemność [bit]", "ślepa", "params"):
+    columns = ("klucz", "nazwa", "źródło", "ścieżka", "domena", "przestrzeń", "profile", "pojemność [bit]", "ślepa", "params")
+    for column in columns:
         table.add_column(column)
     for key, info in discovered.items():
         config = info.config
         table.add_row(
             key,
             str(config["name"]),
+            PLUGIN_ORIGIN_USER if info.user else PLUGIN_ORIGIN_BUILTIN,
             info.path,
             str(config["domain"]),
             ", ".join(config["supported_colorspaces"]),
@@ -294,11 +314,17 @@ def report_command(
 
 @app.command("import")
 def import_command(
-    files: Annotated[list[Path], typer.Argument(help="Pliki obrazów z dysku.")],
+    files: Annotated[list[Path], typer.Argument(help="Pliki obrazów z dysku (z --plugin: pliki <klucz>_plugin.py).")],
     logo: Annotated[bool, typer.Option("--logo", help="Pliki logo: do workspace/payloads/ bez zmiany rozmiaru.")] = False,
     region: Annotated[str | None, typer.Option("--region", help=REGION_HELP)] = None,
+    plugin: Annotated[bool, typer.Option("--plugin", help=PLUGIN_IMPORT_HELP)] = False,
 ) -> None:
-    """Wczytuje pliki z dysku: obrazy do workspace/uploads/ (reguła 512x512), logo do workspace/payloads/."""
+    """Wczytuje pliki z dysku: obrazy do workspace/uploads/ (reguła 512x512), logo do workspace/payloads/, wtyczki do workspace/plugins/."""
+    if plugin:
+        if logo or region is not None:
+            raise typer.BadParameter("Opcja --plugin wyklucza --logo i --region.")
+        _import_plugins(files)
+        return
     regions = None
     if region is not None:
         if logo or len(files) != 1:
@@ -627,6 +653,39 @@ def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() == "true"
     return bool(value)
+
+
+def _import_plugins(files: Sequence[Path]) -> None:
+    """Testy ``test_plugin.py`` i kopia każdej zaliczonej wtyczki; kod wyjścia 1, gdy którakolwiek odpadła."""
+    rejected = 0
+    for source in files:
+        with _user_errors(), console.status(f"Testy wtyczki {source.name} (test_plugin.py)…"):
+            report = engine.install_plugin(source)
+        console.print(_plugin_report_table(report))
+        for warning in report.warnings:
+            console.print(f"[yellow]Ostrzeżenie:[/yellow] {warning}")
+        if report.passed:
+            console.print(f"[green]Przyjęto[/green] wtyczkę {report.key!r}: {report.installed}")
+        else:
+            rejected += 1
+            console.print(
+                f"[bold red]Odrzucono[/bold red] {source.name}: {len(report.failed_checks)} niezaliczonych kontroli "
+                "(instrukcja: agents/project_rules/plugin.md §7, szablon: plugins/plugin_template.py)."
+            )
+    if rejected:
+        raise typer.Exit(code=1)
+
+
+def _plugin_report_table(report: engine.PluginInstallReport) -> Table:
+    """Kontrole niezaliczone (wszystkie, gdy wtyczka przeszła – jako zestawienie grup)."""
+    table = Table(title=f"test_plugin.py: {report.source.name}", show_lines=False)
+    for column in ("grupa", "kontrola", "wynik", "szczegóły"):
+        table.add_column(column)
+    shown = report.failed_checks or report.checks
+    for check in shown:
+        status = "[green]OK[/green]" if check.passed else "[red]FAIL[/red]"
+        table.add_row(check.group, check.name, status, check.detail)
+    return table
 
 
 def _yes_no(value: bool) -> str:

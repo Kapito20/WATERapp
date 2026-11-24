@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from cli import cli_app
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
+import test_plugin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
@@ -555,8 +556,8 @@ TUNABLE_PARAMS: dict[str, tuple[str, ...]] = {
 }
 
 
-def test_tunable_params_table_covers_every_plugin() -> None:
-    assert sorted(engine.plugin_keys()) == sorted(TUNABLE_PARAMS)
+def test_tunable_params_table_covers_every_plugin(tmp_path: Path) -> None:
+    assert sorted(engine.plugin_keys(tmp_path)) == sorted(TUNABLE_PARAMS)
 
 
 @pytest.mark.parametrize(("plugin_key", "expected"), TUNABLE_PARAMS.items(), ids=list(TUNABLE_PARAMS))
@@ -565,6 +566,21 @@ def test_tunable_params_follow_plugin_declaration(plugin_key: str, expected: tup
     declared = tuple(name for name, spec in info.config["params"].items() if spec["tunable"])
 
     assert info.tunable_params == declared == expected
+
+
+@pytest.mark.parametrize("plugin_key", list(TUNABLE_PARAMS))
+def test_plugin_description_is_config_summary(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+
+    assert info.description == info.config["summary"]
+
+
+def test_param_info_covers_exactly_every_attack_parameter() -> None:
+    expected = {name: set(spec.defaults) for name, spec in attack_mgr.ATTACKS.items()}
+    described = {name: set(params) for name, params in attack_mgr.PARAM_INFO.items()}
+
+    assert described == expected
+    assert all(info.label.strip() and info.description.strip() for params in attack_mgr.PARAM_INFO.values() for info in params.values())
 
 
 def test_one_plugin_with_different_params_gives_two_branches_and_identical_params_one() -> None:
@@ -875,3 +891,158 @@ def test_load_original_rgb_reports_offline_attribute(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="nie jest dostępna lokalnie"):
         image_mgr.load_original_rgb(offline)
+
+
+PLUGIN_TEMPLATE = PROJECT_ROOT / "plugins" / "plugin_template.py"
+TEMPLATE_KEY = "demo_qim"
+PLUGIN_TEST_GROUPS = {
+    test_plugin.GROUP_FILE,
+    test_plugin.GROUP_STATIC,
+    test_plugin.GROUP_REGISTRY,
+    test_plugin.GROUP_CONTRACT,
+    test_plugin.GROUP_ENGINE,
+}
+
+
+def _user_plugin_file(folder: Path, key: str = TEMPLATE_KEY, replacements: dict[str, str] | None = None) -> Path:
+    """Kopia szablonu jako ``<key>_plugin.py`` z podmianami fragmentów kodu (wtyczka użytkownika w testach)."""
+    source = PLUGIN_TEMPLATE.read_text(encoding="utf-8")
+    for old, new in (replacements or {}).items():
+        assert old in source, old
+        source = source.replace(old, new)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{key}{engine.PLUGIN_FILE_SUFFIX}"
+    path.write_text(source, encoding="utf-8")
+    return path
+
+
+def test_plugin_template_passes_every_plugin_test(tmp_path: Path) -> None:
+    report = test_plugin.run_plugin_tests(_user_plugin_file(tmp_path / "source"), tmp_path / "workspace")
+
+    assert report.passed, [check for check in report.checks if not check.passed]
+    assert {check.group.split(",")[0] for check in report.checks} == PLUGIN_TEST_GROUPS
+    assert not report.warnings
+
+
+REJECTED_PLUGINS: dict[str, tuple[str, dict[str, str], str]] = {
+    "file_name": ("Demo-QIM", {}, "Nazwa <klucz>_plugin.py"),
+    "print": (
+        TEMPLATE_KEY,
+        {"        self._order = self._block_order()\n": "        self._order = self._block_order()\n        print(self._order)\n"},
+        "Brak operacji dyskowych",
+    ),
+    "import_os": (TEMPLATE_KEY, {"from typing import Any\n": "import os\nfrom typing import Any\n"}, "Importy wyłącznie"),
+    "global_rng": (
+        TEMPLATE_KEY,
+        {"np.random.default_rng(self.seed).permutation(BLOCK_COUNT)": "np.random.permutation(BLOCK_COUNT)"},
+        "Losowość wyłącznie",
+    ),
+    "builtin_key": ("dct", {}, "Klucz różny od kluczy wtyczek bazowych"),
+    "builtin_name": (TEMPLATE_KEY, {'"name": "QIM"': '"name": "dct"'}, "name różne"),
+    "unknown_profile": (TEMPLATE_KEY, {'["Profile_A", "Profile_B"]': '["Profile_A", "Profile_X"]'}, "supported_profiles"),
+    "float_output": (
+        TEMPLATE_KEY,
+        {"return np.clip(np.round(watermarked), 0, 255).astype(np.uint8)": "return watermarked"},
+        "embed() zwraca uint8",
+    ),
+    "no_param_validation": (
+        TEMPLATE_KEY,
+        {'        self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)\n': ""},
+        "__init__() odrzuca delta",
+    ),
+}
+
+
+@pytest.mark.parametrize(("key", "replacements", "failed_check"), REJECTED_PLUGINS.values(), ids=list(REJECTED_PLUGINS))
+def test_plugin_test_rejects_contract_violation(
+    key: str, replacements: dict[str, str], failed_check: str, tmp_path: Path
+) -> None:
+    plugin = _user_plugin_file(tmp_path / "source", key, replacements)
+
+    report = test_plugin.run_plugin_tests(plugin, tmp_path / "workspace")
+
+    assert not report.passed
+    assert any(failed_check in check.name for check in report.checks if not check.passed), report.render()
+
+
+def test_install_plugin_accepts_template_and_engine_runs_it_from_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+
+    report = engine.install_plugin(_user_plugin_file(tmp_path / "source"), workspace)
+    info = engine.discover_plugins(workspace)[TEMPLATE_KEY]
+    pipeline = engine.run(EXAMPLE_IMAGE, [TEMPLATE_KEY], ENGINE_ATTACKS, workspace=workspace)
+    extracted_again = engine.extract(workspace=workspace)
+
+    assert report.passed and not report.failed_checks
+    assert report.installed == storage_mgr.plugins_dir(workspace) / f"{TEMPLATE_KEY}{engine.PLUGIN_FILE_SUFFIX}"
+    assert info.user and info.config["name"] == "QIM"
+    assert not pipeline.errors and not extracted_again.errors
+    assert list(pipeline.results["attack"]) == ["none", "jpeg"]
+    assert _manifest_plugin_keys(storage_mgr.current_dir(workspace)) == [report.installed.name]
+
+
+def test_install_plugin_rejection_writes_no_file(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    plugin = _user_plugin_file(tmp_path / "source", replacements=REJECTED_PLUGINS["print"][1])
+
+    report = engine.install_plugin(plugin, workspace)
+
+    assert not report.passed and report.installed is None
+    assert [check.group for check in report.failed_checks] == [test_plugin.GROUP_STATIC]
+    assert not list(storage_mgr.plugins_dir(workspace).glob(f"*{engine.PLUGIN_FILE_SUFFIX}"))
+
+
+def test_install_plugin_with_same_key_updates_user_plugin(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    engine.install_plugin(_user_plugin_file(tmp_path / "first"), workspace)
+    assert engine.discover_plugins(workspace)[TEMPLATE_KEY].default_params()["delta"] == 15.0
+
+    updated = _user_plugin_file(
+        tmp_path / "second", replacements={'"default": 15.0': '"default": 9.5', "delta: float = 15.0": "delta: float = 9.5"}
+    )
+    report = engine.install_plugin(updated, workspace)
+
+    assert report.passed
+    assert engine.discover_plugins(workspace)[TEMPLATE_KEY].default_params()["delta"] == 9.5
+
+
+def test_remove_plugin_deletes_only_user_plugins(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    engine.install_plugin(_user_plugin_file(tmp_path / "source"), workspace)
+
+    removed = engine.remove_plugin(TEMPLATE_KEY, workspace)
+
+    assert not removed.exists()
+    assert TEMPLATE_KEY not in engine.plugin_keys(workspace)
+    with pytest.raises(ValueError):
+        engine.remove_plugin("dct", workspace)
+    with pytest.raises(KeyError):
+        engine.remove_plugin(TEMPLATE_KEY, workspace)
+
+
+def test_discover_plugins_skips_user_plugin_with_builtin_key(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    _user_plugin_file(storage_mgr.plugins_dir(workspace), "dct")
+
+    discovered = engine.discover_plugins(workspace)
+
+    assert not discovered["dct"].user
+    assert "powtarza się" in storage_mgr.errors_log_path(workspace).read_text(encoding="utf-8")
+
+
+def test_cli_import_plugin_and_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(engine, "install_plugin", functools.partial(engine.install_plugin, workspace=workspace))
+    monkeypatch.setattr(engine, "remove_plugin", functools.partial(engine.remove_plugin, workspace=workspace))
+    runner = CliRunner()
+    accepted = _user_plugin_file(tmp_path / "source")
+    rejected = _user_plugin_file(tmp_path / "bad", "bad_qim", {'"name": "QIM"': '"name": "LSB"'})
+
+    imported = runner.invoke(cli_app.app, ["import", "--plugin", str(accepted)])
+    refused = runner.invoke(cli_app.app, ["import", "--plugin", str(rejected)])
+    removed = runner.invoke(cli_app.app, ["plugins", "--remove", TEMPLATE_KEY])
+
+    assert imported.exit_code == 0, imported.output
+    assert refused.exit_code == 1 and "Odrzucono" in refused.output
+    assert removed.exit_code == 0, removed.output
+    assert not list(storage_mgr.plugins_dir(workspace).glob(f"*{engine.PLUGIN_FILE_SUFFIX}"))

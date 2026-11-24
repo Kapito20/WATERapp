@@ -141,10 +141,11 @@ cython_debug/
 
 
 # --- Workspace (stan aplikacji, 02_ARCHITECTURE.md §3) ---
-# Dane wejściowe użytkownika, pliki wczytane z dysku, sloty sesji i log błędów; w repozytorium tylko .gitkeep
+# Dane wejściowe użytkownika, pliki wczytane z dysku, wtyczki użytkownika, sloty sesji i log błędów; w repozytorium tylko .gitkeep
 workspace/datasets/*
 workspace/payloads/*
 workspace/uploads/*
+workspace/plugins/*
 workspace/current/*
 workspace/previous/*
 workspace/saved/*
@@ -153,6 +154,7 @@ workspace/.swap-*/
 !workspace/datasets/.gitkeep
 !workspace/payloads/.gitkeep
 !workspace/uploads/.gitkeep
+!workspace/plugins/.gitkeep
 !workspace/current/.gitkeep
 !workspace/previous/.gitkeep
 !workspace/saved/.gitkeep

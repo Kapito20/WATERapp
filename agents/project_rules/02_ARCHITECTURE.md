@@ -49,6 +49,7 @@ workspace/
 ├── datasets/            # zbiory obrazów nośnych (classic/, <nazwa>/)
 ├── payloads/            # pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
 ├── uploads/             # obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG)
+├── plugins/             # wtyczki użytkownika <klucz>_plugin.py przyjęte po test_plugin.py (plugin.md §7)
 ├── current/             # bieżąca sesja
 │   ├── manifest.json
 │   ├── 0_cover/         # obrazy nośne po sprowadzeniu do 512x512 (RGB, PNG)
@@ -72,6 +73,7 @@ workspace/
 6. **Czyszczenie** (`storage_mgr.clear_session()`) przenosi `current/` do `previous/` jak nowa analiza (reguła 1) i zostawia pusty `current/`; przywrócenie `previous` cofa czyszczenie, a `saved/` pozostaje bez zmian (decyzja użytkownika 2026-11-23). Usuwanie sesji zapisanej odbywa się osobno, po nazwie.
 7. **Import plików z dysku** (`import`, okna Eksploratora w GUI): plik jest weryfikowany (rozszerzenie z listy obsługiwanych formatów `IMAGE_EXTENSIONS`, poprawne dekodowanie; inaczej `ValueError` i brak zapisu). Plik zastępczy dostawcy chmury, którego zawartość nie została pobrana (np. zdjęcie z telefonu przez Phone Link), daje `ValueError` z osobnym komunikatem „zawartość nie jest dostępna lokalnie” (atrybuty Windows OFFLINE / RECALL albo same zera po odczycie). Obraz jest sprowadzany do 512x512 regułą z `01_PROJECT_ASSUMPTIONS.md` §2 – dla całego obrazu albo dla wskazanego obszaru (`storage_mgr.import_files(…, regions=…)`, jeden obszar na plik) – i zapisywany jako `uploads/<nazwa>.png`; logo (`import --logo`) trafia do `payloads/<nazwa>.png` bez zmiany rozmiaru (dopasowanie do profilu wykonuje `payload_mgr`). Plik o tej samej nazwie jest nadpisywany. `uploads/` nie jest sesją i nie jest czyszczony automatycznie.
 8. **Nazwy plików:** `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/` oraz `<obraz>__<wtyczka>-<hp>__<atak>-<ha>.png` w `2_attacked/` i `3_extracted/`, gdzie `<hp>` i `<ha>` to pierwsze 6 znaków SHA-1 z JSON parametrów (klucze posortowane), a `<atak>` to nazwy połączone znakiem `+`. Ta sama wtyczka z różną siłą i ten sam atak z różnymi parametrami nie kolidują.
+9. **Wtyczki użytkownika** (`import --plugin`, przycisk „Załaduj swój algorytm” w `Home`): `engine.install_plugin()` uruchamia `test_plugin.py` w osobnym procesie z limitem czasu (`plugin.md` §7); wtyczka zaliczona jest kopiowana do `workspace/plugins/<klucz>_plugin.py`, niezaliczona nie jest zapisywana. Silnik wykrywa ją obok wtyczek bazowych (klucz wtyczki bazowej ma pierwszeństwo, duplikat trafia do `app_errors.jsonl`), a `manifest.json` zapisuje ścieżkę `workspace/plugins/…`. Plik o tym samym kluczu zastępuje wtyczkę; `engine.remove_plugin()` usuwa kopię. `plugins/` nie jest sesją: przeniesienie `current/` do `previous/` i zapis sesji go nie dotyczą, więc sesja zapisana z wtyczką użytkownika zachowuje wyniki, ale jej etapy można wykonać ponownie tylko póki wtyczka jest wczytana.
 
 **`manifest.json`** (pamięć ostatnio wykonanych operacji i manifest eksperymentu):
 ```json
@@ -110,7 +112,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 ## 4. Równoważność GUI i CLI
 | Zakładka GUI | Plik widoku | Komenda CLI | Funkcja `core` |
 |---|---|---|---|
-| Home | `home.py` | `plugins` | `engine.discover_plugins()` – opis protokołu, kafelki algorytmów i metryk |
+| Home | `home.py` | `plugins`, `import --plugin`, `plugins --remove` | `engine.discover_plugins()` – opis protokołu, kafelki algorytmów i metryk; `engine.install_plugin()`, `engine.remove_plugin()` – wtyczki użytkownika (`plugin.md` §7) |
 | Embedding | `embedding.py` | `embed`, `import`, `logo` | `engine.embed()`; `storage_mgr.import_files()`; `storage_mgr.prepare_logo()` |
 | Attack | `attack.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
 | Extraction | `extraction.py` | `extract`, `extract --file … --output …`, `report --pdf` | `engine.extract()`; `engine.extract_file()`; `report_mgr.export_pdf()` |
@@ -121,6 +123,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 **Komendy CLI celu 8** (pozostałe bez zmian):
 * `session restore <previous|nazwa>`, `session export <slot> --output <folder> [--zip]`, `session delete <nazwa>`; `session status` pokazuje także sloty `previous` i liczbę sesji zapisanych;
 * `import <plik>... [--logo]` – import plików z dysku (§3, reguła 7), wypisuje rozmiar pierwotny i wykonaną operację; w GUI odpowiada mu przycisk „Wczytaj z dysku…” w każdej zakładce z wyborem pliku; `import <plik> --region x,y,width,height` – obszar obrazu pierwotnego dla jednego pliku obrazu (bez `--logo`), w GUI zaznaczany myszą w podglądzie wczytania;
+* `import <plik>_plugin.py... --plugin` – wczytanie wtyczki użytkownika (§3, reguła 9): tabela kontroli `test_plugin.py`, kod wyjścia 1 przy odrzuceniu; w GUI przycisk „Załaduj swój algorytm” w `Home`; `plugins --remove <klucz>` – usunięcie wtyczki użytkownika (w GUI przycisk „Usuń” na jej kafelku); `plugins` pokazuje kolumnę „źródło” (`bazowa` / `użytkownika`);
 * `logo <plik> [--profile A|B] [--threshold 0..254] [--invert]` – logo czarno-białe w rozmiarze profilu (`01_PROJECT_ASSUMPTIONS.md` §3.2) zapisane jako `workspace/payloads/<nazwa>_<profil>.png`, z podglądem znakowym w terminalu; bez `--threshold` próg Otsu;
 * `report [--session <slot>] --pdf <plik>` – raport PDF; `--session` przyjmuje `previous` albo nazwę sesji zapisanej, domyślnie `current`;
 * `attack --file <plik> --attack … --output <folder>` i `extract --file <plik> --plugin … --profile … [--cover …] [--logo …] --output <folder>` – funkcje na pliku własnym (§2);

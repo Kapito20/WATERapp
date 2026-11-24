@@ -180,7 +180,13 @@ def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[d
     with ui.tile(ui.TILE_NEUTRAL, "extraction-filter"):
         plugin_column, attack_column, image_column = st.columns(3)
         with plugin_column:
-            chosen_plugins = st.multiselect("Wtyczki", plugins, default=plugins, key=_options_key(FILTER_PLUGINS_KEY, plugins))
+            chosen_plugins = st.multiselect(
+                "Algorytmy",
+                plugins,
+                default=plugins,
+                format_func=ui.plugin_label,
+                key=_options_key(FILTER_PLUGINS_KEY, plugins),
+            )
         with attack_column:
             chosen_attacks = st.multiselect("Ataki", attacks, default=attacks, key=_options_key(FILTER_ATTACKS_KEY, attacks))
         with image_column:
@@ -202,12 +208,13 @@ def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any]) -> 
     verified_role = ui.ROLE_EMBEDDED if row["attack"] == metrics.NO_ATTACK else ui.ROLE_ATTACKED
     mark, mark_source = ui.reference_mark(manifest, row["image"])
     recovered = ui.session_logo(extracted) if extracted.is_file() else None
-    params = ui.format_params(json.loads(row["params"]))
+    plugin_params = json.loads(row["params"])
+    params = ui.format_plugin_params(row["plugin"], plugin_params)
     attack = ui.attack_label(row)
     passed = ui.yes_no(row[ui.PASSED_COLUMN])
     identifier = f"extraction-{extracted.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        ui.badge_row([(row["plugin"], "blue"), (params, "gray"), (attack, "gray")])
+        ui.badge_row([*ui.plugin_badges(row["plugin"], plugin_params), ui.attack_chip(ui.row_cascade(row))])
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, verified_role, verified),
@@ -228,7 +235,7 @@ def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any]) -> 
                 f"{verified_role} → `{ui.display_path(verified)}`",
                 f"{ui.ROLE_RECOVERED_MARK} → `{ui.display_path(extracted)}`",
                 f"{ui.ROLE_REFERENCE_MARK} → `{mark_source}`",
-                f"Wtyczka `{row['plugin']}` · params `{params}` · profil `{row['profile']}`",
+                f"Algorytm {ui.plugin_label(row['plugin'])} · params `{params}` · profil `{row['profile']}`",
                 f"Atak `{attack}` · obraz źródłowy `{row['image']}`",
             ]
         )
@@ -250,7 +257,7 @@ def _render_own_file_controls() -> OwnFileRequest | None:
     with st.form("extraction-own-form", border=False):
         _, params_column, _ = st.columns(3)
         with params_column, ui.tile(ui.TILE_INPUT, "extraction-own-params"):
-            st.markdown(f"**{info.key}** · {info.config['name']}")
+            st.markdown(f"**{ui.plugin_title(info)}**")
             if not info.config["params"]:
                 st.caption("Wtyczka nie ma hiperparametrów.")
             params = ui.plugin_params_controls(info, f"extraction-own-{info.key}")
@@ -298,9 +305,9 @@ def _render_own_image_step() -> Path | None:
 
 def _render_own_plugin_step(plugins: Mapping[str, engine.PluginInfo]) -> tuple[engine.PluginInfo, str, Path | None]:
     st.markdown("**2. Algorytm i profil**")
-    info = plugins[st.selectbox("Wtyczka", list(plugins), key=OWN_PLUGIN_KEY)]
+    info = plugins[st.selectbox("Algorytm", list(plugins), format_func=ui.plugin_label, key=OWN_PLUGIN_KEY)]
     profile = ui.profile_control(OWN_PROFILE_KEY)
-    ui.badge_row([(info.key, "blue"), (f"ślepa: {ui.yes_no(info.is_blind)}", "gray")])
+    ui.badge_row([ui.plugin_chip(info.key), (f"ekstrakcja {ui.extraction_kind(info)}", "gray")])
     if info.is_blind:
         return info, profile, None
     st.caption("Wtyczka nieślepa: odczyt wymaga obrazu oryginalnego.")
@@ -369,9 +376,11 @@ def _render_own_file_result() -> None:
         if result.logo is not None:
             reference = ui.payload_logo(result.logo, extraction.profile)
             cells.append(ui.ImageCell(ui.TILE_REFERENCE, ui.ROLE_REFERENCE_MARK, reference, ui.display_path(result.logo)))
-        params = ui.format_params(extraction.params)
+        params = ui.format_plugin_params(extraction.plugin, extraction.params)
         with ui.tile(ui.TILE_NEUTRAL, "extraction-own-result"):
-            ui.badge_row([(extraction.plugin, "blue"), (params, "gray"), (f"profil {extraction.profile}", "gray")])
+            ui.badge_row(
+                [*ui.plugin_badges(extraction.plugin, extraction.params), (f"profil {extraction.profile}", "gray")]
+            )
             ui.image_row(cells, key="extraction-own-result", columns=ROW_COLUMNS)
             if extraction.ber is None:
                 st.caption("BER i NCC wymagają logo wzorcowego.")
@@ -387,8 +396,8 @@ def _render_own_file_result() -> None:
                     f"{ui.ROLE_OWN_IMAGE} → `{ui.display_path(result.source)}`",
                     f"{ui.ROLE_RECOVERED_MARK} → `{saved}`",
                     f"{ui.ROLE_REFERENCE_MARK} → `{ui.display_path(result.logo) if result.logo else 'brak'}`",
-                    f"Wtyczka `{extraction.plugin}` · params `{params}` · profil `{extraction.profile}` · "
-                    f"pojemność `{extraction.capacity_bits}` bit",
+                    f"Algorytm {ui.plugin_label(extraction.plugin)} · params `{params}` · "
+                    f"profil `{extraction.profile}` · pojemność [bit] `{ui.format_value(extraction.capacity_bits)}`",
                 ]
             )
     if extraction.output is not None:

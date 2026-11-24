@@ -7,7 +7,7 @@ odchylenia i liczebności z raportu zbiorczego; GUI nie liczy nowych statystyk.
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +221,7 @@ def _render_summary(summary: pd.DataFrame) -> None:
 
 def _summary_table(summary: pd.DataFrame) -> pd.DataFrame:
     table = summary[[*metrics.SUMMARY_GROUP_COLUMNS, metrics.SUMMARY_COUNT_COLUMN]].copy()
+    table[PLUGIN_COLUMN] = ui.plugin_labels(table[PLUGIN_COLUMN])
     for metric in metrics.SUMMARY_VALUE_COLUMNS:
         means, deviations = summary[f"{metric}{MEAN_SUFFIX}"], summary[f"{metric}{STD_SUFFIX}"]
         table[metric] = [_format_mean_std(metric, mean, std) for mean, std in zip(means, deviations, strict=True)]
@@ -237,7 +238,12 @@ def _render_charts(summary: pd.DataFrame, results: pd.DataFrame) -> None:
         st.subheader("Wykresy porównawcze")
         plugin_column, attack_column = st.columns(2)
         with plugin_column:
-            plugins = _view_filter("Wtyczki na wykresach", list(dict.fromkeys(frame[PLUGIN_COLUMN])), PLUGIN_FILTER_KEY)
+            plugins = _view_filter(
+                "Algorytmy na wykresach",
+                list(dict.fromkeys(frame[PLUGIN_COLUMN])),
+                PLUGIN_FILTER_KEY,
+                format_func=ui.plugin_label,
+            )
         with attack_column:
             attack_order = _attack_order(results)
             attacks = _view_filter("Ataki na wykresie odporności", attack_order, ATTACK_FILTER_KEY)
@@ -271,12 +277,19 @@ def _render_charts(summary: pd.DataFrame, results: pd.DataFrame) -> None:
 
 
 def _chart_frame(summary: pd.DataFrame) -> pd.DataFrame:
-    """Raport zbiorczy z etykietą ataku (składnia ``--attack``) i etykietą serii (wtyczka lub wtyczka · params)."""
+    """Raport zbiorczy z etykietą ataku (``ui.attack_label``) i etykietą serii (nazwa algorytmu lub nazwa · params)."""
     frame = summary.copy()
     frame[ATTACK_LABEL_COLUMN] = [ui.attack_label(row) for row in frame[["attack", "attack_params"]].to_dict("records")]
     variants = frame.groupby(PLUGIN_COLUMN)["params"].transform("nunique")
-    params_text = frame["params"].map(lambda text: ui.format_params(json.loads(text)))
-    frame[SERIES_COLUMN] = frame[PLUGIN_COLUMN].where(variants == 1, frame[PLUGIN_COLUMN] + " · " + params_text)
+    names = ui.plugin_labels(frame[PLUGIN_COLUMN])
+    params_text = pd.Series(
+        [
+            ui.format_plugin_params(plugin, json.loads(text))
+            for plugin, text in zip(frame[PLUGIN_COLUMN], frame["params"], strict=True)
+        ],
+        index=frame.index,
+    )
+    frame[SERIES_COLUMN] = names.where(variants == 1, names + " · " + params_text)
     return frame
 
 
@@ -286,11 +299,11 @@ def _attack_order(results: pd.DataFrame) -> list[str]:
     return list(dict.fromkeys(ui.attack_label(row) for row in attacks))
 
 
-def _view_filter(label: str, options: Sequence[str], key: str) -> list[str]:
+def _view_filter(label: str, options: Sequence[str], key: str, format_func: Callable[[str], str] = str) -> list[str]:
     """Filtr widoku wykresów: domyślnie wszystkie opcje; pozycje spoza opcji (po zmianie sesji) są pomijane."""
     stored = st.session_state.get(key)
     st.session_state[key] = list(options) if stored is None else [value for value in stored if value in options]
-    return st.multiselect(label, options, key=key)
+    return st.multiselect(label, options, format_func=format_func, key=key)
 
 
 def _series_styles(frame: pd.DataFrame) -> tuple[dict[str, str], dict[str, str]]:
