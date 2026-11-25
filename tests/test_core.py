@@ -8,15 +8,17 @@ import sys
 import warnings
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 import pandas as pd
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from cli import cli_app
-from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
+from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
 import test as contract_test
 import test_plugin
 
@@ -378,6 +380,31 @@ def test_corrupted_logo_raises_value_error(tmp_path: Path) -> None:
         storage_mgr.prepare_logo(corrupted, payload_mgr.get_profile("A"), workspace=tmp_path / "workspace")
     with pytest.raises(FileNotFoundError):
         payload_mgr.load_logo(tmp_path / "brak.png")
+
+
+def test_logo_loading_reads_file_once_and_reports_cloud_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    placeholder = tmp_path / "logo_w_chmurze.png"
+    placeholder.write_bytes(bytes(2048))
+    logo_rgb = image_mgr.save_png(_random_image((40, 30, 3), seed=5), tmp_path / "logo_rgb.png")
+    reads: list[Path] = []
+    read_from_disk = np.fromfile
+
+    def counting_fromfile(file: Any, *args: Any, **kwargs: Any) -> np.ndarray:
+        reads.append(Path(file))
+        return read_from_disk(file, *args, **kwargs)
+
+    with pytest.raises(ValueError, match="nie jest dostępna lokalnie"):
+        payload_mgr.load_logo(placeholder)
+    with pytest.raises(ValueError, match="nie jest dostępna lokalnie"):
+        payload_mgr.load_logo_rgb(placeholder)
+    monkeypatch.setattr(np, "fromfile", counting_fromfile)
+    rgb = payload_mgr.load_logo_rgb(logo_rgb)
+    monkeypatch.undo()
+
+    assert reads == [logo_rgb]
+    np.testing.assert_array_equal(rgb, image_mgr.load_original_rgb(logo_rgb))
 
 
 def test_random_payload_is_deterministic_per_image_name() -> None:
@@ -1130,6 +1157,39 @@ def test_image_scans_skip_subfolder_named_like_image(tmp_path: Path) -> None:
     assert [path.name for path in train_hidden.list_images(folder)] == ["obraz.png"]
 
 
+def test_image_lists_share_one_case_insensitive_order(tmp_path: Path) -> None:
+    from gui import views as ui
+
+    folder = tmp_path / "zbior"
+    folder.mkdir()
+    for name in ("b.png", "D.bmp", "a.PNG", "C.jpg", "notatki.txt"):
+        (folder / name).write_bytes(b"bez dekodowania")
+    (folder / "E.png").mkdir()
+    expected = ["a.PNG", "b.png", "C.jpg", "D.bmp"]
+
+    assert [path.name for path in image_mgr.image_files(folder)] == expected
+    assert [path.name for path in engine.resolve_images(folder)] == expected
+    assert [path.name for path in storage_mgr.scan_import_folder(folder, tmp_path / "workspace").images] == expected
+    assert [path.name for path in ui.image_files(folder)] == expected
+    assert image_mgr.image_files(tmp_path / "brak") == []
+
+
+def test_stem_collision_check_ignores_letter_case(tmp_path: Path) -> None:
+    folder = tmp_path / "zbior"
+    folder.mkdir()
+    for name in ("Kot.png", "kot.jpg"):
+        (folder / name).write_bytes(b"bez dekodowania")
+    workspace = tmp_path / "workspace"
+
+    with pytest.raises(ValueError, match="kolidują w 0_cover/"):
+        engine.resolve_images(folder)
+    with pytest.raises(ValueError, match="kolidują"):
+        storage_mgr.scan_import_folder(folder, workspace)
+    with pytest.raises(ValueError, match="kolidują"):
+        storage_mgr.import_files(image_mgr.image_files(folder), workspace=workspace)
+    assert not storage_mgr.uploads_dir(workspace).exists()
+
+
 def test_import_folder_normalizes_images_and_skips_subfolders_and_other_files(tmp_path: Path) -> None:
     source = _image_folder(
         tmp_path / "zdjecia",
@@ -1426,6 +1486,7 @@ def test_cli_import_plugin_and_remove(tmp_path: Path, monkeypatch: pytest.Monkey
 
     assert imported.exit_code == 0, imported.output
     assert refused.exit_code == 1 and "Odrzucono" in refused.output
+    assert "agents/" not in refused.output and "plugin_template.py" in refused.output
     assert removed.exit_code == 0, removed.output
     assert not list(storage_mgr.plugins_dir(workspace).glob(f"*{engine.PLUGIN_FILE_SUFFIX}"))
 
@@ -1485,6 +1546,87 @@ def test_contract_test_param_overrides_use_engine_validation() -> None:
         contract_test.parse_param_overrides(["quant_scale"], info)
     with pytest.raises(KeyError):
         contract_test.parse_param_overrides(["unknown=1"], info)
+
+
+def test_plugin_and_attack_specs_round_trip_between_cli_and_gui() -> None:
+    windows_path = "D:/wtyczki/dct_plugin.py"
+    cascade = [("jpeg", {"quality": 50}), ("rotation", {"angle": 10.0, "oracle_resync": True})]
+    attack_text = engine.format_attack_spec(cascade)
+
+    assert engine.parse_plugin_spec("dct") == ("dct", {})
+    assert engine.parse_plugin_spec("dct:quant_scale=0.5..1.5..0.25, seed=7") == (
+        "dct",
+        {"quant_scale": "0.5..1.5..0.25", "seed": "7"},
+    )
+    assert engine.parse_plugin_spec(windows_path) == (windows_path, {})
+    assert engine.parse_plugin_spec(f"{windows_path}:quant_scale=1.0") == (windows_path, {"quant_scale": "1.0"})
+    with pytest.raises(ValueError, match="nazwa=wartość"):
+        engine.parse_plugin_spec("dct:quant_scale=1.0,seed")
+    assert engine.format_plugin_spec("dct", {"quant_scale": "0.5..1.5..0.25", "seed": 7}) == (
+        "dct:quant_scale=0.5..1.5..0.25,seed=7"
+    )
+    assert engine.format_plugin_spec("lsb", {}) == "lsb"
+    assert attack_text == "jpeg:quality=50+rotation:angle=10.0,oracle_resync=True"
+    assert engine.resolve_cascades([attack_text]) == engine.resolve_cascades([cascade])
+    assert engine.format_attack_spec([]) == metrics.NO_ATTACK
+    assert engine.parse_attack_spec(metrics.NO_ATTACK) == []
+
+
+def test_display_and_project_paths_are_shared_by_core_and_gui(tmp_path: Path) -> None:
+    from gui import views as ui
+
+    outside = tmp_path / "logo.png"
+
+    assert storage_mgr.display_path(EXAMPLE_LOGO) == "src/logo.png"
+    assert storage_mgr.project_path("src/logo.png") == EXAMPLE_LOGO
+    assert storage_mgr.display_path(outside) == outside.resolve().as_posix()
+    assert storage_mgr.project_path(storage_mgr.display_path(outside)) == outside.resolve()
+    assert engine.make_payload(engine.PAYLOAD_LOGO, EXAMPLE_LOGO).logo == "src/logo.png"
+    assert ui.display_path is storage_mgr.display_path and ui.project_path is storage_mgr.project_path
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("True", True), (" false ", False), (True, True), (np.bool_(False), False), (float("nan"), False)],
+)
+def test_as_bool_reads_csv_flags(value: Any, expected: bool) -> None:
+    assert storage_mgr.as_bool(value) is expected
+
+
+def test_manifest_plugins_keeps_branch_of_removed_user_plugin() -> None:
+    from gui import views as ui
+
+    removed = "workspace/plugins/usunieta_qim_plugin.py"
+    manifest = {
+        "plugins": [
+            {"path": "plugins/classic/dct_plugin.py", "params": {"quant_scale": 1.0}},
+            {"path": removed, "params": {"step": 8}},
+        ]
+    }
+
+    assert not storage_mgr.project_path(removed).exists()
+    assert ui.manifest_plugins(manifest) == [("dct", {"quant_scale": 1.0}), ("usunieta_qim", {"step": 8})]
+
+
+def test_cli_run_and_report_show_attack_quality_columns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(engine, "run", functools.partial(engine.run, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=workspace))
+    monkeypatch.setattr(cli_app, "console", Console(width=300))
+    runner = CliRunner()
+
+    run = runner.invoke(cli_app.app, ["run", str(EXAMPLE_IMAGE), "-p", "lsb", "-a", "jpeg:quality=50"])
+    report = runner.invoke(cli_app.app, ["report"])
+
+    assert run.exit_code == 0, run.output
+    header = next(line for line in run.output.splitlines() if "attack_psnr" in line)
+    assert all(column in header for column in cli_app.RESULT_DISPLAY_COLUMNS)
+    results = storage_mgr.read_results(storage_mgr.current_dir(workspace))
+    attacked = results[results["attack"] == "jpeg"].iloc[0]
+    for column in ("attack_psnr", "attack_ssim"):
+        assert report_mgr.format_number(attacked[column], metrics.METRIC_DECIMALS[column]) in run.output
+    assert report.exit_code == 0, report.output
+    assert "Raport zbiorczy: current" in report.output
 
 
 def _clean_folder(tmp_path: Path) -> Path:

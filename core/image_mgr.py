@@ -7,8 +7,14 @@ rozmiaru jest kadrowany centralnie (oba boki ≥ 512) albo najpierw powiększany
 by krótszy bok miał 512 px – proporcje treści nie zmieniają się. Przy wczytywaniu
 z dysku regułę można zastosować do wskazanego obszaru obrazu (``CropRegion``), tak
 jak do fragmentu w ataku ``cropping``.
+
+Moduł jest też jedynym miejscem listowania plików obrazów w folderze (``image_files``),
+sprawdzania kolizji nazw bez rozszerzenia (``require_distinct_stems``) i bezpiecznego
+odczytu pliku obrazu (``read_image_file``) dla silnika, importu, ładunku i GUI.
 """
 
+import os
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,6 +122,84 @@ class Thumbnail:
         )
 
 
+@dataclass(frozen=True)
+class EncodedImage:
+    """Zawartość pliku obrazu odczytana z dysku jednym odczytem; dekodowanie w dowolnym trybie OpenCV z pamięci."""
+
+    path: Path
+    raw: np.ndarray
+
+    def decode(self, flags: int = cv2.IMREAD_COLOR) -> np.ndarray:
+        """Dekoduje zawartość pliku (``cv2.imdecode`` z trybem ``flags``).
+
+        Raises:
+            ValueError: Pliku nie da się zdekodować jako obrazu albo jego zawartość nie jest dostępna
+                lokalnie (plik zastępczy dostawcy chmury).
+        """
+        decoded = cv2.imdecode(self.raw, flags)
+        if decoded is not None:
+            return decoded
+        if _is_unavailable_locally(self.path, self.raw):
+            raise ValueError(
+                "Zawartość pliku nie jest dostępna lokalnie (plik zastępczy dostawcy chmury, np. Phone Link "
+                f"albo OneDrive, którego nie pobrano) – skopiuj plik na dysk lokalny: {self.path}"
+            )
+        raise ValueError(f"Plik nie jest obsługiwanym obrazem (dekodowanie nie powiodło się): {self.path}")
+
+
+def read_image_file(path: str | Path) -> EncodedImage:
+    """Odczytuje plik obrazu z dysku (nośnik, logo, podgląd) bez dekodowania.
+
+    Raises:
+        FileNotFoundError: Plik nie istnieje.
+    """
+    source = Path(path)
+    if not source.is_file():
+        raise FileNotFoundError(f"Nie znaleziono pliku obrazu: {source}")
+    # cv2.imread nie obsługuje na Windows ścieżek spoza ASCII (np. polskich znaków),
+    # dlatego plik jest czytany przez NumPy i dekodowany z bufora.
+    return EncodedImage(source, np.fromfile(source, dtype=np.uint8))
+
+
+def is_image_name(name: str) -> bool:
+    """Czy nazwa pliku ma rozszerzenie obrazu z ``IMAGE_EXTENSIONS`` (bez rozróżniania wielkości liter)."""
+    return Path(name).suffix.lower() in IMAGE_EXTENSIONS
+
+
+def file_name_order(name: str) -> tuple[str, str]:
+    """Klucz sortowania nazw plików: bez rozróżniania wielkości liter, przy równych nazwach – nazwa dokładna."""
+    return name.casefold(), name
+
+
+def image_files(folder: str | Path) -> list[Path]:
+    """Pliki obrazów leżące wprost w folderze (rozszerzenia ``IMAGE_EXTENSIONS``, bez podkatalogów).
+
+    Kolejność wyznacza ``file_name_order``, więc ten sam folder daje tę samą listę w silniku,
+    imporcie folderu i GUI niezależnie od systemu plików. Podkatalog o nazwie z rozszerzeniem
+    obrazu (np. ``zbior.png/``) jest pomijany; ścieżka, która nie jest folderem, daje pustą listę.
+    """
+    directory = Path(folder)
+    if not directory.is_dir():
+        return []
+    with os.scandir(directory) as entries:
+        names = [entry.name for entry in entries if entry.is_file() and is_image_name(entry.name)]
+    return [directory / name for name in sorted(names, key=file_name_order)]
+
+
+def require_distinct_stems(paths: Sequence[Path], destination: str) -> None:
+    """Sprawdza, czy pliki zapisywane jako ``<nazwa bez rozszerzenia>.png`` nie kolidują w ``destination``.
+
+    Porównanie pomija wielkość liter, bo na Windows ``a.png`` i ``A.png`` to ten sam plik.
+
+    Raises:
+        ValueError: Dwa pliki mają tę samą nazwę bez rozszerzenia (np. ``a.png`` i ``A.jpg``).
+    """
+    counts = Counter(path.stem.casefold() for path in paths)
+    duplicates = sorted({path.stem for path in paths if counts[path.stem.casefold()] > 1}, key=file_name_order)
+    if duplicates:
+        raise ValueError(f"Pliki o tej samej nazwie bez rozszerzenia kolidują w {destination}: {duplicates}.")
+
+
 def load_image(path: str | Path) -> np.ndarray:
     """Wczytuje obraz z dysku jako nośnik RGB ``uint8`` o kształcie ``(512, 512, 3)`` (reguła 512x512).
 
@@ -134,7 +218,7 @@ def load_original_rgb(path: str | Path) -> np.ndarray:
         ValueError: Pliku nie da się zdekodować jako obrazu albo jego zawartość nie jest dostępna
             lokalnie (plik zastępczy dostawcy chmury).
     """
-    return cv2.cvtColor(_decode_image_file(Path(path)), cv2.COLOR_BGR2RGB)
+    return cv2.cvtColor(read_image_file(path).decode(cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
 
 
 def cover_operation(shape: tuple[int, ...], region: CropRegion | None = None) -> CoverOperation:
@@ -290,23 +374,6 @@ def save_png(image: np.ndarray, path: str | Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     buffer.tofile(target)
     return target
-
-
-def _decode_image_file(path: Path) -> np.ndarray:
-    # cv2.imread nie obsługuje na Windows ścieżek spoza ASCII (np. polskich znaków),
-    # dlatego plik jest czytany przez NumPy i dekodowany z bufora.
-    if not path.is_file():
-        raise FileNotFoundError(f"Nie znaleziono pliku obrazu: {path}")
-    raw = np.fromfile(path, dtype=np.uint8)
-    bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-    if bgr is None:
-        if _is_unavailable_locally(path, raw):
-            raise ValueError(
-                "Zawartość pliku nie jest dostępna lokalnie (plik zastępczy dostawcy chmury, np. Phone Link "
-                f"albo OneDrive, którego nie pobrano) – skopiuj plik na dysk lokalny: {path}"
-            )
-        raise ValueError(f"Plik nie jest obsługiwanym obrazem (dekodowanie nie powiodło się): {path}")
-    return bgr
 
 
 def _is_unavailable_locally(path: Path, raw: np.ndarray) -> bool:

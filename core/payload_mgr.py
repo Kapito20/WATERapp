@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from core.image_mgr import load_original_rgb
+from core.image_mgr import read_image_file
 
 DEFAULT_RANDOM_SEED: int = 42
 GRAY_LEVEL_MAX: int = 255
@@ -63,35 +63,36 @@ def load_logo(path: str | Path) -> np.ndarray:
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
-        ValueError: Plik jest uszkodzony albo nie jest obsługiwanym obrazem.
+        ValueError: Plik jest uszkodzony, nie jest obsługiwanym obrazem albo jego zawartość
+            nie jest dostępna lokalnie (``image_mgr.read_image_file``).
     """
-    source = Path(path)
-    raw = _read_logo_file(source)
-    decoded = _decode_logo(raw, cv2.IMREAD_UNCHANGED, source)
+    encoded = read_image_file(path)
+    decoded = encoded.decode(cv2.IMREAD_UNCHANGED)
     if _has_alpha(decoded):
         return cv2.cvtColor(_composite_on_white(decoded), cv2.COLOR_RGB2GRAY)
     if decoded.ndim == 2 and decoded.dtype == np.uint8:
         return decoded
-    return _decode_logo(raw, cv2.IMREAD_GRAYSCALE, source)
+    return encoded.decode(cv2.IMREAD_GRAYSCALE)
 
 
 def load_logo_rgb(path: str | Path) -> np.ndarray:
     """Wczytuje plik logo jako RGB ``uint8`` w oryginalnym rozmiarze (import i przygotowanie logo).
 
     Kanał przezroczystości jest kompozytowany na białym tle jak w ``load_logo``; obraz bez niego
-    jest wczytywany przez ``image_mgr.load_original_rgb``.
+    daje to samo co ``image_mgr.load_original_rgb``. Plik jest odczytywany z dysku jeden raz.
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
         ValueError: Plik jest uszkodzony, nie jest obsługiwanym obrazem albo jego zawartość
             nie jest dostępna lokalnie.
     """
-    source = Path(path)
-    if source.is_file():
-        decoded = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-        if decoded is not None and _has_alpha(decoded):
-            return _composite_on_white(decoded)
-    return load_original_rgb(source)
+    encoded = read_image_file(path)
+    decoded = encoded.decode(cv2.IMREAD_UNCHANGED)
+    if _has_alpha(decoded):
+        return _composite_on_white(decoded)
+    # Drugie dekodowanie z pamięci (IMREAD_COLOR) uwzględnia orientację EXIF i 16-bitową głębię
+    # dokładnie jak load_original_rgb; tryb IMREAD_UNCHANGED tego nie robi.
+    return cv2.cvtColor(encoded.decode(cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
 
 
 @dataclass(frozen=True)
@@ -183,20 +184,6 @@ def random_bits(image_name: str, profile: PayloadProfile, seed: int = DEFAULT_RA
         raise ValueError("Nazwa obrazu dla ładunku random nie może być pusta.")
     rng = np.random.default_rng([seed, zlib.crc32(name_stem.encode("utf-8"))])
     return rng.integers(0, 2, size=profile.n_bits, dtype=np.uint8)
-
-
-def _read_logo_file(source: Path) -> np.ndarray:
-    if not source.is_file():
-        raise FileNotFoundError(f"Nie znaleziono pliku logo: {source}")
-    # cv2.imread nie obsługuje na Windows ścieżek spoza ASCII, stąd dekodowanie z bufora.
-    return np.fromfile(source, dtype=np.uint8)
-
-
-def _decode_logo(raw: np.ndarray, flags: int, source: Path) -> np.ndarray:
-    decoded = cv2.imdecode(raw, flags)
-    if decoded is None:
-        raise ValueError(f"Plik logo jest uszkodzony albo nie jest obsługiwanym obrazem: {source}")
-    return decoded
 
 
 def _has_alpha(decoded: np.ndarray) -> bool:

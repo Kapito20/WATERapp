@@ -107,17 +107,8 @@ def _render_cover_preview(source: Path) -> None:
     images = ui.image_files(source) if source.is_dir() else [source]
     if source.is_dir():
         st.caption(f"Folder: `{len(images)}` obrazów; analiza wieloobrazowa, podgląd pierwszego.")
-    if not images:
-        return
-    with ui.input_errors():
-        st.image(ui.source_image(images[0]), width="stretch")
-        st.caption(ui.ROLE_ORIGINAL, help=ui.display_path(images[0]))
-        ui.details(
-            [
-                f"{ui.ROLE_ORIGINAL} → `{ui.display_path(images[0])}`",
-                f"Reguła 512x512: `{ui.cover_description(images[0])}`",
-            ]
-        )
+    if images:
+        ui.cover_preview(images[0])
 
 
 def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> ui.PluginChoice:

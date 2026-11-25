@@ -11,6 +11,11 @@ zarejestrowane klucze przed każdym przebiegiem strony, bo Streamlit usuwa stan 
 których nie narysowano. Argumenty silnika i podgląd konfiguracji buduje
 ``shared_configuration`` wyłącznie ze stanu, więc widok uruchamia dokładnie to, co pokazuje podgląd.
 
+Klucze ``st.session_state`` kontrolek parametrów i zakresów buduje wyłącznie para pomocników
+``_param_key`` i ``_range_key``; tych samych kluczy używają kontrolki i odczyt stanu
+(``_state_params``, ``_state_plugin_requests``, ``_state_attacks``). Ścieżki (``display_path``,
+``project_path``), listę obrazów folderu (``image_files``) i składnię CLI dostarcza ``core``.
+
 Okna Eksploratora Windows (``tkinter.filedialog``) powstają na ukrytym oknie ``tk.Tk``
 z atrybutem ``-topmost`` w wątku skryptu Streamlit i są niszczone po wyborze; serwer
 działa wyłącznie na ``localhost``, więc okno otwiera się na komputerze użytkownika.
@@ -37,10 +42,11 @@ import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
+from core.image_mgr import image_files
+from core.storage_mgr import display_path, project_path
 
 DATASETS_DIR: Path = storage_mgr.WORKSPACE_DIR / "datasets"
 UPLOADS_DIR: Path = storage_mgr.uploads_dir()
-PAYLOADS_DIR: Path = storage_mgr.WORKSPACE_DIR / "payloads"
 DEFAULT_COVER: Path = storage_mgr.PROJECT_ROOT / "src" / "example.png"
 CURRENT_SESSION_LABEL: str = storage_mgr.CURRENT_DIR_NAME
 CLI_PREFIX: str = "python -m cli.cli_app"
@@ -158,6 +164,9 @@ EMPTY_REGION: tuple[int, int, int, int] = (0, 0, 0, 0)
 ATTACK_PREVIEW_CACHE_ENTRIES: int = 64
 RANGE_DEFAULT_INTERVALS: int = 4
 RANGE_BOUNDS: tuple[str, ...] = ("start", "stop", "step")
+RANGE_ENABLED: str = "enabled"
+RANGE_TARGET: str = "target"
+KEY_SEPARATOR: str = "-"
 
 YES: str = "tak"
 NO: str = "nie"
@@ -802,28 +811,42 @@ def role_caption(role: str, path: Path | str) -> None:
     st.caption(role, help=display_path(path))
 
 
-def display_path(path: Path | str) -> str:
-    """Ścieżka względna wobec korzenia repozytorium (postać zapisywana w ``manifest.json``)."""
-    resolved = Path(path).resolve()
-    try:
-        return resolved.relative_to(storage_mgr.PROJECT_ROOT).as_posix()
-    except ValueError:
-        return resolved.as_posix()
+def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Path | None:
+    """Krok „Obraz własny” funkcji na pliku własnym (Attack, Extraction; ``gui.md`` §6).
+
+    „Wczytaj z dysku…” zapisuje plik w ``workspace/uploads/`` i ustawia go jako wybraną pozycję listy
+    wczytanych plików; pod listą podgląd obrazu z rolą „Obraz własny”. ``hint`` – podpis bez wczytanego pliku.
+
+    Returns:
+        Wybrany obraz własny albo ``None``, gdy w ``workspace/uploads/`` nie ma obrazów.
+    """
+    st.markdown(f"**{title}**")
+    imported = image_import_control(import_key)
+    if imported:
+        st.session_state[image_key] = display_path(imported[0])
+    uploads = {display_path(path): path for path in image_files(UPLOADS_DIR)}
+    source = choice_control("Obraz własny (wczytane pliki)", uploads, image_key)
+    if source is None:
+        st.caption(hint)
+        return None
+    with input_errors():
+        st.image(source_image(source), width="stretch")
+        role_caption(ROLE_OWN_IMAGE, source)
+        details([f"{ROLE_OWN_IMAGE} → `{display_path(source)}`"])
+    return source
 
 
-def project_path(stored: str) -> Path:
-    """Ścieżka z ``manifest.json`` (względna wobec korzenia repozytorium) jako ścieżka bezwzględna."""
-    path = Path(stored)
-    return path if path.is_absolute() else storage_mgr.PROJECT_ROOT / path
-
-
-def image_files(folder: Path) -> list[Path]:
-    """Posortowane obrazy o rozszerzeniach ``engine.IMAGE_EXTENSIONS`` w folderze (bez podkatalogów)."""
-    if not folder.is_dir():
-        return []
-    with os.scandir(folder) as entries:
-        names = sorted(entry.name for entry in entries if entry.is_file() and _is_image_name(entry.name))
-    return [folder / name for name in names]
+def cover_preview(path: Path) -> None:
+    """Podgląd pojedynczego nośnika (Embedding, Lab): obraz po regule 512x512, podpis roli i opis reguły w „Szczegółach”."""
+    with input_errors():
+        st.image(source_image(path), width="stretch")
+        role_caption(ROLE_ORIGINAL, path)
+        details(
+            [
+                f"{ROLE_ORIGINAL} → `{display_path(path)}`",
+                f"Reguła 512x512: `{cover_description(path)}`",
+            ]
+        )
 
 
 def dataset_folders(include_uploads: bool = True) -> list[Path]:
@@ -831,7 +854,7 @@ def dataset_folders(include_uploads: bool = True) -> list[Path]:
     folders: list[Path] = []
     for root, subdirectories, files in os.walk(DATASETS_DIR):
         subdirectories.sort()
-        if any(_is_image_name(name) for name in files):
+        if any(image_mgr.is_image_name(name) for name in files):
             folders.append(Path(root))
     if include_uploads:
         if image_files(UPLOADS_DIR):
@@ -851,7 +874,7 @@ def upload_folders() -> list[Path]:
 
 def logo_files() -> list[Path]:
     """Domyślne logo silnika (``src/logo.png``) oraz pliki logo z ``workspace/payloads/``."""
-    return [engine.DEFAULT_LOGO, *image_files(PAYLOADS_DIR)]
+    return [engine.DEFAULT_LOGO, *image_files(storage_mgr.payloads_dir())]
 
 
 def session_choices() -> dict[str, Path]:
@@ -905,13 +928,17 @@ def manifest_image_names(manifest: Mapping[str, Any]) -> list[str]:
 
 
 def manifest_plugins(manifest: Mapping[str, Any]) -> list[PluginRequest]:
-    """Algorytmy sesji jako pary (klucz wtyczki, ``params``)."""
-    return [(engine.get_plugin(plugin["path"]).key, dict(plugin["params"])) for plugin in manifest["plugins"]]
+    """Algorytmy sesji jako pary (klucz wtyczki, ``params``), także dla wtyczki użytkownika usuniętej po analizie.
+
+    Klucz wynika z nazwy pliku w manifeście (``manifest_plugin_key``), bez wczytywania wtyczki,
+    więc widoki wyników sesji działają, gdy pliku wtyczki już nie ma.
+    """
+    return [(manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest["plugins"]]
 
 
 def manifest_cascades(manifest: Mapping[str, Any]) -> list[AttackCascade]:
-    """Kaskady ataków sesji jako listy kroków (nazwa, parametry)."""
-    return [[(step["name"], dict(step["params"])) for step in cascade] for cascade in manifest.get("attacks", [])]
+    """Kaskady ataków sesji jako listy kroków (nazwa, parametry) – ``engine.manifest_cascades``."""
+    return engine.manifest_cascades(manifest)
 
 
 def cover_file(image_name: str) -> Path:
@@ -992,17 +1019,12 @@ def format_value(value: Any) -> str:
     return str(value)
 
 
-def format_cascade(cascade: AttackCascade) -> str:
-    """Kaskada w składni ``--attack`` CLI, bez spacji: ``jpeg:quality=50+median:kernel=3``."""
-    return storage_mgr.CASCADE_SEPARATOR.join(
-        f"{name}{engine.ATTACK_NAME_SEPARATOR}{_cli_params(params)}" for name, params in cascade
-    )
+def options_key(prefix: str, options: Sequence[Any]) -> str:
+    """Klucz kontrolki filtra zależny od listy opcji: nowa lista (inna sesja) zaczyna od wszystkich pozycji.
 
-
-def format_plugin_request(request: PluginRequest) -> str:
-    """Wpis listy algorytmów w składni ``--plugin`` CLI, bez spacji: ``dct:quant_scale=0.5..1.5..0.25,seed=42``."""
-    key, params = request
-    return f"{key}{engine.ATTACK_NAME_SEPARATOR}{_cli_params(params)}" if params else key
+    Opcje mogą być krotkami (warianty algorytmu); ``storage_mgr.params_hash`` zapisuje je w JSON jak listy.
+    """
+    return f"{prefix}-{storage_mgr.params_hash(list(options))}"
 
 
 def format_payload(payload: Mapping[str, Any]) -> str:
@@ -1018,10 +1040,8 @@ def format_metric(column: str, value: Any) -> str:
 
 
 def yes_no(value: Any) -> str:
-    """Wartość logiczna jako ``tak``/``nie`` (kolumna ``passed``, ``is_blind``)."""
-    if isinstance(value, str):
-        return YES if value.strip().lower() == "true" else NO
-    return YES if value else NO
+    """Wartość logiczna jako ``tak``/``nie`` (kolumna ``passed`` odczytana przez ``storage_mgr.as_bool``, ``is_blind``)."""
+    return YES if storage_mgr.as_bool(value) else NO
 
 
 def extraction_kind(info: engine.PluginInfo) -> str:
@@ -1158,9 +1178,9 @@ def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> PluginChoice:
 def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator | None = None) -> AttackChoice:
     """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków) i kontrolka zakresu parametru ataku."""
     cascades = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks(), grid=grid)
-    enabled, target = attack_range_target_control(cascades, CONFIG_ATTACK_RANGE_KEY)
+    enabled, target = attack_range_target_control(cascades)
     if target is not None:
-        attack_range_bounds_control(target, CONFIG_ATTACK_RANGE_KEY)
+        attack_range_bounds_control(target)
     return AttackChoice(cascades, enabled, target)
 
 
@@ -1316,7 +1336,7 @@ def plugin_params_controls(
     values: dict[str, Any] = dict(ranged or {})
     for name in info.tunable_params:
         if name not in values:
-            values[name] = plugin_param_control(name, schema[name], f"{key_prefix}-{name}")
+            values[name] = plugin_param_control(name, schema[name], _param_key(key_prefix, name))
     fixed_params_badges(info)
     return {name: values.get(name, spec["default"]) for name, spec in schema.items()}
 
@@ -1352,7 +1372,7 @@ def plugin_range_control(
     Returns:
         Czy zakres jest włączony oraz wybrany parametr (``None`` przy wyłączonym zakresie albo braku parametrów).
     """
-    enabled_key = f"{CONFIG_PLUGIN_RANGE_KEY}-enabled"
+    enabled_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_ENABLED)
     _seed(enabled_key, False)
     enabled = st.checkbox(
         "Zakres parametru algorytmu",
@@ -1366,13 +1386,19 @@ def plugin_range_control(
         st.caption("Lista algorytmów nie ma parametru liczbowego z granicami – dodaj algorytm.")
         return True, None
     choice = _target_choice(
-        "Parametr zakresu algorytmu", targets, f"{CONFIG_PLUGIN_RANGE_KEY}-target", lambda key: targets[key].label
+        "Parametr zakresu algorytmu",
+        targets,
+        _range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_TARGET),
+        lambda key: targets[key].label,
     )
     return True, targets[choice]
 
 
-def plugin_range_bounds_control(info: engine.PluginInfo, param: str, key: str) -> str:
-    """Kontrolka zakresu parametru wtyczki: pola ``start``, ``stop``, ``step`` z granic ``PLUGIN_CONFIG["params"]``.
+def plugin_range_bounds_control(info: engine.PluginInfo, param: str, entry_id: int) -> str:
+    """Kontrolka zakresu parametru wpisu ``entry_id`` listy algorytmów: pola ``start``, ``stop``, ``step``.
+
+    Granice pól pochodzą z ``PLUGIN_CONFIG["params"]``; klucze pól buduje ``_range_key`` tak samo jak odczyt
+    stanu w ``_state_plugin_requests``.
 
     Returns:
         Tekst ``start..stop..step`` przekazywany silnikowi (rozwinięcie i walidację wykonuje ``core``).
@@ -1381,7 +1407,8 @@ def plugin_range_bounds_control(info: engine.PluginInfo, param: str, key: str) -
     is_int, decimals, defaults = _plugin_range_domain(spec)
     low, high = spec["min"], spec["max"]
     domain = f"{plugin_label(info.key)} {plugin_param_label(param, spec)}"
-    text = _range_bounds_inputs(domain, low, high, is_int, decimals, defaults, f"{key}-{info.key}-{param}")
+    bounds_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, info.key, param)
+    text = _range_bounds_inputs(domain, low, high, is_int, decimals, defaults, bounds_key)
     st.caption(
         f"`{info.key}{engine.ATTACK_NAME_SEPARATOR}{param}={text}` (składnia `--plugin` CLI) – wartości "
         f"włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
@@ -1470,10 +1497,8 @@ def plugin_queue_tiles(
                 st.caption(plugin_footer(info))
                 ranged: dict[str, str] = {}
                 if plugin_range is not None and plugin_range.entry_id == entry.entry_id:
-                    ranged[plugin_range.param] = plugin_range_bounds_control(
-                        info, plugin_range.param, _plugin_range_key(entry.entry_id)
-                    )
-                params = plugin_params_controls(info, _entry_key_prefix(key_prefix, entry), ranged=ranged)
+                    ranged[plugin_range.param] = plugin_range_bounds_control(info, plugin_range.param, entry.entry_id)
+                params = plugin_params_controls(info, _entry_key_prefix(key_prefix, entry.entry_id), ranged=ranged)
                 requests.append((entry.plugin, params))
     return requests
 
@@ -1641,13 +1666,13 @@ def attack_range_targets(cascades: Sequence[AttackCascade]) -> list[RangeTarget]
     return targets
 
 
-def attack_range_target_control(cascades: Sequence[AttackCascade], key: str) -> tuple[bool, RangeTarget | None]:
+def attack_range_target_control(cascades: Sequence[AttackCascade]) -> tuple[bool, RangeTarget | None]:
     """Kontrolka zakresu parametru ataku (``gui.md`` §6): „Zakres parametru ataku” i wybór parametru kroku.
 
     Returns:
         Czy zakres jest włączony oraz wybrany parametr (``None`` przy wyłączonym zakresie albo braku parametrów).
     """
-    enabled_key = f"{key}-enabled"
+    enabled_key = _range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_ENABLED)
     _seed(enabled_key, False)
     enabled = st.checkbox(
         "Zakres parametru ataku",
@@ -1660,12 +1685,14 @@ def attack_range_target_control(cascades: Sequence[AttackCascade], key: str) -> 
     if not targets:
         st.caption("Lista ataków nie ma parametru liczbowego – dodaj atak.")
         return True, None
-    label = _target_choice("Parametr zakresu ataku", targets, f"{key}-target", str)
+    label = _target_choice("Parametr zakresu ataku", targets, _range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_TARGET), str)
     return True, targets[label]
 
 
-def attack_range_bounds_control(target: RangeTarget, key: str) -> str:
+def attack_range_bounds_control(target: RangeTarget) -> str:
     """Kontrolka zakresu parametru ataku: pola ``start``, ``stop``, ``step`` z granicami ``PARAM_RANGES``.
+
+    Klucze pól buduje ``_range_key`` tak samo jak odczyt stanu w ``_state_attacks``.
 
     Returns:
         Tekst ``start..stop..step`` przekazywany silnikowi (rozwinięcie i walidację wykonuje ``core``).
@@ -1674,7 +1701,7 @@ def attack_range_bounds_control(target: RangeTarget, key: str) -> str:
     domain = f"{target.attack}.{target.param}"
     defaults = _range_defaults(target)
     text = _range_bounds_inputs(
-        domain, target.low, target.high, target.is_int, decimals, defaults, f"{key}-{target.key}"
+        domain, target.low, target.high, target.is_int, decimals, defaults, _range_key(CONFIG_ATTACK_RANGE_KEY, target.key)
     )
     st.caption(
         f"`{target.attack}.{target.param}={text}` – wartości włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
@@ -2378,7 +2405,7 @@ def _range_bounds_inputs(
     values: list[int | float] = []
     for column, name, default in zip(st.columns(len(RANGE_BOUNDS)), RANGE_BOUNDS, defaults, strict=True):
         minimum, maximum = bounds[name]
-        key = f"{key_prefix}-{name}"
+        key = _param_key(key_prefix, name)
         _seed(key, cast(default))
         with column:
             value = st.number_input(
@@ -2405,7 +2432,7 @@ def _stored_range_text(
     key_prefix: str, is_int: bool, decimals: int, defaults: tuple[int | float, int | float, int | float]
 ) -> str:
     """Tekst zakresu z wartości pól ``start``, ``stop``, ``step`` w stanie (odpowiednik ``_range_bounds_inputs``)."""
-    values = [_stored(f"{key_prefix}-{name}", default) for name, default in zip(RANGE_BOUNDS, defaults, strict=True)]
+    values = [_stored(_param_key(key_prefix, name), default) for name, default in zip(RANGE_BOUNDS, defaults, strict=True)]
     return _range_text(values, is_int, decimals)
 
 
@@ -2448,11 +2475,31 @@ def _param_value(spec: Mapping[str, Any], value: Any) -> Any:
 def _state_params(info: engine.PluginInfo, key_prefix: str) -> dict[str, Any]:
     """Komplet ``params`` z wartości kontrolek w ``st.session_state`` (odpowiednik ``plugin_params_controls``)."""
     return {
-        name: _param_value(spec, st.session_state.get(f"{key_prefix}-{name}", spec["default"]))
+        name: _param_value(spec, _stored(_param_key(key_prefix, name), spec["default"]))
         if name in info.tunable_params
         else spec["default"]
         for name, spec in info.config["params"].items()
     }
+
+
+def _param_key(key_prefix: str, name: str) -> str:
+    """Klucz kontrolki parametru: ``<prefiks>-<nazwa>`` – parametr wtyczki albo pole ``start``/``stop``/``step`` zakresu.
+
+    Pierwszy z pary pomocników kluczy stanu: używają go kontrolki (``plugin_params_controls``,
+    ``_range_bounds_inputs``) i odczyt stanu (``_state_params``, ``_stored_range_text``).
+    """
+    return f"{key_prefix}{KEY_SEPARATOR}{name}"
+
+
+def _range_key(base: str, *parts: object) -> str:
+    """Klucz kontrolki zakresu ``<base>-<część>-…`` – drugi z pary pomocników kluczy stanu.
+
+    ``_range_key(base, RANGE_ENABLED)`` – przełącznik zakresu, ``_range_key(base, RANGE_TARGET)`` – wybór
+    parametru, ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, wtyczka, parametr)`` i
+    ``_range_key(CONFIG_ATTACK_RANGE_KEY, RangeTarget.key)`` – prefiks pól ``start``, ``stop``, ``step``
+    (``_param_key``). Te same wywołania mają kontrolki zakresu i ``_state_plugin_requests``/``_state_attacks``.
+    """
+    return KEY_SEPARATOR.join(str(part) for part in (base, *parts))
 
 
 def _seed(key: str, default: Any) -> None:
@@ -2490,10 +2537,6 @@ def _target_choice(
     return st.selectbox(label, list(targets), format_func=format_func, help=help_text, key=key)
 
 
-def _plugin_range_key(entry_id: int) -> str:
-    return f"{CONFIG_PLUGIN_RANGE_KEY}-{entry_id}"
-
-
 def _plugin_range_domain(spec: Mapping[str, Any]) -> tuple[bool, int, tuple[int | float, int | float, int | float]]:
     """Typ, liczba miejsc po przecinku i domyślny zakres (cała dziedzina) parametru wtyczki."""
     is_int = spec["type"] == "int"
@@ -2504,12 +2547,12 @@ def _plugin_range_domain(spec: Mapping[str, Any]) -> tuple[bool, int, tuple[int 
 def _state_plugin_range_target(
     entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]
 ) -> PluginRangeTarget | None:
-    if not _stored(f"{CONFIG_PLUGIN_RANGE_KEY}-enabled", False):
+    if not _stored(_range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_ENABLED), False):
         return None
     targets = {target.key: target for target in plugin_range_targets(entries, plugins)}
     if not targets:
         return None
-    return targets.get(_stored(f"{CONFIG_PLUGIN_RANGE_KEY}-target", ""), next(iter(targets.values())))
+    return targets.get(_stored(_range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_TARGET), ""), next(iter(targets.values())))
 
 
 def _state_plugin_requests(plugins: Mapping[str, engine.PluginInfo]) -> list[PluginRequest]:
@@ -2519,10 +2562,10 @@ def _state_plugin_requests(plugins: Mapping[str, engine.PluginInfo]) -> list[Plu
     requests: list[PluginRequest] = []
     for entry in entries:
         info = plugins[entry.plugin]
-        params = _state_params(info, _entry_key_prefix(CONFIG_PREFIX, entry))
+        params = _state_params(info, _entry_key_prefix(CONFIG_PREFIX, entry.entry_id))
         if target is not None and target.entry_id == entry.entry_id:
             is_int, decimals, defaults = _plugin_range_domain(info.config["params"][target.param])
-            bounds_key = f"{_plugin_range_key(entry.entry_id)}-{info.key}-{target.param}"
+            bounds_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, entry.entry_id, info.key, target.param)
             params[target.param] = _stored_range_text(bounds_key, is_int, decimals, defaults)
         requests.append((entry.plugin, params))
     return requests
@@ -2531,14 +2574,15 @@ def _state_plugin_requests(plugins: Mapping[str, engine.PluginInfo]) -> list[Plu
 def _state_attacks() -> list[AttackCascade]:
     """Kaskady konfiguracji wspólnej ze stanu, z tekstem zakresu w miejscu parametru objętego zakresem."""
     cascades = [list(cascade) for cascade in st.session_state.setdefault(SHARED_ATTACK_LIST_KEY, default_attacks())]
-    if not _stored(f"{CONFIG_ATTACK_RANGE_KEY}-enabled", False):
+    if not _stored(_range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_ENABLED), False):
         return cascades
     targets = {target.label: target for target in attack_range_targets(cascades)}
     if not targets:
         return cascades
-    target = targets.get(_stored(f"{CONFIG_ATTACK_RANGE_KEY}-target", ""), next(iter(targets.values())))
+    target = targets.get(_stored(_range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_TARGET), ""), next(iter(targets.values())))
     decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
-    text = _stored_range_text(f"{CONFIG_ATTACK_RANGE_KEY}-{target.key}", target.is_int, decimals, _range_defaults(target))
+    bounds_key = _range_key(CONFIG_ATTACK_RANGE_KEY, target.key)
+    text = _stored_range_text(bounds_key, target.is_int, decimals, _range_defaults(target))
     return with_attack_range(cascades, target, text)
 
 
@@ -2592,8 +2636,9 @@ def _queue_next_id_key(key_prefix: str) -> str:
     return f"{key_prefix}-queue-next-id"
 
 
-def _entry_key_prefix(key_prefix: str, entry: QueueEntry) -> str:
-    return f"{key_prefix}-{entry.entry_id}"
+def _entry_key_prefix(key_prefix: str, entry_id: int) -> str:
+    """Prefiks kluczy kontrolek parametrów wpisu listy algorytmów (stały identyfikator wpisu, nie pozycja)."""
+    return _param_key(key_prefix, str(entry_id))
 
 
 def _add_queue_entry(key_prefix: str) -> None:
@@ -2609,7 +2654,12 @@ def _remove_queue_entry(key_prefix: str, entry_id: int) -> None:
     st.session_state[_queue_key(key_prefix)] = [
         entry for entry in queue_entries(key_prefix) if entry.entry_id != entry_id
     ]
-    _forget_keys((f"{key_prefix}-{entry_id}-", f"{_plugin_range_key(entry_id)}-"))
+    _forget_keys(
+        (
+            f"{_entry_key_prefix(key_prefix, entry_id)}{KEY_SEPARATOR}",
+            f"{_range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id)}{KEY_SEPARATOR}",
+        )
+    )
 
 
 @st.cache_resource(show_spinner=False)
@@ -2638,16 +2688,5 @@ def _surname(author: str) -> str:
     return " ".join(words[start:])
 
 
-def _cli_params(params: Mapping[str, Any]) -> str:
-    """Parametry kroku w składni CLI ``nazwa=wartość,nazwa=wartość`` (``02_ARCHITECTURE.md`` §2)."""
-    return engine.ATTACK_PARAM_SEPARATOR.join(
-        f"{name}{engine.ATTACK_VALUE_SEPARATOR}{value}" for name, value in params.items()
-    )
-
-
 def _stage_file(stage: str, stem: str) -> Path:
     return storage_mgr.stage_dir(stage) / f"{stem}{storage_mgr.IMAGE_SUFFIX}"
-
-
-def _is_image_name(name: str) -> bool:
-    return Path(name).suffix.lower() in engine.IMAGE_EXTENSIONS

@@ -48,7 +48,16 @@ class Tab:
 
 
 TABS: tuple[Tab, ...] = (
-    Tab("views/home.py", "Home", ":material/home:", ("plugins",)),
+    Tab(
+        "views/home.py",
+        "Home",
+        ":material/home:",
+        (
+            "plugins",
+            "import <plik>_plugin.py... --plugin",
+            "plugins --remove <klucz>",
+        ),
+    ),
     Tab(
         "views/embedding.py",
         "Embedding",
@@ -57,7 +66,9 @@ TABS: tuple[Tab, ...] = (
             "embed <obraz|folder> --plugin <klucz>[:param=wartość,...] --profile A --payload logo --logo <plik>",
             "embed <obraz|folder> --plugin <klucz> --plugin <klucz> --profile B --payload random --seed 42",
             "import <plik>... [--logo]",
+            "import <plik> --region x,y,width,height",
             "import <folder>",
+            "logo <plik> [--profile A|B] [--threshold 0..254] [--invert]",
         ),
         shows_plugin_syntax=True,
     ),

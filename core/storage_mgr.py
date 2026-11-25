@@ -36,7 +36,10 @@ from core.image_mgr import (
     CoverOperation,
     CropRegion,
     cover_operation,
+    file_name_order,
+    image_files,
     load_original_rgb,
+    require_distinct_stems,
     save_png,
     to_cover,
 )
@@ -203,6 +206,34 @@ class PreparedLogo:
             f"{self.width}x{self.height} px → {side}x{side} px, próg {self.logo.describe_threshold()}, "
             f"biel {self.logo.white_fraction:.0%}"
         )
+
+
+def display_path(path: str | Path) -> str:
+    """Ścieżka względna wobec korzenia repozytorium w zapisie ``/`` (postać zapisywana w ``manifest.json``).
+
+    Ścieżka spoza repozytorium pozostaje bezwzględna. Odwrotność: ``project_path``.
+    """
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(PROJECT_ROOT).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
+def project_path(stored: str | Path) -> Path:
+    """Ścieżka zapisana w ``manifest.json`` (względna wobec korzenia repozytorium) jako ścieżka bezwzględna."""
+    path = Path(stored)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def as_bool(value: Any) -> bool:
+    """Wartość logiczna komórki CSV (``passed``, ``false_positive``): tekst ``true`` bez względu na wielkość liter.
+
+    Wartość nietekstowa (``bool``, ``numpy.bool_``) zachowuje swoją wartość; pusta komórka (``NaN``) to ``False``.
+    """
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    return False if pd.isna(value) else bool(value)
 
 
 def current_dir(workspace: Path = WORKSPACE_DIR) -> Path:
@@ -372,10 +403,7 @@ def import_files(
     sources = [Path(path) for path in paths]
     if not sources:
         raise ValueError("Brak plików do wczytania.")
-    stems = [source.stem for source in sources]
-    duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
-    if duplicates:
-        raise ValueError(f"Pliki o tej samej nazwie kolidują w katalogu docelowym: {duplicates}.")
+    require_distinct_stems(sources, f"{display_path(import_target(sources[0], logo, workspace).parent)}/")
     file_regions = list(regions) if regions is not None else [None] * len(sources)
     if len(file_regions) != len(sources):
         raise ValueError(f"Liczba obszarów ({len(file_regions)}) musi być równa liczbie plików ({len(sources)}).")
@@ -396,9 +424,10 @@ def import_target(source: str | Path, logo: bool = False, workspace: Path = WORK
 
 
 def scan_import_folder(folder: str | Path, workspace: Path = WORKSPACE_DIR) -> FolderContents:
-    """Obrazy leżące wprost w folderze (rozszerzenia ``IMAGE_EXTENSIONS``) i pozycje pominięte, bez odczytu obrazów.
+    """Obrazy leżące wprost w folderze (``image_mgr.image_files``) i pozycje pominięte, bez odczytu obrazów.
 
-    Folderem docelowym jest ``uploads/<nazwa_folderu>/``.
+    Folderem docelowym jest ``uploads/<nazwa_folderu>/``. Obrazy i pozycje pominięte mają kolejność
+    ``image_mgr.file_name_order`` (tę samą co lista obrazów w silniku i w GUI).
 
     Raises:
         FileNotFoundError: Folder nie istnieje.
@@ -412,17 +441,15 @@ def scan_import_folder(folder: str | Path, workspace: Path = WORKSPACE_DIR) -> F
         raise ValueError(f"Ścieżka nie jest folderem: {source}")
     if not source.name:
         raise ValueError(f"Wskaż folder z obrazami, a nie katalog główny dysku: {source}")
-    entries = sorted(source.iterdir(), key=lambda entry: entry.name.lower())
-    images = tuple(entry for entry in entries if entry.is_file() and entry.suffix.lower() in IMAGE_EXTENSIONS)
+    images = tuple(image_files(source))
     if not images:
         raise ValueError(f"Folder {source} nie zawiera obrazów ({', '.join(sorted(IMAGE_EXTENSIONS))}).")
-    stems = [image.stem for image in images]
-    duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
-    if duplicates:
-        raise ValueError(f"Obrazy o tej samej nazwie kolidują w folderze docelowym: {duplicates}.")
+    target = uploads_dir(workspace) / source.name
+    require_distinct_stems(images, f"{display_path(target)}/")
+    entries = sorted(source.iterdir(), key=lambda entry: file_name_order(entry.name))
     return FolderContents(
         source=source,
-        target=uploads_dir(workspace) / source.name,
+        target=target,
         images=images,
         skipped_folders=tuple(entry.name for entry in entries if entry.is_dir()),
         skipped_files=tuple(entry.name for entry in entries if entry.is_file() and entry not in images),

@@ -40,7 +40,16 @@ import numpy as np
 import pandas as pd
 
 from core import attack_mgr, metrics, payload_mgr, storage_mgr
-from core.image_mgr import COVER_SIZE, IMAGE_EXTENSIONS, load_image, merge_luminance, save_png, split_luminance
+from core.image_mgr import (
+    COVER_SIZE,
+    IMAGE_EXTENSIONS,
+    image_files,
+    load_image,
+    merge_luminance,
+    require_distinct_stems,
+    save_png,
+    split_luminance,
+)
 from core.payload_mgr import DEFAULT_RANDOM_SEED, PayloadProfile
 from core.storage_mgr import (
     ATTACKED_STAGE,
@@ -50,6 +59,8 @@ from core.storage_mgr import (
     PROJECT_ROOT,
     RESULT_COLUMNS,
     WORKSPACE_DIR,
+    display_path,
+    project_path,
 )
 from plugins.base_plugin import BasePlugin
 
@@ -238,7 +249,7 @@ class PayloadSpec:
         """Ładunek dla obrazu ``image_name`` (tryb ``random``) lub wspólny ładunek logo."""
         if self.mode == PAYLOAD_RANDOM:
             return payload_mgr.random_bits(image_name, profile, int(self.seed or 0))
-        return payload_mgr.logo_to_bits(payload_mgr.load_logo(_from_stored_path(self.logo or "")), profile)
+        return payload_mgr.logo_to_bits(payload_mgr.load_logo(project_path(self.logo or "")), profile)
 
 
 @dataclass
@@ -385,7 +396,7 @@ def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
         try:
             info = _load_plugin_file(path)
         except Exception as error:
-            storage_mgr.log_error(error, {"stage": "discover", "plugin": _display_path(path)}, workspace)
+            storage_mgr.log_error(error, {"stage": "discover", "plugin": display_path(path)}, workspace)
             continue
         discovered[info.key] = info
     return discovered
@@ -460,7 +471,7 @@ def remove_plugin(key: str, workspace: Path = WORKSPACE_DIR) -> Path:
         raise ValueError(f"Wtyczka {key!r} jest wtyczką bazową z plugins/ i nie może zostać usunięta.")
     target = storage_mgr.plugins_dir(workspace) / f"{key}{PLUGIN_FILE_SUFFIX}"
     if not target.is_file():
-        raise KeyError(f"Brak wtyczki użytkownika {key!r} w {_display_path(target.parent)}/.")
+        raise KeyError(f"Brak wtyczki użytkownika {key!r} w {display_path(target.parent)}/.")
     target.unlink()
     _USER_MODULES.pop(target.resolve(), None)
     return target
@@ -530,6 +541,47 @@ def parse_attack_spec(text: str) -> list[attack_mgr.AttackStep]:
     return [_parse_attack_step(step) for step in text.split(ATTACK_STEP_SEPARATOR)]
 
 
+def parse_plugin_spec(text: str) -> tuple[str, dict[str, str]]:
+    """Parsuje składnię ``--plugin`` (``02_ARCHITECTURE.md`` §2): ``dct`` albo ``dct:quant_scale=1.0,seed=7``.
+
+    Separatorem jest ostatni dwukropek, po którym występuje ``=``, więc ścieżka z literą dysku
+    (``D:/…/dct_plugin.py``) nie jest mylona z listą parametrów. Wartości pozostają tekstem
+    (także zakres ``start..stop..step``); rzutowanie na typy z ``PLUGIN_CONFIG`` wykonuje ``resolve_plugins``.
+
+    Raises:
+        ValueError: Parametr bez znaku ``=`` albo bez nazwy.
+    """
+    identifier, separator, raw_params = text.rpartition(ATTACK_NAME_SEPARATOR)
+    if not separator or ATTACK_VALUE_SEPARATOR not in raw_params:
+        return text.strip(), {}
+    return identifier.strip(), _parse_assignments(raw_params, "wtyczki")
+
+
+def format_spec_params(params: Mapping[str, Any]) -> str:
+    """Parametry w składni CLI ``nazwa=wartość,nazwa=wartość`` (odwrotność parsowania parametrów ``--plugin`` i ``--attack``)."""
+    return ATTACK_PARAM_SEPARATOR.join(f"{name}{ATTACK_VALUE_SEPARATOR}{value}" for name, value in params.items())
+
+
+def format_plugin_spec(key: str, params: Mapping[str, Any]) -> str:
+    """Wpis listy algorytmów w składni ``--plugin``: ``dct:quant_scale=0.5..1.5..0.25,seed=42``; bez parametrów – klucz."""
+    return f"{key}{ATTACK_NAME_SEPARATOR}{format_spec_params(params)}" if params else key
+
+
+def format_attack_spec(cascade: Sequence[tuple[str, Mapping[str, Any]]]) -> str:
+    """Kaskada w składni ``--attack`` (odwrotność ``parse_attack_spec``): ``jpeg:quality=50+median:kernel=3``.
+
+    Pusta kaskada to ``none``; krok bez parametrów to sama nazwa ataku.
+    """
+    if not cascade:
+        return metrics.NO_ATTACK
+    return ATTACK_STEP_SEPARATOR.join(format_plugin_spec(name, params) for name, params in cascade)
+
+
+def manifest_cascades(manifest: Mapping[str, Any]) -> list[list[attack_mgr.AttackStep]]:
+    """Kaskady sekcji ``attacks`` manifestu jako listy kroków ``(nazwa, parametry)`` (kopie słowników parametrów)."""
+    return [[(step["name"], dict(step["params"])) for step in cascade] for cascade in manifest.get("attacks", [])]
+
+
 def resolve_cascades(attacks: Sequence[AttackRequest]) -> list[attack_mgr.Cascade]:
     """Lista kaskad z kompletem parametrów; bez ``none`` (oceniany zawsze) i bez powtórzeń.
 
@@ -584,31 +636,26 @@ def is_range(value: Any) -> bool:
 def resolve_images(source: PathLike | Sequence[PathLike]) -> list[Path]:
     """Lista obrazów wejściowych: plik, folder (bez podkatalogów) albo lista plików.
 
-    W folderze brane są wyłącznie pliki o rozszerzeniu z ``IMAGE_EXTENSIONS``; podkatalog
-    o nazwie zakończonej takim rozszerzeniem (np. ``zbior.png/``) jest pomijany.
+    Obrazy folderu podaje ``image_mgr.image_files`` (rozszerzenia ``IMAGE_EXTENSIONS``, kolejność
+    nazw bez rozróżniania wielkości liter, bez podkatalogów – także o nazwie typu ``zbior.png/``).
 
     Raises:
         FileNotFoundError: Ścieżka nie istnieje.
-        ValueError: Brak obrazów lub dwa obrazy o tym samym rdzeniu nazwy (kolizja w ``0_cover/``).
+        ValueError: Brak obrazów lub dwa obrazy o tej samej nazwie bez rozszerzenia (kolizja w ``0_cover/``).
     """
     sources = [source] if isinstance(source, (str, Path)) else list(source)
     images: list[Path] = []
     for item in sources:
         path = Path(item).resolve()
         if path.is_dir():
-            images.extend(
-                sorted(child for child in path.iterdir() if child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS)
-            )
+            images.extend(image_files(path))
         elif path.is_file():
             images.append(path)
         else:
             raise FileNotFoundError(f"Nie znaleziono obrazu ani folderu: {item}")
     if not images:
         raise ValueError(f"Brak obrazów ({', '.join(sorted(IMAGE_EXTENSIONS))}) w: {source}")
-    stems = [storage_mgr.cover_stem(image.name) for image in images]
-    duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
-    if duplicates:
-        raise ValueError(f"Obrazy o tym samym rdzeniu nazwy kolidują w 0_cover/: {duplicates}.")
+    require_distinct_stems(images, f"{COVER_STAGE}/")
     return images
 
 
@@ -627,7 +674,7 @@ def make_payload(mode: str, logo: PathLike | None = None, seed: int = DEFAULT_RA
         logo_path = Path(logo).resolve() if logo is not None else DEFAULT_LOGO
         if not logo_path.is_file():
             raise FileNotFoundError(f"Nie znaleziono pliku logo: {logo_path}")
-        return PayloadSpec(mode=PAYLOAD_LOGO, logo=_display_path(logo_path))
+        return PayloadSpec(mode=PAYLOAD_LOGO, logo=display_path(logo_path))
     raise ValueError(f"Tryb ładunku musi być {PAYLOAD_LOGO!r} albo {PAYLOAD_RANDOM!r}, otrzymano: {mode!r}.")
 
 
@@ -674,7 +721,7 @@ def embed(
     storage_mgr.reset_stage(EMBEDDED_STAGE, workspace)
     manifest = storage_mgr.new_manifest(
         analysis_mode,
-        [_display_path(image) for image in images],
+        [display_path(image) for image in images],
         payload_profile.name,
         payload.manifest_entry(),
         [entry.manifest_entry() for entry in entries],
@@ -1038,7 +1085,7 @@ def evaluate_fpr(
     storage_mgr.reset_stage(COVER_STAGE, workspace)
     manifest = storage_mgr.new_manifest(
         MODE_FPR,
-        [_display_path(image) for image in images],
+        [display_path(image) for image in images],
         payload_profile.name,
         payload.manifest_entry(),
         [entry.manifest_entry() for entry in entries],
@@ -1393,7 +1440,7 @@ def _session_combinations(manifest: Mapping[str, Any], workspace: Path) -> list[
     Kolejność jest warunkiem spójności bazowej ``passed`` w ``evaluate()``.
     """
     entries = [_manifest_plugin_entry(plugin, workspace) for plugin in manifest["plugins"]]
-    cascades: list[attack_mgr.Cascade] = [(), *resolve_cascades(_manifest_cascades(manifest))]
+    cascades: list[attack_mgr.Cascade] = [(), *resolve_cascades(manifest_cascades(manifest))]
     return [
         _Combination(Path(image).name, entry, cascade)
         for image in manifest["images"]
@@ -1405,10 +1452,6 @@ def _session_combinations(manifest: Mapping[str, Any], workspace: Path) -> list[
 def _manifest_plugin_entry(plugin: Mapping[str, Any], workspace: Path) -> PluginEntry:
     info = get_plugin(plugin["path"], workspace)
     return PluginEntry(info, resolve_plugin_params(info, plugin["params"]))
-
-
-def _manifest_cascades(manifest: Mapping[str, Any]) -> list[list[attack_mgr.AttackStep]]:
-    return [[(step["name"], step["params"]) for step in cascade] for cascade in manifest.get("attacks", [])]
 
 
 def _cascade_manifest_entry(cascade: attack_mgr.Cascade) -> list[dict[str, Any]]:
@@ -1472,10 +1515,10 @@ def _plugin_key(path: Path) -> str:
 
 def _log_duplicate_key(kept: Path, skipped: Path, workspace: Path) -> None:
     duplicate = ValueError(
-        f"Klucz {_plugin_key(kept)!r} powtarza się: {_display_path(kept)} i {_display_path(skipped)}; "
+        f"Klucz {_plugin_key(kept)!r} powtarza się: {display_path(kept)} i {display_path(skipped)}; "
         "pominięto drugi plik."
     )
-    storage_mgr.log_error(duplicate, {"stage": "discover", "plugin": _display_path(skipped)}, workspace)
+    storage_mgr.log_error(duplicate, {"stage": "discover", "plugin": display_path(skipped)}, workspace)
 
 
 def _plugin_path_from_identifier(identifier: str, workspace: Path) -> Path:
@@ -1485,7 +1528,7 @@ def _plugin_path_from_identifier(identifier: str, workspace: Path) -> Path:
     in_user = resolved.parent == storage_mgr.plugins_dir(workspace).resolve()
     if not (in_builtin or in_user) or not resolved.name.endswith(PLUGIN_FILE_SUFFIX):
         raise ValueError(
-            f"Wtyczka musi leżeć w plugins/<podkatalog>/ albo {_display_path(storage_mgr.plugins_dir(workspace))}/ "
+            f"Wtyczka musi leżeć w plugins/<podkatalog>/ albo {display_path(storage_mgr.plugins_dir(workspace))}/ "
             f"i pasować do *{PLUGIN_FILE_SUFFIX}: {identifier}"
         )
     if not resolved.is_file():
@@ -1499,14 +1542,14 @@ def _load_plugin_file(path: Path) -> PluginInfo:
     config = getattr(module, PLUGIN_CONFIG_NAME, None)
     plugin_class = getattr(module, PLUGIN_CLASS_NAME, None)
     if not isinstance(config, dict):
-        raise TypeError(f"{_display_path(path)}: brak słownika {PLUGIN_CONFIG_NAME}.")
+        raise TypeError(f"{display_path(path)}: brak słownika {PLUGIN_CONFIG_NAME}.")
     missing = [key for key in REQUIRED_CONFIG_KEYS if key not in config]
     if missing:
-        raise KeyError(f"{_display_path(path)}: {PLUGIN_CONFIG_NAME} nie zawiera kluczy {missing}.")
+        raise KeyError(f"{display_path(path)}: {PLUGIN_CONFIG_NAME} nie zawiera kluczy {missing}.")
     if not (isinstance(plugin_class, type) and issubclass(plugin_class, BasePlugin)):
-        raise TypeError(f"{_display_path(path)}: brak klasy {PLUGIN_CLASS_NAME} dziedziczącej po BasePlugin.")
+        raise TypeError(f"{display_path(path)}: brak klasy {PLUGIN_CLASS_NAME} dziedziczącej po BasePlugin.")
     return PluginInfo(
-        key=_plugin_key(path), path=_display_path(path), config=config, plugin_class=plugin_class, user=user
+        key=_plugin_key(path), path=display_path(path), config=config, plugin_class=plugin_class, user=user
     )
 
 
@@ -1530,7 +1573,7 @@ def _import_user_plugin_module(path: Path) -> ModuleType:
     module_name = f"{USER_PLUGIN_MODULE_PREFIX}{_plugin_key(resolved)}_{path_digest}"
     spec = importlib.util.spec_from_file_location(module_name, resolved)
     if spec is None or spec.loader is None:
-        raise ImportError(f"Nie można załadować wtyczki: {_display_path(resolved)}")
+        raise ImportError(f"Nie można załadować wtyczki: {display_path(resolved)}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     try:
@@ -1717,26 +1760,18 @@ def _parse_attack_step(step: str) -> attack_mgr.AttackStep:
     name, _, raw_params = step.strip().partition(ATTACK_NAME_SEPARATOR)
     if not name:
         raise ValueError(f"Pusty krok w specyfikacji ataku: {step!r}.")
+    return name.strip(), _parse_assignments(raw_params, "ataku")
+
+
+def _parse_assignments(raw_params: str, owner: str) -> dict[str, str]:
+    """Lista ``nazwa=wartość,nazwa=wartość`` parametrów ``--plugin`` i kroku ``--attack``; ``owner`` – „wtyczki” albo „ataku”."""
     params: dict[str, str] = {}
     for assignment in filter(None, (part.strip() for part in raw_params.split(ATTACK_PARAM_SEPARATOR))):
         key, separator, value = assignment.partition(ATTACK_VALUE_SEPARATOR)
         if not separator or not key.strip():
-            raise ValueError(f"Parametr ataku musi mieć postać nazwa=wartość, otrzymano: {assignment!r}.")
+            raise ValueError(f"Parametr {owner} musi mieć postać nazwa=wartość, otrzymano: {assignment!r}.")
         params[key.strip()] = value.strip()
-    return name.strip(), params
-
-
-def _display_path(path: Path) -> str:
-    resolved = Path(path).resolve()
-    try:
-        return resolved.relative_to(PROJECT_ROOT).as_posix()
-    except ValueError:
-        return resolved.as_posix()
-
-
-def _from_stored_path(stored: str) -> Path:
-    path = Path(stored)
-    return path if path.is_absolute() else PROJECT_ROOT / path
+    return params
 
 
 def _empty_results() -> pd.DataFrame:

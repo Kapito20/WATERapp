@@ -6,7 +6,7 @@ Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funk
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -185,21 +185,18 @@ def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[d
                 plugins,
                 default=plugins,
                 format_func=ui.plugin_label,
-                key=_options_key(FILTER_PLUGINS_KEY, plugins),
+                key=ui.options_key(FILTER_PLUGINS_KEY, plugins),
             )
         with attack_column:
-            chosen_attacks = st.multiselect("Ataki", attacks, default=attacks, key=_options_key(FILTER_ATTACKS_KEY, attacks))
+            chosen_attacks = st.multiselect(
+                "Ataki", attacks, default=attacks, key=ui.options_key(FILTER_ATTACKS_KEY, attacks)
+            )
         with image_column:
             image_name = ui.preview_image_name(manifest, key=FILTER_IMAGE_KEY, label="Obraz")
     mask = results["plugin"].isin(chosen_plugins) & results["attack"].isin(chosen_attacks)
     if len(ui.manifest_image_names(manifest)) > 1:
         mask &= results["image"] == image_name
     return results[mask].to_dict(orient="records")
-
-
-def _options_key(prefix: str, options: Sequence[str]) -> str:
-    """Klucz filtra zależny od listy opcji: nowa lista (inna sesja) zaczyna od wszystkich pozycji."""
-    return f"{prefix}-{storage_mgr.params_hash(list(options))}"
 
 
 def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any]) -> None:
@@ -248,7 +245,12 @@ def _render_own_file_controls() -> OwnFileRequest | None:
         return None
     image_column, plugin_column, output_column = st.columns(3)
     with image_column, ui.tile(ui.TILE_INPUT, "extraction-own-image", fill_row=True):
-        source = _render_own_image_step()
+        source = ui.own_image_step(
+            "1. Obraz ze znakiem",
+            OWN_IMAGE_IMPORT_KEY,
+            OWN_IMAGE_KEY,
+            "Wczytaj obraz ze znakiem przyciskiem „Wczytaj z dysku…”.",
+        )
     with plugin_column, ui.tile(ui.TILE_INPUT, "extraction-own-plugin", fill_row=True):
         info, profile, cover = _render_own_plugin_step(plugins)
     with output_column, ui.tile(ui.TILE_INPUT, "extraction-own-output", fill_row=True):
@@ -284,23 +286,6 @@ def _own_file_missing(
     if output is None:
         missing.append("folderu zapisu znaku odzyskanego (krok 3)")
     return missing
-
-
-def _render_own_image_step() -> Path | None:
-    st.markdown("**1. Obraz ze znakiem**")
-    imported = ui.image_import_control(OWN_IMAGE_IMPORT_KEY)
-    if imported:
-        st.session_state[OWN_IMAGE_KEY] = ui.display_path(imported[0])
-    uploads = {ui.display_path(path): path for path in ui.image_files(ui.UPLOADS_DIR)}
-    source = ui.choice_control("Obraz własny (wczytane pliki)", uploads, OWN_IMAGE_KEY)
-    if source is None:
-        st.caption("Wczytaj obraz ze znakiem przyciskiem „Wczytaj z dysku…”.")
-        return None
-    with ui.input_errors():
-        st.image(ui.source_image(source), width="stretch")
-        st.caption(ui.ROLE_OWN_IMAGE, help=ui.display_path(source))
-        ui.details([f"{ui.ROLE_OWN_IMAGE} → `{ui.display_path(source)}`"])
-    return source
 
 
 def _render_own_plugin_step(plugins: Mapping[str, engine.PluginInfo]) -> tuple[engine.PluginInfo, str, Path | None]:

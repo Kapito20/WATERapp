@@ -400,8 +400,8 @@ def _cli_command(config: ui.SharedConfiguration, with_benchmark: bool, fpr: bool
         ui.CLI_PREFIX,
         "benchmark" if with_benchmark else "fpr",
         _cli_argument(ui.display_path(config.folder)) if config.folder is not None else "",
-        *(f"-p {_cli_argument(ui.format_plugin_request(request))}" for request in config.plugins),
-        *(f"-a {_cli_argument(ui.format_cascade(cascade))}" for cascade in (config.attacks if with_benchmark else [])),
+        *(f"-p {_cli_argument(engine.format_plugin_spec(*request))}" for request in config.plugins),
+        *(f"-a {_cli_argument(engine.format_attack_spec(cascade))}" for cascade in (config.attacks if with_benchmark else [])),
         f"--profile {payload.profile} --payload {payload.mode}",
         *source,
         "--fpr" if with_benchmark and fpr else "",
@@ -667,7 +667,7 @@ def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mg
                 series_options,
                 default=series_options,
                 format_func=labels.get,
-                key=_options_key(CHART_SERIES_KEY, series_options),
+                key=ui.options_key(CHART_SERIES_KEY, series_options),
                 help="Warianty algorytmów na wykresach (ten sam algorytm z innymi params to osobny wariant).",
             )
         with attack_column:
@@ -675,7 +675,7 @@ def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mg
                 "Ataki",
                 attack_options,
                 default=attack_options,
-                key=_options_key(CHART_ATTACKS_KEY, attack_options),
+                key=ui.options_key(CHART_ATTACKS_KEY, attack_options),
                 help=f"Nazwy ataków (kaskada – nazwa z +) na wykresach; wariant {metrics.NO_ATTACK} pozostaje zawsze.",
             )
         with image_column:
@@ -696,11 +696,6 @@ def _mark_image_control(images: Sequence[str]) -> str | None:
         key=CHART_IMAGE_KEY,
         help="Obraz źródłowy, którego znaki odzyskane (3_extracted/) pokazuje kafelek „Znaki odzyskane: algorytm × atak”.",
     )
-
-
-def _options_key(prefix: str, options: Sequence[Any]) -> str:
-    """Klucz filtra zależny od listy opcji: nowa lista (inna sesja) zaczyna od wszystkich pozycji."""
-    return f"{prefix}-{storage_mgr.params_hash([list(option) if isinstance(option, tuple) else option for option in options])}"
 
 
 def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:

@@ -173,7 +173,7 @@ Weryfikacja: `python agents/tool/check_plugins.py --calibration` przechodzi dla 
 
 ### 13. Poprawki rozjazdów specyfikacji interfejsów i logiki – weryfikacja
 
-13.1. Usunięcie rozjazdów specyfikacji oraz duplikacji w GUI, CLI i warstwie I/O.
+13.1. Usunięcie rozjazdów specyfikacji oraz duplikacji w GUI, CLI i warstwie I/O. [wykonane]
 Przeczytaj `02_ARCHITECTURE.md` §4 oraz `gui.md` §3, §5, §7.1 i §7.3. Zmieniaj `gui/app.py`, `gui/views/__init__.py`, `gui/views/home.py`, `gui/views/embedding.py`, `gui/views/attack.py`, `gui/views/extraction.py`, `gui/views/lab.py`, `gui/views/analysis.py`, `cli/cli_app.py`, `core/image_mgr.py`, `core/payload_mgr.py`, `core/storage_mgr.py`, `core/engine.py` oraz odpowiednie testy w `tests/`:
 * (1) **`gui/app.py` (okno „Pomoc”):** uzupełnij listę komend CLI w oknie „Pomoc” o brakujące polecenia (`import --plugin`, `plugins --remove`, `import --region`, `logo`, komendę planu FPR) zgodnie z `02_ARCHITECTURE.md` §4.
 * (2) **`gui/views/attack.py`:** usuń pozostałe bloki `st.form` w trybie sesji (spójność z konfiguracją wspólną W23 / zadaniem 8.8b), zachowując warunek, że żadna zmiana kontrolki nie uruchamia silnika bez kliknięcia przycisku akcji.

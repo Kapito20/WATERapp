@@ -3,7 +3,8 @@
 Odpowiedniki CLI: ``attack`` i ``attack --file … --output`` (``02_ARCHITECTURE.md`` §4), funkcje silnika
 ``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista 8 ataków: ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
 Układ: ``agents/prompts/gui.md`` §7.3; lista kaskad z zakresem parametru i edytor kroku ataku to wspólny
-komponent (§6), a lista należy do konfiguracji wspólnej z Embedding, Lab i Analysis (W23).
+komponent (§6), a lista należy do konfiguracji wspólnej z Embedding, Lab i Analysis (W23), więc kontrolki
+leżą poza ``st.form``, a silnik uruchamia wyłącznie przycisk akcji ``st.button`` (``gui.md`` §3).
 Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funkcji pozostaje w stanie widoku.
 """
 
@@ -108,17 +109,15 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
     missing.extend(ui.range_missing(None, choice))
     if not branches:
         missing.append("obrazów ze znakiem w bieżącej sesji (zakładka Embedding)")
-    with st.form("attack-form", border=False):
-        ready = ui.action_ready(missing)
-        submitted = st.form_submit_button(
-            "Wykonaj ataki",
-            type="primary",
-            width="stretch",
-            disabled=not ready,
-            on_click=ui.collapse_panel,
-            args=(PANEL_KEY,),
-        )
-    return cascades if submitted else None
+    clicked = st.button(
+        "Wykonaj ataki",
+        type="primary",
+        width="stretch",
+        disabled=not ui.action_ready(missing),
+        on_click=ui.collapse_panel,
+        args=(PANEL_KEY,),
+    )
+    return cascades if clicked else None
 
 
 def _preview_branch_control(branches: Mapping[Path, EmbeddedBranch]) -> EmbeddedBranch | None:
@@ -168,7 +167,9 @@ def _render_own_file_builder() -> OwnFileRequest | None:
     """Krok 1: obraz własny; krok 2: lista ataków; krok 3: folder zapisu; przycisk „Wykonaj i zapisz”."""
     image_column, attacks_column, output_column = st.columns([1, 2, 1])
     with image_column, ui.tile(ui.TILE_INPUT, "attack-own-image", fill_row=True):
-        source = _render_own_image_step()
+        source = ui.own_image_step(
+            "1. Obraz własny", OWN_IMPORT_KEY, OWN_IMAGE_KEY, "Wczytaj obraz przyciskiem „Wczytaj z dysku…”."
+        )
     with attacks_column, ui.tile(ui.TILE_INPUT, "attack-own-attacks", fill_row=True):
         st.markdown("**2. Lista ataków i kaskad**")
         preview = ui.PreviewSource(source, ui.ROLE_OWN_IMAGE) if source is not None else None
@@ -177,17 +178,15 @@ def _render_own_file_builder() -> OwnFileRequest | None:
         output = _render_own_output_step()
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
-    with st.form("attack-own-form", border=False):
-        ready = ui.action_ready(_own_file_missing(source, cascades, output) + ui.range_missing(None, choice))
-        submitted = st.form_submit_button(
-            "Wykonaj i zapisz",
-            type="primary",
-            width="stretch",
-            disabled=not ready,
-            on_click=ui.collapse_panel,
-            args=(PANEL_KEY,),
-        )
-    if not submitted or source is None or output is None:
+    clicked = st.button(
+        "Wykonaj i zapisz",
+        type="primary",
+        width="stretch",
+        disabled=not ui.action_ready(_own_file_missing(source, cascades, output) + ui.range_missing(None, choice)),
+        on_click=ui.collapse_panel,
+        args=(PANEL_KEY,),
+    )
+    if not clicked or source is None or output is None:
         return None
     return OwnFileRequest(source, cascades, output)
 
@@ -199,23 +198,6 @@ def _own_file_missing(source: Path | None, cascades: Sequence[ui.AttackCascade],
     if output is None:
         missing.append("folderu zapisu obrazów po ataku (krok 3)")
     return missing
-
-
-def _render_own_image_step() -> Path | None:
-    st.markdown("**1. Obraz własny**")
-    imported = ui.image_import_control(OWN_IMPORT_KEY)
-    if imported:
-        st.session_state[OWN_IMAGE_KEY] = ui.display_path(imported[0])
-    uploads = {ui.display_path(path): path for path in ui.image_files(ui.UPLOADS_DIR)}
-    source = ui.choice_control("Obraz własny (wczytane pliki)", uploads, OWN_IMAGE_KEY)
-    if source is None:
-        st.caption("Wczytaj obraz przyciskiem „Wczytaj z dysku…”.")
-        return None
-    with ui.input_errors():
-        st.image(ui.source_image(source), width="stretch")
-        ui.role_caption(ui.ROLE_OWN_IMAGE, source)
-        ui.details([f"{ui.ROLE_OWN_IMAGE} → `{ui.display_path(source)}`"])
-    return source
 
 
 def _render_own_output_step() -> Path | None:
@@ -285,7 +267,7 @@ def _render_chain_tile(
                     for position, (name, params) in enumerate(cascade, start=1)
                 ),
                 f"{ui.ROLE_ATTACKED} → `{ui.display_path(attacked)}`",
-                f"Atak w składni CLI → `{ui.format_cascade(cascade)}`",
+                f"Atak w składni CLI → `{engine.format_attack_spec(cascade)}`",
             ]
         )
 

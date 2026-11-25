@@ -21,10 +21,11 @@ PLUGIN_REPORT_KEY: str = "home-plugin-report"
 FAILED_CHECK_SEPARATOR: str = "\n"
 USER_PLUGIN_BADGE: str = "Użytkownika"
 USER_PLUGIN_BADGE_COLOR: str = "violet"
+PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i instrukcji tworzenia wtyczek w dokumentacji projektu"
 LOAD_PLUGIN_HELP: str = (
-    "Plik <klucz>_plugin.py przygotowany według szablonu plugins/plugin_template.py i instrukcji "
-    "agents/project_rules/plugin.md §7. Przed przyjęciem przechodzi automatyczne testy test_plugin.py: "
-    "skan Zero I/O, kontrakt dla każdego profilu i potok z 8 atakami. Wtyczka niezaliczona nie jest zapisywana."
+    f"Plik <klucz>_plugin.py przygotowany według {PLUGIN_GUIDE}. Przed przyjęciem przechodzi automatyczne "
+    "testy test_plugin.py: skan Zero I/O, kontrakt dla każdego profilu i potok z 8 atakami. Wtyczka niezaliczona "
+    "nie jest zapisywana. Komendy CLI wczytania i usunięcia wtyczki – okno „Pomoc”."
 )
 REMOVE_PLUGIN_HELP: str = (
     "Usuwa kopię z workspace/plugins/; plik źródłowy i wyniki zapisanych sesji pozostają bez zmian, "
@@ -162,7 +163,7 @@ def _render_plugin_report() -> None:
             st.error(
                 f"Odrzucono wtyczkę z pliku {ui.plain_text(report.source.name)}: niezaliczone kontrole "
                 f"{len(report.failed_checks)} z {len(report.checks)}. Plik nie został zapisany; popraw go według "
-                + ui.plain_text("agents/project_rules/plugin.md §7 i szablonu plugins/plugin_template.py.")
+                + ui.plain_text(f"{PLUGIN_GUIDE}.")
             )
             st.markdown(FAILED_CHECK_SEPARATOR.join(_failed_check_line(check) for check in report.failed_checks))
         for warning in report.warnings:

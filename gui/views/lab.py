@@ -49,7 +49,7 @@ def _render_configuration() -> None:
             st.markdown("**Obraz nośny**")
             image = ui.image_source_step(VIEW_KEY, (ui.SOURCE_KIND_IMAGE,))
             if image is not None:
-                _render_source_preview(image)
+                ui.cover_preview(image)
         with payload_column:
             st.markdown("**Profil i ładunek**")
             ui.payload_step(VIEW_KEY)
@@ -74,18 +74,6 @@ def _render_configuration() -> None:
 def _missing_choices(plugin_choice: ui.PluginChoice, attack_choice: ui.AttackChoice) -> list[str]:
     missing = [] if plugin_choice.entries else ["algorytmu („Dodaj do analizy”)"]
     return missing + ui.range_missing(plugin_choice, attack_choice)
-
-
-def _render_source_preview(image: Path) -> None:
-    with ui.input_errors():
-        st.image(ui.source_image(image), width="stretch")
-        ui.role_caption(ui.ROLE_ORIGINAL, image)
-        ui.details(
-            [
-                f"{ui.ROLE_ORIGINAL} → `{ui.display_path(image)}`",
-                f"Reguła 512x512: `{ui.cover_description(image)}`",
-            ]
-        )
 
 
 def _run_analysis(config: ui.SharedConfiguration) -> None:

@@ -39,9 +39,6 @@ from rich.table import Table
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
 from core.metrics import METRIC_DECIMALS
 
-PLUGIN_NAME_SEPARATOR: str = ":"
-PLUGIN_PARAM_SEPARATOR: str = ","
-PLUGIN_VALUE_SEPARATOR: str = "="
 REGION_SEPARATOR: str = ","
 REGION_FIELDS: tuple[str, ...] = ("x", "y", "width", "height")
 REGION_HELP: str = (
@@ -59,6 +56,8 @@ RESULT_DISPLAY_COLUMNS: tuple[str, ...] = (
     "capacity_bits",
     "psnr",
     "ssim",
+    "attack_psnr",
+    "attack_ssim",
     "ber",
     "ncc",
     "passed",
@@ -112,9 +111,10 @@ IMPORT_FILES_HELP: str = (
     "Pliki obrazów z dysku albo jeden folder obrazów (kopia do workspace/uploads/<nazwa>/ jako zbiór analizy "
     "zbiorczej; podfoldery pomijane). Z --plugin: pliki <klucz>_plugin.py."
 )
+PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i instrukcji tworzenia wtyczek w dokumentacji projektu"
 PLUGIN_IMPORT_HELP: str = (
-    "Pliki wtyczek <klucz>_plugin.py: testy test_plugin.py w osobnym procesie, po zaliczeniu kopia do "
-    "workspace/plugins/ (plugin.md §7)."
+    "Pliki wtyczek <klucz>_plugin.py przygotowane według "
+    f"{PLUGIN_GUIDE}: testy test_plugin.py w osobnym procesie, po zaliczeniu kopia do workspace/plugins/."
 )
 PLUGIN_ORIGIN_BUILTIN: str = "bazowa"
 PLUGIN_ORIGIN_USER: str = "użytkownika"
@@ -162,7 +162,7 @@ def list_plugins(
             ", ".join(config["supported_profiles"]),
             str(info.max_capacity_bits),
             _yes_no(info.is_blind),
-            _format_params(info.default_params()),
+            engine.format_spec_params(info.default_params()),
         )
     console.print(table)
     if not discovered:
@@ -182,7 +182,7 @@ def embed_command(
     with _user_errors(), _progress_bar("embed") as on_progress:
         report = engine.embed(
             source,
-            _parse_plugin_options(plugins),
+            [engine.parse_plugin_spec(option) for option in plugins],
             profile=profile.value,
             payload_mode=payload.value,
             logo=logo,
@@ -248,7 +248,7 @@ def extract_command(
     if plugin is None or output is None:
         raise typer.BadParameter("Ekstrakcja z --file wymaga opcji --plugin i --output.")
     with _user_errors():
-        extraction = engine.extract_file(file, _parse_plugin_option(plugin), profile.value, logo, cover, output)
+        extraction = engine.extract_file(file, engine.parse_plugin_spec(plugin), profile.value, logo, cover, output)
     _print_file_extraction(file, extraction)
 
 
@@ -266,7 +266,7 @@ def run_command(
     with _user_errors(), console.status("Potok embed → attack → extract…"):
         report = engine.run(
             image,
-            _parse_plugin_options(plugins),
+            [engine.parse_plugin_spec(option) for option in plugins],
             attacks or [],
             profile=profile.value,
             payload_mode=payload.value,
@@ -293,7 +293,7 @@ def benchmark_command(
     with _user_errors(), _progress_bar("benchmark") as on_progress:
         report = engine.benchmark(
             folder,
-            _parse_plugin_options(plugins),
+            [engine.parse_plugin_spec(option) for option in plugins],
             attacks or [],
             profile=profile.value,
             payload_mode=payload.value,
@@ -324,7 +324,7 @@ def fpr_command(
     with _user_errors(), _progress_bar("fpr") as on_progress:
         report = engine.evaluate_fpr(
             folder,
-            _parse_plugin_options(plugins),
+            [engine.parse_plugin_spec(option) for option in plugins],
             profile=profile.value,
             payload_mode=payload.value,
             logo=logo,
@@ -513,28 +513,6 @@ def session_list() -> None:
     console.print(table)
 
 
-def _parse_plugin_options(options: Sequence[str]) -> list[tuple[str, dict[str, str]]]:
-    return [_parse_plugin_option(option) for option in options]
-
-
-def _parse_plugin_option(option: str) -> tuple[str, dict[str, str]]:
-    """Rozdziela ``klucz:param=wartość,param=wartość`` na identyfikator wtyczki i nadpisania.
-
-    Separatorem jest ostatni dwukropek, po którym występuje ``=``, aby ścieżka
-    z literą dysku (``D:/…/dct_plugin.py``) nie była mylona z listą parametrów.
-    """
-    identifier, separator, raw_params = option.rpartition(PLUGIN_NAME_SEPARATOR)
-    if not separator or PLUGIN_VALUE_SEPARATOR not in raw_params:
-        return option.strip(), {}
-    overrides: dict[str, str] = {}
-    for assignment in filter(None, (part.strip() for part in raw_params.split(PLUGIN_PARAM_SEPARATOR))):
-        name, has_value, value = assignment.partition(PLUGIN_VALUE_SEPARATOR)
-        if not has_value or not name.strip():
-            raise typer.BadParameter(f"Parametr wtyczki musi mieć postać nazwa=wartość, otrzymano: {assignment!r}.")
-        overrides[name.strip()] = value.strip()
-    return identifier.strip(), overrides
-
-
 def _parse_region(text: str) -> image_mgr.CropRegion:
     """Obszar ``x,y,width,height`` (cztery liczby całkowite w pikselach obrazu pierwotnego)."""
     parts = [part.strip() for part in text.split(REGION_SEPARATOR)]
@@ -687,7 +665,7 @@ def _print_file_extraction(file: Path, extraction: engine.FileExtraction) -> Non
     table.add_column("pole")
     table.add_column("wartość", justify="right")
     table.add_row("plugin", extraction.plugin)
-    table.add_row("params", _format_params(extraction.params))
+    table.add_row("params", engine.format_spec_params(extraction.params))
     table.add_row("profile", extraction.profile)
     table.add_row("capacity_bits", str(extraction.capacity_bits))
     table.add_row("ber", _format_optional_metric("ber", extraction.ber))
@@ -736,28 +714,21 @@ def _print_manifest(manifest: dict[str, Any]) -> None:
     table.add_row("created", str(manifest.get("created", "")))
     table.add_row("mode", str(manifest.get("mode", "")))
     table.add_row("profile", str(manifest.get("profile", "")))
-    table.add_row("payload", _format_params(manifest.get("payload", {})))
+    table.add_row("payload", engine.format_spec_params(manifest.get("payload", {})))
     table.add_row("images", "\n".join(manifest.get("images", [])))
     table.add_row(
         "plugins",
-        "\n".join(f"{plugin['path']} {_format_params(plugin['params'])}" for plugin in manifest.get("plugins", [])),
+        "\n".join(f"{plugin['path']} {engine.format_spec_params(plugin['params'])}" for plugin in manifest.get("plugins", [])),
     )
-    table.add_row("attacks", "\n".join(_format_cascade(cascade) for cascade in manifest.get("attacks", [])) or "none")
+    cascades = engine.manifest_cascades(manifest)
+    table.add_row("attacks", "\n".join(engine.format_attack_spec(cascade) for cascade in cascades) or metrics.NO_ATTACK)
     table.add_row("stages_done", ", ".join(manifest.get("stages_done", [])))
     console.print(table)
 
 
-def _format_cascade(cascade: Sequence[dict[str, Any]]) -> str:
-    return "+".join(f"{step['name']}:{_format_params(step['params'])}" for step in cascade)
-
-
-def _format_params(params: dict[str, Any]) -> str:
-    return ",".join(f"{name}={value}" for name, value in params.items())
-
-
 def _format_cell(column: str, value: Any) -> str:
     if column == "passed":
-        return _yes_no(_as_bool(value))
+        return _yes_no(storage_mgr.as_bool(value))
     if column in METRIC_DECIMALS:
         return report_mgr.format_number(value, METRIC_DECIMALS[column])
     return str(value)
@@ -765,12 +736,6 @@ def _format_cell(column: str, value: Any) -> str:
 
 def _format_optional_metric(column: str, value: float | None) -> str:
     return MISSING_VALUE if value is None else _format_cell(column, value)
-
-
-def _as_bool(value: Any) -> bool:
-    if isinstance(value, str):
-        return value.strip().lower() == "true"
-    return bool(value)
 
 
 def _import_folder(folder: Path) -> None:
@@ -797,8 +762,8 @@ def _import_plugins(files: Sequence[Path]) -> None:
         else:
             rejected += 1
             console.print(
-                f"[bold red]Odrzucono[/bold red] {source.name}: {len(report.failed_checks)} niezaliczonych kontroli "
-                "(instrukcja: agents/project_rules/plugin.md §7, szablon: plugins/plugin_template.py)."
+                f"[bold red]Odrzucono[/bold red] {source.name}: {len(report.failed_checks)} niezaliczonych kontroli; "
+                f"popraw plik według {PLUGIN_GUIDE}."
             )
     if rejected:
         raise typer.Exit(code=1)
