@@ -255,6 +255,7 @@ Komponenty wspólne dla kilku widoków znajdują się w `gui/views/__init__.py`.
   
   Folder z `workspace/datasets/` albo `workspace/uploads/` (przycisk „Wczytaj z dysku…” importuje kilka plików do `workspace/uploads/`, a „Wczytaj folder…” – folder z dowolnej lokalizacji do `workspace/uploads/<nazwa>/`, §6); profil i ładunek konfiguracji wspólnej (domyślnie `logo`, `src/logo.png`; decyzja 2026-11-25 – jedna wartość domyślna dla wspólnego stanu). Przycisk główny `st.button` „Uruchom badanie” wywołuje `engine.benchmark()` z paskiem postępu; po zakończeniu źródłem jest `current`.
 * **Pasek KPI:** rząd 4 kart `st.metric` ze zliczeń wybranego `results.csv`: liczba wierszy, obrazów, wtyczek i wierszy `passed = tak`.
+* **Konfiguracja wykresów (W24):** kafelek neutralny pod paskiem KPI: `st.segmented_control` „Widok” – „Porównanie algorytmów” (domyślnie; jakość osadzenia, odporność na atak, degradacja obrazu po ataku, kompromis, macierz średniego BER, znaki odzyskane, koszt czasowy) albo „Wpływ parametru” (degradacja obrazu po ataku, kompromis, przebiegi parametru ataku i wtyczki; bez przebiegu – `st.info` z odesłaniem do szablonów 2 i 3 planera), przełącznik „Metryka odporności” `BER` / `NCC`, `st.multiselect` „Algorytmy” (warianty wtyczek z `report_mgr.series_keys`, etykieta z nazwą algorytmu i parametrami różniącymi warianty) i „Ataki” (nazwy z `report_mgr.attack_names`; wariant `none` zawsze), oba domyślnie z kompletem pozycji i z kluczem zależnym od listy opcji (nowa sesja zaczyna od pełnego wyboru), oraz „Obraz macierzy znaków” (`st.selectbox` przy kilku obrazach sesji). Kontrolki leżą poza `st.form`: zmieniają wyłącznie prezentację wyników z pliku (tabele scenariuszy buforowane `st.cache_data` po czasie modyfikacji `results.csv` i wyborze), bez wywołań silnika. Pusty wybór algorytmów – `st.info` zamiast kafelków (W17).
 * **Kafelki scenariuszy:** §8.
 * **Raport zbiorczy (na samym dole widoku, pod kafelkami scenariuszy – decyzja użytkownika 2026-11-20):** kafelek z tabelą `metrics.summarize_results()` (`średnia ± odchylenie` i `n`, reguła grupowania z `02_ARCHITECTURE.md` §3) oraz `st.expander("Surowe dane pomiarowe (results.csv)")`.
 
@@ -274,23 +275,33 @@ Komponenty wspólne dla kilku widoków znajdują się w `gui/views/__init__.py`.
 ## 8. Kafelki scenariuszy (zakładka Analysis) i wykresy
 
 Scenariusze wykrywa `report_mgr.detect_scenarios(results)`, a wartości wykresu podaje `report_mgr.scenario_table(results, scenario)`
-(średnia, odchylenie standardowe i `n` według reguły grupowania z `02_ARCHITECTURE.md` §3). Ta sama lista scenariuszy trafia
-do raportu PDF. Każdy wykryty scenariusz to osobny kafelek neutralny: tytuł-zdanie, chipy (metryka, wtyczki, `n`), wykres
-Plotly i zwinięty `st.expander` z tabelą scenariusza. Kolejność kafelków jak w tabeli.
+(średnia, odchylenie standardowe, minimum, maksimum i `n` według reguły grupowania z `02_ARCHITECTURE.md` §3). Ta sama lista
+scenariuszy (dla wszystkich wyników sesji) trafia do raportu PDF. W `Analysis` wyniki zawęża najpierw „Konfiguracja wykresów”
+(§7.6, `report_mgr.select_results(results, series, attacks)`: wybrane warianty wtyczek `(klucz, params)` i nazwy ataków; wiersze
+`none` wybranych wariantów zostają zawsze), a widok pokazuje swoje rodzaje scenariuszy. Każdy wykryty scenariusz to osobny kafelek
+neutralny: tytuł-zdanie, chipy (metryka, wtyczki, `n` albo obraz), wykres Plotly i zwinięty `st.expander` z tabelą scenariusza.
+Kolejność kafelków jak w tabeli. Wzorce wykresów z przeglądu literatury (W24, 2026-11-25): Jane i in. (tab. 3, rys. 7–8),
+Yusof i Khalifa (rys. 8, 11, 14–17), WAVES.
 
-| Scenariusz | Warunek wykrycia w `results.csv` | Przykładowy tytuł kafelka | Wykres |
-|---|---|---|---|
-| Jakość osadzenia | co najmniej jeden wiersz `attack = none` | „Niewidoczność wtyczek: PSNR i SSIM” | dwa wykresy słupkowe obok siebie: oś X wtyczka (z `params` przy kilku wariantach), oś Y średni `PSNR [dB]` i `SSIM`, słupki błędów = odchylenie |
-| Odporność na atak | jeden kafelek na każdą nazwę ataku różną od `none` (kaskada = jedna nazwa z `+`) | „Wpływ algorytmu na odporność na jpeg” | słupkowy zgrupowany (`barmode="group"`): oś X wariant ataku (`attack_params`), serie = wtyczki (wszystkie na jednym wykresie), oś Y średni `BER` albo `NCC`, `error_y` = odchylenie |
-| Przebieg parametru ataku | każda trójka wtyczka × atak pojedynczy × parametr, gdy parametr ma co najmniej 3 wartości przy stałych pozostałych parametrach ataku | „BER w funkcji jpeg.quality – DCT” (metryka według przełącznika) | liniowy z punktami: oś X wartość parametru, oś Y średni `BER` albo `NCC`, `error_y` = odchylenie; osobny kafelek dla każdej wtyczki |
-| Przebieg parametru wtyczki | każda para wtyczka × parametr z `params` o co najmniej 3 wartościach | „PSNR i BER w funkcji quant_scale – DCT” (stałe pozostałe `params` w nawiasie) | dwa liniowe: `PSNR [dB]` (wiersze `none`) i `BER` (seria na każdy atak) w funkcji wartości parametru |
-| Koszt czasowy | istnieją wyniki | „Koszt obliczeniowy wtyczek” | słupkowy: oś X wtyczka, średni `embed_time_s` i `extract_time_s` [s] |
-| Macierz zaliczeń | co najmniej jeden atak poza `none` | „Zaliczenia: wtyczka × atak” | mapa ciepła: wiersze wtyczki, kolumny warianty ataku, wartość = udział `passed = tak` (0–1) z adnotacjami |
+| Scenariusz | Widok | Warunek wykrycia w `results.csv` | Przykładowy tytuł kafelka | Wykres |
+|---|---|---|---|---|
+| Jakość osadzenia | porównanie | co najmniej jeden wiersz `attack = none` | „Niewidoczność wtyczek: PSNR i SSIM” | dwa wykresy słupkowe obok siebie: oś X wtyczka (z `params` przy kilku wariantach), oś Y średni `PSNR [dB]` i `SSIM` |
+| Odporność na atak | porównanie | jeden kafelek na każdą nazwę ataku różną od `none` (kaskada = jedna nazwa z `+`) | „Wpływ algorytmu na odporność na jpeg” | słupkowy zgrupowany (`barmode="group"`): oś X wariant ataku (`attack_params`), serie = wtyczki (wszystkie na jednym wykresie), oś Y średni `BER` albo `NCC` |
+| Odporność a degradacja obrazu po ataku | porównanie i parametr | wiersz z atakiem z określonym `attack_psnr` (sesje sprzed kolumny – bez kafelka) | „Odporność a degradacja obrazu po ataku” | punktowy: oś X średni `PSNR po ataku [dB]`, oś Y średni `BER` albo `NCC`; kolor – wariant wtyczki, znacznik – nazwa ataku (osobna legenda znaczników), warianty jednego ataku połączone linią w kolejności osi X; punkt = grupa wariant wtyczki × wariant ataku |
+| Kompromis niewidoczność–odporność | porównanie i parametr | wiersze `none` i wiersze z atakiem | „Kompromis niewidoczność–odporność” | punktowy: oś X średni `PSNR [dB]` osadzenia (wiersze `none`), oś Y średni `BER` po wszystkich wybranych atakach (wiersze z atakiem jednej grupy; `n` = obrazy × warianty ataku); warianty jednej wtyczki połączone linią (krzywa przebiegu siły); wąsy na obu osiach; pionowa linia progu PSNR i pozioma progu BER po ataku |
+| Przebieg parametru ataku | parametr | każda trójka wtyczka × atak pojedynczy × parametr, gdy parametr ma co najmniej 3 wartości przy stałych pozostałych parametrach ataku | „BER i PSNR po ataku w funkcji jpeg.quality – DCT” (metryka według przełącznika) | dwa liniowe z punktami: oś X wartość parametru, oś Y średni `BER` albo `NCC` oraz średni `PSNR po ataku [dB]` (siła ataku); osobny kafelek dla każdej wtyczki |
+| Przebieg parametru wtyczki | parametr | każda para wtyczka × parametr z `params` o co najmniej 3 wartościach | „PSNR, SSIM, BER i NCC w funkcji quant_scale – DCT” (stałe pozostałe `params` w nawiasie) | cztery liniowe (2 × 2) w funkcji wartości parametru: `PSNR [dB]` i `SSIM` (wiersze `none`, jedna linia na wtyczkę) oraz `BER` i `NCC` (seria na każdy wariant ataku) |
+| Macierz średniego BER | porównanie | co najmniej jeden atak poza `none` | „Średni BER: algorytm × atak” | mapa ciepła: wiersze warianty wtyczek, kolumny warianty ataku (z `none`), wartość = średni `BER` z adnotacjami, skala od 0 do odczytu losowego 0,5 (wyższe wartości w kolorze krańcowym); dymek i tabela scenariusza z udziałem `passed = tak` (`passed_share`) i `n` |
+| Znaki odzyskane | porównanie | istnieją wyniki | „Znaki odzyskane: algorytm × atak” | siatka obrazów (bez Plotly) dla obrazu z „Konfiguracji wykresów”: pierwsza komórka „Znak wzorcowy”, potem wiersz na wariant wtyczki (chip nazwy) i komórka na wariant ataku – logo z `3_extracted/` (`report_mgr.recovered_mark_path`) powiększone bez interpolacji, podpis „<wariant ataku> · BER <wartość>”, ścieżka pliku w dymku; tabela scenariusza to wiersze `results.csv` bez grupowania (kolumna `image`, `ber`, `ncc`) |
+| Koszt czasowy | porównanie | co najmniej jeden wiersz `attack = none` | „Koszt obliczeniowy wtyczek” | słupkowy: oś X wtyczka, średni `embed_time_s` i `extract_time_s` [s] |
 
-* Przełącznik metryki `BER` / `NCC` (`st.segmented_control` poza formularzem) jest wspólny dla kafelków odporności i przebiegu parametru ataku.
+* Przełącznik metryki `BER` / `NCC` („Konfiguracja wykresów”) jest wspólny dla kafelków odporności na atak, degradacji obrazu po ataku i przebiegu parametru ataku.
+* **Wąsy min–max:** słupki i punkty to średnia, wąsy obejmują zakres od minimum do maksimum w grupie (`report_mgr.whiskers`: długości `średnia − min` i `max − średnia`); wąsy ±σ wychodziłyby poza dziedzinę BER (poniżej 0). Dymek punktu podaje `n`, minimum i maksimum; odchylenie standardowe pozostaje w tabeli scenariusza i raporcie zbiorczym.
 * Wszystkie wykresy renderowane przez `st.plotly_chart(fig, theme="streamlit")`; jedna stała paleta kolorów przypisana deterministycznie do nazw wtyczek we wszystkich wykresach (kolejność z rejestru wtyczek).
-* **Linie progów:** zgodnie z `03_TOOLS_AND_ENV.md` §3.2 pozioma linia `fig.add_hline` (wartości ze stałych `core.metrics`), przerywana (`line_dash="dash"`), szara (`line_color="gray"`), bez wpisu w legendzie; dla BER dwie linie (po ataku i bez ataku); bez progów dla czasów.
-* Tytuły osi zawierają nazwę metryki i jednostkę (`PSNR [dB]`, `BER`, `Czas [s]`); brak tytułu nad wykresem – opisuje go tytuł kafelka.
+* **Linie progów:** zgodnie z `03_TOOLS_AND_ENV.md` §3.2 pozioma linia `fig.add_hline` (wartości ze stałych `core.metrics`), przerywana (`line_dash="dash"`), szara (`line_color="gray"`), bez wpisu w legendzie; dla BER dwie linie (po ataku i bez ataku), na wykresach degradacji obrazu po ataku i kompromisu (wyłącznie wiersze z atakiem) tylko próg po ataku; bez progów dla czasów i PSNR po ataku.
+* **Linia odczytu losowego:** każdy wykres z osią `BER` ma poziomą linię kropkowaną (`line_dash="dot"`) na poziomie `metrics.RANDOM_GUESS_BER` = 0,5 z opisem „odczyt losowy (BER = 0.5)” (`03_TOOLS_AND_ENV.md` §3.1).
+* Tytuły osi zawierają nazwę metryki i jednostkę (`PSNR [dB]`, `PSNR po ataku [dB]`, `BER`, `Czas [s]`); brak tytułu nad wykresem – opisuje go tytuł kafelka.
+* Poza zakresem (W24): krzywe ROC i TPR@FPR (protokół dekoduje logo, nie wykrywa obecności znaku), wykres radarowy i porównanie pojemności profili A i B (sesja ma jeden profil).
 
 ---
 

@@ -91,14 +91,15 @@ workspace/
 ```
 
 **`results.csv`** – stałe kolumny, jeden wiersz na kombinację obraz × wtyczka × atak:
-`image, plugin, params, profile, payload, attack, attack_params, capacity_bits, bpp, psnr, ssim, ber, ncc, embed_time_s, extract_time_s, passed`
+`image, plugin, params, profile, payload, attack, attack_params, capacity_bits, bpp, psnr, ssim, attack_psnr, attack_ssim, ber, ncc, embed_time_s, extract_time_s, passed`
 
 * `psnr`, `ssim` – obraz nośny z `0_cover/` względem obrazu ze znakiem (RGB), identyczne dla wszystkich ataków danej kombinacji.
+* `attack_psnr`, `attack_ssim` – jakość obrazu po ataku: obraz ze znakiem z `1_embedded/` względem obrazu z `2_attacked/` (RGB; dla kaskady obraz końcowy), puste (`NaN`) dla `none`; definicje i zastrzeżenie dla ataków geometrycznych: `03_TOOLS_AND_ENV.md` §3.1. `storage_mgr.read_results` uzupełnia kolumny brakujące w sesjach zapisanych przed ich dodaniem (zadanie 8.8c) wartością `NaN`, bez zmiany pliku sesji.
 * `capacity_bits` = `min(długość profilu, max_capacity_bits)`; `ber` i `ncc` liczone na tych bitach; `bpp` = `capacity_bits / (512·512)`.
 * Brak ataku: `attack = none`. Kaskada: nazwy połączone `+`. `passed` – spełnienie progów z `03_TOOLS_AND_ENV.md` §3.
 * Czasy mierzone `time.perf_counter()` dla pojedynczego wywołania `embed()` i `extract()`.
 
-**Raport zbiorczy** (`report`, Analysis): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki i czasu średnia, odchylenie standardowe oraz liczebność `n`.
+**Raport zbiorczy** (`report`, Analysis): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki (`psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`) i czasu średnia, odchylenie standardowe oraz liczebność `n`. Tabele scenariuszy analizy (`gui.md` §8) stosują tę samą regułę grupowania i dodają minimum i maksimum (wąsy min–max wykresów).
 
 **Raport PDF** (`report --pdf`, przycisk „Eksport PDF” w Extraction i Analysis): `core/report_mgr.py`, funkcja `export_pdf(session)` zwraca bajty PDF sesji (dowolny slot); raport nie zmienia sesji. Biblioteka `matplotlib` bez `pyplot` (`matplotlib.figure.Figure`, `PdfPages`, wbudowana czcionka DejaVu Sans z polskimi znakami), strony A4:
 1. metadane `manifest.json` (data, tryb, profil, ładunek, obrazy, wtyczki z `params`, ataki, etapy) i środowisko (`environment`);

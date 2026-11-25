@@ -87,6 +87,8 @@ RESULT_COLUMNS: tuple[str, ...] = (
     "bpp",
     "psnr",
     "ssim",
+    "attack_psnr",
+    "attack_ssim",
     "ber",
     "ncc",
     "embed_time_s",
@@ -657,7 +659,10 @@ def append_result_row(row: Mapping[str, Any], workspace: Path = WORKSPACE_DIR) -
 
 
 def read_results(session: Path | None = None) -> pd.DataFrame:
-    """Wczytuje ``results.csv`` sesji ``session`` (domyślnie bieżącej).
+    """Wczytuje ``results.csv`` sesji ``session`` (domyślnie bieżącej) w kolejności ``RESULT_COLUMNS``.
+
+    Sesja zapisana przed dodaniem kolumny (np. ``attack_psnr`` i ``attack_ssim``) dostaje
+    tę kolumnę z wartością ``NaN``; plik sesji pozostaje bez zmian.
 
     Raises:
         FileNotFoundError: Sesja nie ma pliku wyników.
@@ -665,7 +670,9 @@ def read_results(session: Path | None = None) -> pd.DataFrame:
     path = results_path(current_dir() if session is None else Path(session))
     if not path.is_file():
         raise FileNotFoundError(f"Brak pliku {path}; najpierw wykonaj etap extract.")
-    return pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str})
+    results = pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str})
+    extra = [column for column in results.columns if column not in RESULT_COLUMNS]
+    return results.reindex(columns=[*RESULT_COLUMNS, *extra])
 
 
 def session_status(session: Path) -> dict[str, Any]:

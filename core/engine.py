@@ -829,7 +829,9 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
     """Etap ``evaluate``: wiersze ``results.csv`` dla każdego pliku ``3_extracted/`` z manifestu.
 
     Nadpisuje ``results.csv``. PSNR i SSIM porównują ``0_cover/`` z ``1_embedded/`` (RGB),
-    BER i NCC – ładunek odniesienia z bitami odzyskanego logo na ``capacity_bits`` bitach.
+    ``attack_psnr`` i ``attack_ssim`` – ``1_embedded/`` z ``2_attacked/`` (dla kaskady obraz
+    końcowy, dla ``none`` ``NaN``), BER i NCC – ładunek odniesienia z bitami odzyskanego logo
+    na ``capacity_bits`` bitach.
 
     Raises:
         FileNotFoundError: Brak manifestu sesji.
@@ -860,6 +862,7 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
                 payload_profile,
                 payload,
                 quality[combination.embedded_stem],
+                _attack_quality(combination, workspace),
                 reference_bits[combination.image_stem],
                 _read_extracted_bits(extracted_path, payload_profile),
                 timings,
@@ -1102,6 +1105,18 @@ def _embedding_quality(combination: _Combination, workspace: Path) -> tuple[floa
     return metrics.psnr(cover, embedded), metrics.ssim(cover, embedded)
 
 
+def _attack_quality(combination: _Combination, workspace: Path) -> tuple[float, float]:
+    if not combination.cascade:
+        return float("nan"), float("nan")
+    embedded = _stage_image(EMBEDDED_STAGE, combination.embedded_stem, workspace)
+    attacked = _stage_image(ATTACKED_STAGE, combination.source_stem, workspace)
+    return metrics.psnr(embedded, attacked), metrics.ssim(embedded, attacked)
+
+
+def _stage_image(stage: str, stem: str, workspace: Path) -> np.ndarray:
+    return load_image(storage_mgr.stage_dir(stage, workspace) / f"{stem}{storage_mgr.IMAGE_SUFFIX}")
+
+
 def _read_extracted_bits(path: Path, profile: PayloadProfile) -> np.ndarray:
     logo = payload_mgr.load_logo(path)
     if logo.shape != (profile.side, profile.side):
@@ -1114,11 +1129,13 @@ def _result_row(
     profile: PayloadProfile,
     payload: PayloadSpec,
     quality: tuple[float, float],
+    attack_quality: tuple[float, float],
     reference_bits: np.ndarray,
     extracted_bits: np.ndarray,
     timings: Mapping[str, Mapping[str, float]],
 ) -> dict[str, Any]:
     psnr_db, ssim_value = quality
+    attack_psnr_db, attack_ssim_value = attack_quality
     capacity = _capacity_bits(combination.plugin.info, profile)
     ber_value = metrics.ber(reference_bits[:capacity], extracted_bits[:capacity])
     ncc_value = metrics.ncc(reference_bits[:capacity], extracted_bits[:capacity])
@@ -1135,6 +1152,8 @@ def _result_row(
         "bpp": capacity / (COVER_SIZE * COVER_SIZE),
         "psnr": psnr_db,
         "ssim": ssim_value,
+        "attack_psnr": attack_psnr_db,
+        "attack_ssim": attack_ssim_value,
         "ber": ber_value,
         "ncc": ncc_value,
         "embed_time_s": timings.get(EMBED_TIMES_KEY, {}).get(combination.embedded_stem, float("nan")),

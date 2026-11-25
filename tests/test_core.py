@@ -2,6 +2,7 @@
 
 import ctypes
 import functools
+import json
 import sys
 import zipfile
 from pathlib import Path
@@ -689,17 +690,49 @@ def test_two_strengths_of_one_plugin_do_not_collide(run_workspace: Path) -> None
     assert not results.duplicated(COMBINATION_KEYS).any()
 
 
-def test_results_csv_has_16_columns_and_none_row_per_combination(run_workspace: Path) -> None:
+def test_results_csv_has_18_columns_and_none_row_per_combination(run_workspace: Path) -> None:
     results_file = storage_mgr.results_path(storage_mgr.current_dir(run_workspace))
 
     results = pd.read_csv(results_file)
     none_rows = results[results["attack"] == metrics.NO_ATTACK]
 
     assert tuple(results.columns) == storage_mgr.RESULT_COLUMNS
-    assert len(results.columns) == 16
+    assert len(results.columns) == 18
+    assert list(results.columns[9:13]) == ["psnr", "ssim", "attack_psnr", "attack_ssim"]
     assert len(results) == len(ENGINE_PLUGINS) * (len(ENGINE_ATTACKS) + 1)
     assert len(none_rows) == len(ENGINE_PLUGINS)
     assert none_rows[["plugin", "params"]].drop_duplicates().shape[0] == len(ENGINE_PLUGINS)
+
+
+def test_attack_quality_compares_embedded_with_attacked_image(run_workspace: Path) -> None:
+    session = storage_mgr.current_dir(run_workspace)
+    results = storage_mgr.read_results(session)
+    none_rows = results[results["attack"] == metrics.NO_ATTACK]
+    attacked_rows = results[results["attack"] != metrics.NO_ATTACK]
+
+    assert none_rows[["attack_psnr", "attack_ssim"]].isna().all().all()
+    assert len(attacked_rows) == len(ENGINE_PLUGINS) * len(ENGINE_ATTACKS)
+    for row in attacked_rows.to_dict("records"):
+        embedded_stem = storage_mgr.embedded_stem(row["image"], row["plugin"], json.loads(row["params"]))
+        cascade = list(zip(row["attack"].split(storage_mgr.CASCADE_SEPARATOR), json.loads(row["attack_params"])))
+        embedded = image_mgr.load_image(session / storage_mgr.EMBEDDED_STAGE / f"{embedded_stem}.png")
+        attacked = image_mgr.load_image(session / storage_mgr.ATTACKED_STAGE / f"{storage_mgr.attacked_stem(embedded_stem, cascade)}.png")
+        assert row["attack_psnr"] == pytest.approx(metrics.psnr(embedded, attacked))
+        assert row["attack_ssim"] == pytest.approx(metrics.ssim(embedded, attacked))
+        assert row["attack_psnr"] < row["psnr"] + 20.0
+
+
+def test_attack_quality_of_cascade_uses_final_image(tmp_path: Path) -> None:
+    cascade_request = "jpeg:quality=50+median:kernel=3"
+    engine.run(EXAMPLE_IMAGE, ["lsb"], [cascade_request], workspace=tmp_path)
+    session = storage_mgr.current_dir(tmp_path)
+    row = storage_mgr.read_results(session).query("attack == 'jpeg+median'").iloc[0]
+    embedded = image_mgr.load_image(storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE, tmp_path)[0])
+
+    final = attack_mgr.apply_cascade(embedded, engine.resolve_cascades([cascade_request])[0])
+
+    assert row["attack_psnr"] == pytest.approx(metrics.psnr(embedded, final))
+    assert row["attack_ssim"] == pytest.approx(metrics.ssim(embedded, final))
 
 
 def test_new_analysis_keeps_exactly_one_previous_session(tmp_path: Path) -> None:

@@ -166,6 +166,7 @@ def test_infinite_psnr_passes_threshold() -> None:
 
 
 def _results_row(image: str, attack: str, psnr_db: float, ber_value: float) -> dict[str, object]:
+    attacked = attack != metrics.NO_ATTACK
     return {
         "image": image,
         "plugin": "lsb_plugin",
@@ -176,6 +177,8 @@ def _results_row(image: str, attack: str, psnr_db: float, ber_value: float) -> d
         "attack_params": "{}",
         "psnr": psnr_db,
         "ssim": 0.99,
+        "attack_psnr": psnr_db - 10.0 if attacked else math.nan,
+        "attack_ssim": 0.9 if attacked else math.nan,
         "ber": ber_value,
         "ncc": 1.0 - ber_value,
         "embed_time_s": 0.01,
@@ -205,6 +208,33 @@ def test_summary_reports_mean_std_and_count_per_group() -> None:
     for metric in metrics.SUMMARY_VALUE_COLUMNS:
         assert f"{metric}_mean" in summary.columns
         assert f"{metric}_std" in summary.columns
+    assert summary.loc["jpeg", "attack_psnr_mean"] == pytest.approx(40.0)
+    assert math.isnan(summary.loc["none", "attack_psnr_mean"])
+    assert math.isnan(summary.loc["none", "attack_ssim_std"])
+
+
+def test_summary_with_range_statistics_reports_min_and_max() -> None:
+    results = pd.DataFrame([_results_row(f"{index}.png", "none", psnr_db, 0.0) for index, psnr_db in enumerate((50.0, 53.0, 51.0))])
+
+    summary = metrics.summarize_results(results, (*metrics.SUMMARY_STATISTICS, *metrics.RANGE_STATISTICS)).iloc[0]
+
+    assert summary["psnr_min"] == pytest.approx(50.0)
+    assert summary["psnr_max"] == pytest.approx(53.0)
+    assert summary["psnr_mean"] == pytest.approx(51.333, abs=1e-3)
+    assert math.isnan(summary["attack_psnr_min"])
+
+
+def test_attack_quality_columns_and_decimals() -> None:
+    assert metrics.SUMMARY_VALUE_COLUMNS.index("attack_psnr") == metrics.SUMMARY_VALUE_COLUMNS.index("ssim") + 1
+    assert metrics.METRIC_DECIMALS["attack_psnr"] == metrics.METRIC_DECIMALS["psnr"]
+    assert metrics.METRIC_DECIMALS["attack_ssim"] == metrics.METRIC_DECIMALS["ssim"]
+
+
+def test_random_extraction_ber_is_near_random_guess_level(random_bits: np.ndarray) -> None:
+    guessed = np.random.default_rng(7).integers(0, 2, random_bits.size, dtype=np.uint8)
+
+    assert metrics.RANDOM_GUESS_BER == 0.5
+    assert metrics.ber(random_bits, guessed) == pytest.approx(metrics.RANDOM_GUESS_BER, abs=0.03)
 
 
 def test_summary_rejects_missing_columns() -> None:

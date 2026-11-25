@@ -5,8 +5,10 @@ Odpowiedniki CLI: ``benchmark``, ``report`` i ``report --pdf`` (``02_ARCHITECTUR
 ``report_mgr.export_pdf()`` i ``metrics.summarize_results()``. Źródłem wyników jest slot
 ``current``, ``previous`` albo sesja zapisana. Układ: ``agents/prompts/gui.md`` §7.6, kafelki
 scenariuszy i wykresy §8. Planer korzysta z konfiguracji wspólnej z Embedding, Attack i Lab
-(W23), a podgląd pokazuje ją obok konfiguracji wybranej sesji. Wykresy prezentują wyłącznie
-wartości ``scenario_table`` (średnia, odchylenie, ``n``); GUI nie liczy statystyk.
+(W23), a podgląd pokazuje ją obok konfiguracji wybranej sesji. „Konfiguracja wykresów” (W24)
+wybiera widok (porównanie algorytmów albo wpływ parametru), warianty algorytmów i ataki
+(``report_mgr.select_results``). Wykresy prezentują wyłącznie wartości ``scenario_table``
+(średnia, min, max, ``n``) i wąsy ``report_mgr.whiskers``; GUI nie liczy statystyk.
 """
 
 import json
@@ -15,12 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import engine, metrics, report_mgr, storage_mgr
+from core import engine, metrics, payload_mgr, report_mgr, storage_mgr
 from gui import views as ui
 
 VIEW_KEY: str = "analysis"
@@ -58,28 +61,90 @@ PLANNER_GRID_COLUMNS: int = 4
 ROBUSTNESS_METRICS: Mapping[str, str] = {"ber": "BER", "ncc": "NCC"}
 QUALITY_METRICS: tuple[str, ...] = ("psnr", "ssim")
 TIMING_METRICS: tuple[str, ...] = ("embed_time_s", "extract_time_s")
-PLUGIN_SWEEP_QUALITY_METRIC: str = "psnr"
-PLUGIN_SWEEP_ROBUSTNESS_METRIC: str = "ber"
+ATTACK_QUALITY_METRIC: str = "attack_psnr"
+BER_METRIC: str = "ber"
 SERIES_COLUMN: str = "series"
+PLUGIN_NAME_COLUMN: str = "plugin_name"
 ATTACK_COLUMN: str = "attack_display"
+WHISKER_MINUS_SUFFIX: str = "_whisker_minus"
+WHISKER_PLUS_SUFFIX: str = "_whisker_plus"
 SERIES_AXIS_TITLE: str = "Algorytm"
 ATTACK_AXIS_TITLE: str = "Wariant ataku"
+ATTACK_LEGEND_TITLE: str = "Atak (znacznik)"
 PASSED_SHARE_TITLE: str = f"Udział {ui.PASSED_COLUMN} = {ui.YES}"
 PASSED_SHARE_DECIMALS: int = 2
-# Skala macierzy zaliczeń z palety motywu (gui.md §9): obie barwy krańcowe są ciemne,
-# więc jasne adnotacje udziałów pozostają czytelne w każdej komórce.
-PASS_MATRIX_COLOR_SCALE: tuple[tuple[float, str], ...] = ((0.0, "#334155"), (1.0, "#3B82F6"))
+# Skala macierzy średniego BER z palety motywu (gui.md §9): niski BER – akcent, odczyt losowy –
+# tło kafelka; obie barwy krańcowe są ciemne, więc jasne adnotacje pozostają czytelne.
+BER_MATRIX_COLOR_SCALE: tuple[tuple[float, str], ...] = ((0.0, "#3B82F6"), (1.0, "#334155"))
 COUNT_HELP: str = (
     f"Liczba wierszy {storage_mgr.RESULTS_NAME} (obrazów) na punkt wykresu – reguła grupowania raportu zbiorczego."
 )
-SCENARIO_CACHE_ENTRIES: int = 8
+POOLED_COUNT_HELP: str = (
+    f"Liczba wierszy {storage_mgr.RESULTS_NAME} z atakiem na punkt wykresu (obrazy × warianty ataku) – BER uśredniony "
+    "po wszystkich wybranych atakach."
+)
+SCENARIO_CACHE_ENTRIES: int = 16
+MARK_CACHE_ENTRIES: int = 256
+
+CHART_VIEW_KEY: str = "analysis-chart-view"
+CHART_SERIES_KEY: str = "analysis-chart-series"
+CHART_ATTACKS_KEY: str = "analysis-chart-attacks"
+CHART_IMAGE_KEY: str = "analysis-chart-image"
+VIEW_COMPARE: str = "Porównanie algorytmów"
+VIEW_PARAMETER: str = "Wpływ parametru"
+CHART_VIEWS: tuple[str, ...] = (VIEW_COMPARE, VIEW_PARAMETER)
+VIEW_DESCRIPTIONS: Mapping[str, str] = {
+    VIEW_COMPARE: (
+        "Algorytmy obok siebie: niewidoczność, odporność na każdy atak, odporność a degradacja obrazu po ataku, "
+        "kompromis niewidoczność–odporność, macierz średniego BER, znaki odzyskane i koszt obliczeniowy."
+    ),
+    VIEW_PARAMETER: (
+        "Przebiegi parametru ataku i parametru algorytmu (co najmniej 3 wartości przy stałych pozostałych "
+        "parametrach) oraz wykresy, na których warianty parametru tworzą krzywe: odporność a degradacja obrazu "
+        "po ataku i kompromis niewidoczność–odporność."
+    ),
+}
+VIEW_HELP: str = "Porównanie algorytmów – kafelki porównujące algorytmy; Wpływ parametru – przebiegi parametru ataku i algorytmu."
+VIEW_SCENARIOS: Mapping[str, tuple[str, ...]] = {
+    VIEW_COMPARE: (
+        report_mgr.SCENARIO_QUALITY,
+        report_mgr.SCENARIO_ROBUSTNESS,
+        report_mgr.SCENARIO_DEGRADATION,
+        report_mgr.SCENARIO_TRADEOFF,
+        report_mgr.SCENARIO_BER_MATRIX,
+        report_mgr.SCENARIO_MARKS,
+        report_mgr.SCENARIO_TIMING,
+    ),
+    VIEW_PARAMETER: (
+        report_mgr.SCENARIO_DEGRADATION,
+        report_mgr.SCENARIO_TRADEOFF,
+        report_mgr.SCENARIO_ATTACK_PARAM,
+        report_mgr.SCENARIO_PLUGIN_PARAM,
+    ),
+}
+SWEEP_SCENARIOS: frozenset[str] = frozenset({report_mgr.SCENARIO_ATTACK_PARAM, report_mgr.SCENARIO_PLUGIN_PARAM})
+MARK_GRID_COLUMNS: int = 10
+MARK_GRID_SIZE: int = 128
 
 VARIANT_PATTERNS: tuple[str, ...] = ("", "/", "\\", "x", ".", "+")
 VARIANT_SYMBOLS: tuple[str, ...] = ("circle", "square", "diamond", "triangle-up", "x", "cross")
+ATTACK_SYMBOLS: tuple[str, ...] = (
+    "circle",
+    "square",
+    "diamond",
+    "triangle-up",
+    "triangle-down",
+    "cross",
+    "x",
+    "star",
+    "hexagon",
+    "pentagon",
+)
 CHART_HEIGHT: int = 380
 CHART_MARGIN: Mapping[str, int] = {"l": 0, "r": 0, "t": 24, "b": 0}
 THRESHOLD_LINE_DASH: str = "dash"
 THRESHOLD_LINE_COLOR: str = "gray"
+RANDOM_GUESS_LINE_DASH: str = "dot"
 THRESHOLDS: Mapping[str, tuple[tuple[float, str], ...]] = {
     "psnr": ((metrics.PSNR_MIN_DB, f"PSNR ≥ {metrics.PSNR_MIN_DB} dB"),),
     "ssim": ((metrics.SSIM_MIN, f"SSIM ≥ {metrics.SSIM_MIN}"),),
@@ -89,8 +154,31 @@ THRESHOLDS: Mapping[str, tuple[tuple[float, str], ...]] = {
     ),
     "ncc": ((metrics.NCC_MIN, f"NCC ≥ {metrics.NCC_MIN}"),),
 }
+ATTACKED_BER_THRESHOLD: tuple[tuple[float, str], ...] = THRESHOLDS["ber"][:1]
+RANDOM_GUESS_TEXT: str = f"odczyt losowy (BER = {metrics.RANDOM_GUESS_BER})"
 
 SeriesStyles = tuple[dict[str, str], dict[str, int]]
+
+
+@dataclass(frozen=True)
+class ChartContext:
+    """Ustawienia kafelka scenariusza z „Konfiguracji wykresów”: sesja, metryka odporności, obraz macierzy znaków, klucz."""
+
+    session: Path
+    metric: str
+    image: str | None
+    key: str
+
+
+@dataclass(frozen=True)
+class ChartSelection:
+    """Wybór „Konfiguracji wykresów”: widok, warianty wtyczek, nazwy ataków, metryka i obraz macierzy znaków."""
+
+    view: str
+    series: tuple[report_mgr.SeriesKey, ...]
+    attacks: tuple[str, ...]
+    metric: str
+    image: str | None
 
 
 @dataclass(frozen=True)
@@ -134,7 +222,7 @@ def render() -> None:
             )
     else:
         _render_kpis(results)
-        _render_scenarios(session)
+        _render_scenarios(session, results)
         _render_summary(session, results)
 
     # Przycisk nagłówka powstaje po akcji, więc jego stan odpowiada sesji po badaniu.
@@ -309,63 +397,163 @@ def _render_kpis(results: pd.DataFrame) -> None:
         column.metric(label, value, border=True)
 
 
-def _render_scenarios(session: Path) -> None:
-    """Przełącznik metryki odporności i kafelek każdego scenariusza w kolejności tabeli ``gui.md`` §8."""
-    scenarios = _session_scenarios(session)
-    with ui.tile(ui.TILE_NEUTRAL, "analysis-scenarios"):
-        st.subheader("Scenariusze analizy")
-        st.caption(
-            f"Scenariusze wykryte w {storage_mgr.RESULTS_NAME} ({len(scenarios)}); ten sam zestaw wykresów zawiera "
-            "raport PDF. Punkty i słupki – średnia, słupki błędów – odchylenie standardowe próbkowe po obrazach."
-        )
-        metric = st.segmented_control(
-            "Metryka odporności",
-            tuple(ROBUSTNESS_METRICS),
-            format_func=ROBUSTNESS_METRICS.get,
-            default=next(iter(ROBUSTNESS_METRICS)),
-            required=True,
-            key=METRIC_KEY,
-            help="Wspólna dla kafelków odporności na atak i przebiegu parametru ataku.",
-        )
+def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]) -> ChartSelection:
+    """Kafelek „Konfiguracja wykresów” (``gui.md`` §7.6): widok, filtr algorytmów i ataków, metryka, obraz macierzy znaków.
+
+    Filtry startują od wszystkich pozycji; klucze zależą od listy opcji, więc nowa sesja albo nowe
+    wyniki zaczynają od pełnego wyboru. Wiersze ``none`` wybranych algorytmów zostają zawsze.
+    """
+    series_options = report_mgr.series_keys(results)
+    attack_options = report_mgr.attack_names(results)
+    images = sorted(results["image"].unique())
+    with ui.tile(ui.TILE_NEUTRAL, "analysis-chart-configuration"):
+        st.subheader("Konfiguracja wykresów")
+        view_column, metric_column = st.columns(2)
+        with view_column:
+            view = st.segmented_control(
+                "Widok", CHART_VIEWS, default=VIEW_COMPARE, required=True, key=CHART_VIEW_KEY, help=VIEW_HELP
+            )
+            st.caption(VIEW_DESCRIPTIONS[view])
+        with metric_column:
+            metric = st.segmented_control(
+                "Metryka odporności",
+                tuple(ROBUSTNESS_METRICS),
+                format_func=ROBUSTNESS_METRICS.get,
+                default=next(iter(ROBUSTNESS_METRICS)),
+                required=True,
+                key=METRIC_KEY,
+                help="Oś Y kafelków odporności na atak, degradacji obrazu po ataku i przebiegu parametru ataku.",
+            )
+        series_column, attack_column, image_column = st.columns(3)
+        with series_column:
+            series = st.multiselect(
+                "Algorytmy",
+                series_options,
+                default=series_options,
+                format_func=labels.get,
+                key=_options_key(CHART_SERIES_KEY, series_options),
+                help="Warianty algorytmów na wykresach (ten sam algorytm z innymi params to osobny wariant).",
+            )
+        with attack_column:
+            attacks = st.multiselect(
+                "Ataki",
+                attack_options,
+                default=attack_options,
+                key=_options_key(CHART_ATTACKS_KEY, attack_options),
+                help=f"Nazwy ataków (kaskada – nazwa z +) na wykresach; wariant {metrics.NO_ATTACK} pozostaje zawsze.",
+            )
+        with image_column:
+            image = _mark_image_control(images)
+    return ChartSelection(view, tuple(series), tuple(attacks), metric, image)
+
+
+def _mark_image_control(images: Sequence[str]) -> str | None:
+    """Obraz macierzy znaków odzyskanych; lista wyboru tylko przy wielu obrazach sesji."""
+    if len(images) <= 1:
+        st.caption(f"Obraz macierzy znaków: {images[0] if images else ui.MISSING_VALUE}")
+        return images[0] if images else None
+    if st.session_state.get(CHART_IMAGE_KEY) not in images:
+        st.session_state.pop(CHART_IMAGE_KEY, None)
+    return st.selectbox(
+        "Obraz macierzy znaków",
+        images,
+        key=CHART_IMAGE_KEY,
+        help="Obraz źródłowy, którego znaki odzyskane (3_extracted/) pokazuje kafelek „Znaki odzyskane: algorytm × atak”.",
+    )
+
+
+def _options_key(prefix: str, options: Sequence[Any]) -> str:
+    """Klucz filtra zależny od listy opcji: nowa lista (inna sesja) zaczyna od wszystkich pozycji."""
+    return f"{prefix}-{storage_mgr.params_hash([list(option) if isinstance(option, tuple) else option for option in options])}"
+
+
+def _render_scenarios(session: Path, results: pd.DataFrame) -> None:
+    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności tabeli ``gui.md`` §8."""
+    labels = _display_labels(results)
+    selection = _render_chart_configuration(results, labels)
+    if not selection.series:
+        with ui.tile(ui.TILE_NEUTRAL, "analysis-no-series"):
+            st.info("Brak wybranych algorytmów – zaznacz co najmniej jeden w „Konfiguracji wykresów” (pole „Algorytmy”).")
+        return
+    scenarios = [
+        (scenario, table)
+        for scenario, table in _session_scenarios(session, selection)
+        if scenario.kind in VIEW_SCENARIOS[selection.view]
+    ]
+    if selection.view == VIEW_PARAMETER and not any(scenario.kind in SWEEP_SCENARIOS for scenario, _ in scenarios):
+        with ui.tile(ui.TILE_NEUTRAL, "analysis-no-sweep"):
+            st.info(
+                "Wybrane wyniki nie zawierają przebiegu parametru (co najmniej 3 wartości parametru ataku albo algorytmu) "
+                "– uruchom szablon „Odporność w funkcji parametru ataku” albo „Kompromis parametr wtyczki – jakość” "
+                "planera badania."
+            )
     for index, (scenario, table) in enumerate(scenarios):
-        _render_scenario(index, scenario, table, metric)
+        context = ChartContext(session, selection.metric, selection.image, f"analysis-scenario-{index}")
+        _render_scenario(scenario, table, labels, context)
 
 
-def _session_scenarios(session: Path) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
+def _display_labels(results: pd.DataFrame) -> dict[report_mgr.SeriesKey, str]:
+    """Etykieta wariantu do wyświetlenia (``gui.md`` §4): nazwa algorytmu i parametry różniące warianty.
+
+    Liczona z całego ``results.csv`` sesji, więc filtr algorytmów nie zmienia etykiet serii.
+    """
+    return {
+        (plugin, params): ui.plugin_label(plugin) + label.removeprefix(plugin)
+        for (plugin, params), label in report_mgr.series_labels(results).items()
+    }
+
+
+def _session_scenarios(session: Path, selection: ChartSelection) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
     path = storage_mgr.results_path(session)
-    return _scenario_tables(str(session), path.stat().st_mtime_ns)
+    return _scenario_tables(str(session), path.stat().st_mtime_ns, selection.series, selection.attacks)
 
 
 @st.cache_data(show_spinner=False, max_entries=SCENARIO_CACHE_ENTRIES)
-def _scenario_tables(session: str, mtime_ns: int) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
-    """Scenariusze ``report_mgr.detect_scenarios`` z tabelami ``scenario_table``, buforowane po czasie modyfikacji."""
-    results = storage_mgr.read_results(Path(session))
+def _scenario_tables(
+    session: str, mtime_ns: int, series: tuple[report_mgr.SeriesKey, ...], attacks: tuple[str, ...]
+) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
+    """Scenariusze ``detect_scenarios`` wyników ``select_results`` z tabelami ``scenario_table``.
+
+    Buforowane po czasie modyfikacji ``results.csv`` i wyborze wariantów wtyczek oraz ataków.
+    """
+    results = report_mgr.select_results(storage_mgr.read_results(Path(session)), series, attacks)
     return [(scenario, report_mgr.scenario_table(results, scenario)) for scenario in report_mgr.detect_scenarios(results)]
 
 
-def _render_scenario(index: int, scenario: report_mgr.Scenario, table: pd.DataFrame, metric: str) -> None:
+def _render_scenario(
+    scenario: report_mgr.Scenario, table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str], context: ChartContext
+) -> None:
     """Kafelek scenariusza (``gui.md`` §8): tytuł-zdanie, chipy, wykres Plotly i zwinięta tabela scenariusza."""
-    frame = _chart_frame(table)
-    key = f"analysis-scenario-{index}"
-    with ui.tile(ui.TILE_NEUTRAL, key):
-        st.markdown(f"**{_scenario_title(scenario, metric)}**")
-        ui.badge_row(_scenario_badges(scenario, table, metric))
+    frame = _chart_frame(table, labels)
+    with ui.tile(ui.TILE_NEUTRAL, context.key):
+        st.markdown(f"**{_scenario_title(scenario, context.metric)}**")
+        ui.badge_row(_scenario_badges(scenario, table, context))
         if frame.empty:
             st.caption("Brak wierszy scenariusza.")
         else:
-            SCENARIO_CHARTS[scenario.kind](frame, scenario, metric, key)
+            SCENARIO_CHARTS[scenario.kind](frame, scenario, context)
         with st.expander("Tabela scenariusza"):
             _scenario_dataframe(frame, table)
 
 
-def _chart_frame(table: pd.DataFrame) -> pd.DataFrame:
-    """Tabela scenariusza z etykietą serii (nazwa algorytmu i parametry wariantu) i etykietą ataku do wyświetlenia."""
-    series = [
-        ui.plugin_label(plugin) + label.removeprefix(plugin)
-        for plugin, label in zip(table[ui.PLUGIN_COLUMN], table[report_mgr.PLUGIN_LABEL_COLUMN], strict=True)
-    ]
-    attacks = [ui.attack_label(row) for row in table[["attack", "attack_params"]].to_dict("records")]
-    return table.assign(**{SERIES_COLUMN: series, ATTACK_COLUMN: attacks})
+def _chart_frame(table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]) -> pd.DataFrame:
+    """Tabela scenariusza z etykietami do wyświetlenia i długościami wąsów min–max (``report_mgr.whiskers``)."""
+    frame = table.assign(
+        **{
+            SERIES_COLUMN: [
+                labels.get((plugin, params), ui.plugin_label(plugin)) for plugin, params in zip(table["plugin"], table["params"])
+            ],
+            PLUGIN_NAME_COLUMN: ui.plugin_labels(table[ui.PLUGIN_COLUMN]),
+        }
+    )
+    if "attack" in table.columns:
+        frame[ATTACK_COLUMN] = [ui.attack_label(row) for row in table[["attack", "attack_params"]].to_dict("records")]
+    for metric in metrics.SUMMARY_VALUE_COLUMNS:
+        if f"{metric}{report_mgr.MIN_SUFFIX}" in table.columns:
+            lower, upper = report_mgr.whiskers(table, metric)
+            frame[f"{metric}{WHISKER_MINUS_SUFFIX}"] = lower
+            frame[f"{metric}{WHISKER_PLUS_SUFFIX}"] = upper
+    return frame
 
 
 def _scenario_title(scenario: report_mgr.Scenario, metric: str) -> str:
@@ -374,130 +562,300 @@ def _scenario_title(scenario: report_mgr.Scenario, metric: str) -> str:
     fixed = json.loads(scenario.fixed_params)
     suffix = f" ({ui.format_params(fixed)})" if fixed else ""
     if scenario.kind == report_mgr.SCENARIO_ATTACK_PARAM:
-        return f"{ROBUSTNESS_METRICS[metric]} w funkcji {scenario.attack}.{scenario.param} – {plugin}{suffix}"
+        return f"{ROBUSTNESS_METRICS[metric]} i PSNR po ataku w funkcji {scenario.attack}.{scenario.param} – {plugin}{suffix}"
     if scenario.kind == report_mgr.SCENARIO_PLUGIN_PARAM:
-        return f"PSNR i BER w funkcji {scenario.param} – {plugin}{suffix}"
+        return f"PSNR, SSIM, BER i NCC w funkcji {scenario.param} – {plugin}{suffix}"
     return scenario.title
 
 
-def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, metric: str) -> list[ui.Badge]:
-    """Chipy kafelka: metryki, algorytmy (z dymkiem opisu) i liczebność ``n`` punktu wykresu."""
+def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, context: ChartContext) -> list[ui.Badge]:
+    """Chipy kafelka: metryki, algorytmy (z dymkiem opisu), liczebność ``n`` albo obraz macierzy znaków."""
     shown_metrics = {
-        report_mgr.SCENARIO_ROBUSTNESS: (metric,),
-        report_mgr.SCENARIO_ATTACK_PARAM: (metric,),
-        report_mgr.SCENARIO_PLUGIN_PARAM: (PLUGIN_SWEEP_QUALITY_METRIC, PLUGIN_SWEEP_ROBUSTNESS_METRIC),
+        report_mgr.SCENARIO_ROBUSTNESS: (context.metric,),
+        report_mgr.SCENARIO_DEGRADATION: (ATTACK_QUALITY_METRIC, context.metric),
+        report_mgr.SCENARIO_ATTACK_PARAM: (context.metric, ATTACK_QUALITY_METRIC),
+        report_mgr.SCENARIO_MARKS: (BER_METRIC,),
     }.get(scenario.kind, scenario.metrics)
-    badges: list[ui.Badge] = [(_metric_title(name), "gray") for name in shown_metrics]
+    badges: list[ui.Badge] = [(report_mgr.METRIC_AXIS_TITLES[name], "gray") for name in shown_metrics]
     badges.extend(ui.plugin_chip(plugin) for plugin in dict.fromkeys(table[ui.PLUGIN_COLUMN]))
+    if scenario.kind == report_mgr.SCENARIO_MARKS:
+        if context.image is not None:
+            badges.append((f"Obraz: {context.image}", "gray"))
+        return badges
     counts = table[metrics.SUMMARY_COUNT_COLUMN]
     if not counts.empty:
         low, high = int(counts.min()), int(counts.max())
         count_text = f"{low}" if low == high else f"{low}–{high}"
-        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {count_text}", "gray", COUNT_HELP))
+        help_text = POOLED_COUNT_HELP if scenario.kind == report_mgr.SCENARIO_TRADEOFF else COUNT_HELP
+        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {count_text}", "gray", help_text))
     return badges
 
 
-def _metric_title(metric: str) -> str:
-    if metric == report_mgr.SCENARIO_METRICS[report_mgr.SCENARIO_PASS_MATRIX][0]:
-        return PASSED_SHARE_TITLE
-    return report_mgr.METRIC_AXIS_TITLES[metric]
+def _quality_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    _series_bar_pair(frame, QUALITY_METRICS, context.key)
 
 
-def _quality_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, metric: str, key: str) -> None:
-    _series_bar_pair(frame, QUALITY_METRICS, key)
-
-
-def _timing_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, metric: str, key: str) -> None:
-    _series_bar_pair(frame, TIMING_METRICS, key)
+def _timing_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    _series_bar_pair(frame, TIMING_METRICS, context.key)
 
 
 def _series_bar_pair(frame: pd.DataFrame, value_metrics: Sequence[str], key: str) -> None:
-    """Dwa wykresy słupkowe obok siebie: oś X algorytm (z parametrami wariantu), słupki błędów = odchylenie."""
+    """Dwa wykresy słupkowe obok siebie: oś X algorytm (z parametrami wariantu), wąsy min–max."""
     colors, variants = _series_styles(frame)
     for column, value_metric in zip(st.columns(len(value_metrics)), value_metrics, strict=True):
         figure = px.bar(
             frame,
             x=SERIES_COLUMN,
             y=f"{value_metric}{report_mgr.MEAN_SUFFIX}",
-            error_y=f"{value_metric}{report_mgr.STD_SUFFIX}",
             color=SERIES_COLUMN,
             color_discrete_map=colors,
             pattern_shape=SERIES_COLUMN,
             pattern_shape_map=_patterns(variants),
             category_orders={SERIES_COLUMN: list(colors)},
-            hover_data={metrics.SUMMARY_COUNT_COLUMN: True},
+            hover_data=_hover_data(value_metric),
+            **_whisker_arguments(value_metric),
         )
         figure.update_layout(showlegend=False)
         with column:
             _show_chart(figure, SERIES_AXIS_TITLE, value_metric, f"{key}-{value_metric}")
 
 
-def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, metric: str, key: str) -> None:
-    """Słupkowy zgrupowany: oś X wariant ataku, serie = algorytmy na jednym wykresie, słupki błędów = odchylenie."""
+def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Słupkowy zgrupowany: oś X wariant ataku, serie = algorytmy na jednym wykresie, wąsy min–max."""
     colors, variants = _series_styles(frame)
     figure = px.bar(
         frame,
         x=ATTACK_COLUMN,
-        y=f"{metric}{report_mgr.MEAN_SUFFIX}",
-        error_y=f"{metric}{report_mgr.STD_SUFFIX}",
+        y=f"{context.metric}{report_mgr.MEAN_SUFFIX}",
         color=SERIES_COLUMN,
         color_discrete_map=colors,
         pattern_shape=SERIES_COLUMN,
         pattern_shape_map=_patterns(variants),
         barmode="group",
         category_orders={ATTACK_COLUMN: list(dict.fromkeys(frame[ATTACK_COLUMN])), SERIES_COLUMN: list(colors)},
-        hover_data={metrics.SUMMARY_COUNT_COLUMN: True},
+        hover_data=_hover_data(context.metric),
+        **_whisker_arguments(context.metric),
     )
     figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
-    _show_chart(figure, ATTACK_AXIS_TITLE, metric, key)
+    _show_chart(figure, ATTACK_AXIS_TITLE, context.metric, context.key)
 
 
-def _attack_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, metric: str, key: str) -> None:
-    """Liniowy z punktami: oś X wartość parametru ataku, oś Y średnia metryki, słupki błędów = odchylenie."""
-    figure = _series_line(frame, metric)
+def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Metryka odporności w funkcji PSNR po ataku: kolor – algorytm, znacznik – atak, linia – warianty jednego ataku."""
+    colors, _ = _series_styles(frame)
+    symbols = {
+        attack: ATTACK_SYMBOLS[index % len(ATTACK_SYMBOLS)] for index, attack in enumerate(report_mgr.attack_names(frame))
+    }
+    x_column = f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"
+    y_column = f"{context.metric}{report_mgr.MEAN_SUFFIX}"
+    figure = go.Figure()
+    legend_shown: set[str] = set()
+    for (series, attack), points in frame.groupby([SERIES_COLUMN, "attack"], sort=False):
+        ordered = points.sort_values(x_column)
+        figure.add_trace(
+            go.Scatter(
+                x=ordered[x_column],
+                y=ordered[y_column],
+                error_y=_trace_whiskers(ordered, context.metric),
+                mode="lines+markers" if len(ordered) > 1 else "markers",
+                marker={"symbol": symbols[attack], "color": colors[series], "size": 9},
+                line={"color": colors[series]},
+                name=series,
+                legendgroup=series,
+                showlegend=series not in legend_shown,
+                customdata=ordered[[ATTACK_COLUMN, metrics.SUMMARY_COUNT_COLUMN]].to_numpy(),
+                hovertemplate=(
+                    f"{series}<br>%{{customdata[0]}}<br>{report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC]}: %{{x:.2f}}"
+                    f"<br>{ROBUSTNESS_METRICS[context.metric]}: %{{y:.4f}}<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[1]}}"
+                    "<extra></extra>"
+                ),
+            )
+        )
+        legend_shown.add(series)
+    for position, (attack, symbol) in enumerate(symbols.items()):
+        figure.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                marker={"symbol": symbol, "color": THRESHOLD_LINE_COLOR, "size": 9},
+                name=attack,
+                legendgroup=ATTACK_LEGEND_TITLE,
+                legendgrouptitle_text=ATTACK_LEGEND_TITLE if position == 0 else None,
+            )
+        )
+    attacked_only = ATTACKED_BER_THRESHOLD if context.metric == BER_METRIC else None
+    _show_chart(figure, report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC], context.metric, context.key, thresholds=attacked_only)
+
+
+def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Średni BER po atakach w funkcji PSNR osadzenia; warianty jednego algorytmu połączone linią (wąsy min–max)."""
+    quality_metric, robustness_metric = scenario.metrics
+    x_column = f"{quality_metric}{report_mgr.MEAN_SUFFIX}"
+    ordered = frame.sort_values([PLUGIN_NAME_COLUMN, x_column], key=_plugin_name_rank(frame), kind="stable")
+    colors = {name: report_mgr.plugin_color(plugin) for plugin, name in zip(frame[ui.PLUGIN_COLUMN], frame[PLUGIN_NAME_COLUMN])}
+    figure = px.line(
+        ordered,
+        x=x_column,
+        y=f"{robustness_metric}{report_mgr.MEAN_SUFFIX}",
+        color=PLUGIN_NAME_COLUMN,
+        color_discrete_map=colors,
+        markers=True,
+        hover_name=SERIES_COLUMN,
+        hover_data={**_hover_data(robustness_metric), **_hover_data(quality_metric), PLUGIN_NAME_COLUMN: False},
+        error_x=f"{quality_metric}{WHISKER_PLUS_SUFFIX}",
+        error_x_minus=f"{quality_metric}{WHISKER_MINUS_SUFFIX}",
+        **_whisker_arguments(robustness_metric),
+    )
+    figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
+    figure.add_vline(
+        x=metrics.PSNR_MIN_DB,
+        line_dash=THRESHOLD_LINE_DASH,
+        line_color=THRESHOLD_LINE_COLOR,
+        annotation_text=THRESHOLDS[quality_metric][0][1],
+        annotation_position="top right",
+    )
+    _show_chart(
+        figure,
+        report_mgr.METRIC_AXIS_TITLES[quality_metric],
+        robustness_metric,
+        context.key,
+        thresholds=ATTACKED_BER_THRESHOLD,
+    )
+
+
+def _attack_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Dwa liniowe w funkcji parametru ataku: wybrana metryka odporności i PSNR po ataku (siła ataku)."""
     axis_title = ui.attack_param_texts(str(scenario.attack), str(scenario.param))[0]
-    _show_chart(figure, axis_title, metric, key)
-
-
-def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, metric: str, key: str) -> None:
-    """Dwa liniowe: PSNR (wiersze ``none``) i BER (seria na każdy wariant ataku) w funkcji parametru wtyczki."""
-    axis_title = ui.plugin_param_title(str(scenario.plugin), str(scenario.param))
-    quality_column, robustness_column = st.columns(2)
-    with quality_column:
-        unattacked = frame[frame["attack"] == metrics.NO_ATTACK]
-        _show_chart(_series_line(unattacked, PLUGIN_SWEEP_QUALITY_METRIC), axis_title, PLUGIN_SWEEP_QUALITY_METRIC, f"{key}-quality")
+    robustness_column, quality_column = st.columns(2)
     with robustness_column:
+        _show_chart(_series_line(frame, context.metric), axis_title, context.metric, f"{context.key}-robustness")
+    with quality_column:
+        if report_mgr.has_values(frame, f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"):
+            figure = _series_line(frame, ATTACK_QUALITY_METRIC)
+            _show_chart(figure, axis_title, ATTACK_QUALITY_METRIC, f"{context.key}-attack-quality")
+        else:
+            st.caption(
+                f"Brak {ATTACK_QUALITY_METRIC} w {storage_mgr.RESULTS_NAME} – sesja zapisana przed dodaniem kolumny "
+                "(wiersze starszych sesji mają wartość pustą)."
+            )
+
+
+def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """PSNR i SSIM (wiersze ``none``) oraz BER i NCC (seria na każdy wariant ataku) w funkcji parametru wtyczki."""
+    axis_title = ui.plugin_param_title(str(scenario.plugin), str(scenario.param))
+    unattacked = frame[frame["attack"] == metrics.NO_ATTACK]
+    colors = {name: report_mgr.plugin_color(plugin) for plugin, name in zip(frame[ui.PLUGIN_COLUMN], frame[PLUGIN_NAME_COLUMN])}
+    for column, metric in zip(st.columns(2), report_mgr.PLUGIN_SWEEP_QUALITY_METRICS, strict=True):
+        # Każda wartość parametru to osobny wariant (seria), więc linię przebiegu wyznacza nazwa algorytmu.
+        figure = px.line(
+            unattacked,
+            x=report_mgr.VALUE_COLUMN,
+            y=f"{metric}{report_mgr.MEAN_SUFFIX}",
+            color=PLUGIN_NAME_COLUMN,
+            color_discrete_map=colors,
+            markers=True,
+            hover_data={**_hover_data(metric), SERIES_COLUMN: True},
+            **_whisker_arguments(metric),
+        )
+        figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
+        with column:
+            _show_chart(figure, axis_title, metric, f"{context.key}-{metric}")
+    for column, metric in zip(st.columns(2), report_mgr.PLUGIN_SWEEP_ROBUSTNESS_METRICS, strict=True):
         figure = px.line(
             frame,
             x=report_mgr.VALUE_COLUMN,
-            y=f"{PLUGIN_SWEEP_ROBUSTNESS_METRIC}{report_mgr.MEAN_SUFFIX}",
-            error_y=f"{PLUGIN_SWEEP_ROBUSTNESS_METRIC}{report_mgr.STD_SUFFIX}",
+            y=f"{metric}{report_mgr.MEAN_SUFFIX}",
             color=ATTACK_COLUMN,
             markers=True,
             category_orders={ATTACK_COLUMN: list(dict.fromkeys(frame[ATTACK_COLUMN]))},
-            hover_data={metrics.SUMMARY_COUNT_COLUMN: True, SERIES_COLUMN: True},
+            hover_data={**_hover_data(metric), SERIES_COLUMN: True},
+            **_whisker_arguments(metric),
         )
         figure.update_layout(legend_title_text=ATTACK_AXIS_TITLE)
-        _show_chart(figure, axis_title, PLUGIN_SWEEP_ROBUSTNESS_METRIC, f"{key}-robustness")
+        with column:
+            _show_chart(figure, axis_title, metric, f"{context.key}-{metric}")
 
 
-def _pass_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, metric: str, key: str) -> None:
-    """Mapa ciepła: wiersze algorytmy, kolumny warianty ataku, wartość = udział ``passed = tak`` z adnotacjami."""
+def _ber_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Mapa ciepła średniego BER: wiersze algorytmy, kolumny warianty ataku (z ``none``), skala od 0 do odczytu losowego."""
     series = list(dict.fromkeys(frame[SERIES_COLUMN]))
-    attacks = list(dict.fromkeys(frame[ATTACK_COLUMN]))
-    matrix = frame.pivot_table(
-        index=SERIES_COLUMN, columns=ATTACK_COLUMN, values=report_mgr.PASSED_SHARE_COLUMN, aggfunc="first"
-    ).reindex(index=series, columns=attacks)
-    figure = px.imshow(
-        matrix,
-        zmin=0,
-        zmax=1,
-        text_auto=f".{PASSED_SHARE_DECIMALS}f",
-        color_continuous_scale=[list(stop) for stop in PASS_MATRIX_COLOR_SCALE],
-        aspect="auto",
-        labels={"x": ATTACK_AXIS_TITLE, "y": SERIES_AXIS_TITLE, "color": PASSED_SHARE_TITLE},
+    attacks = list(dict.fromkeys(frame.sort_values("attack", key=_attack_rank, kind="stable")[ATTACK_COLUMN]))
+    means = _matrix(frame, f"{BER_METRIC}{report_mgr.MEAN_SUFFIX}", series, attacks)
+    shares = _matrix(frame, report_mgr.PASSED_SHARE_COLUMN, series, attacks)
+    counts = _matrix(frame, metrics.SUMMARY_COUNT_COLUMN, series, attacks)
+    decimals = metrics.METRIC_DECIMALS[BER_METRIC]
+    figure = go.Figure(
+        go.Heatmap(
+            z=means.to_numpy(dtype=float),
+            x=attacks,
+            y=series,
+            zmin=0.0,
+            zmax=metrics.RANDOM_GUESS_BER,
+            colorscale=[list(stop) for stop in BER_MATRIX_COLOR_SCALE],
+            text=means.map(lambda value: ui.format_metric(BER_METRIC, value)).to_numpy(),
+            texttemplate="%{text}",
+            customdata=np.dstack([shares.to_numpy(dtype=float), counts.to_numpy(dtype=float)]),
+            hovertemplate=(
+                f"{SERIES_AXIS_TITLE}: %{{y}}<br>{ATTACK_AXIS_TITLE}: %{{x}}<br>Średni BER: %{{z:.{decimals}f}}"
+                f"<br>{PASSED_SHARE_TITLE}: %{{customdata[0]:.{PASSED_SHARE_DECIMALS}f}}"
+                f"<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[1]}}<extra></extra>"
+            ),
+            colorbar={"title": {"text": f"Średni BER (0 – {metrics.RANDOM_GUESS_BER})"}},
+        )
     )
-    _show_chart(figure, ATTACK_AXIS_TITLE, None, key, y_title=SERIES_AXIS_TITLE)
+    figure.update_yaxes(autorange="reversed")
+    _show_chart(figure, ATTACK_AXIS_TITLE, None, context.key, y_title=SERIES_AXIS_TITLE)
+
+
+def _matrix(frame: pd.DataFrame, values: str, rows: Sequence[str], columns: Sequence[str]) -> pd.DataFrame:
+    pivot = frame.pivot_table(index=SERIES_COLUMN, columns=ATTACK_COLUMN, values=values, aggfunc="first")
+    return pivot.reindex(index=list(rows), columns=list(columns))
+
+
+def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Siatka znaków odzyskanych obrazu z „Konfiguracji wykresów”: wiersz na algorytm, komórka na wariant ataku."""
+    images = list(dict.fromkeys(frame[report_mgr.IMAGE_COLUMN]))
+    image = context.image if context.image in images else images[0]
+    rows = frame[frame[report_mgr.IMAGE_COLUMN] == image]
+    _reference_mark_row(context.session, image)
+    for series, points in rows.groupby(SERIES_COLUMN, sort=False):
+        ui.badge_row([(str(series), "blue")])
+        records = points.sort_values("attack", key=_attack_rank, kind="stable").to_dict("records")
+        for start in range(0, len(records), MARK_GRID_COLUMNS):
+            for column, row in zip(st.columns(MARK_GRID_COLUMNS), records[start : start + MARK_GRID_COLUMNS]):
+                with column:
+                    _recovered_mark_cell(context.session, row)
+
+
+def _reference_mark_row(session: Path, image: str) -> None:
+    """Znak wzorcowy obrazu (``ui.reference_mark``) w pierwszej komórce siatki."""
+    with st.columns(MARK_GRID_COLUMNS)[0]:
+        try:
+            mark, source = ui.reference_mark(storage_mgr.read_manifest(session), image)
+        except (OSError, ValueError, KeyError):
+            st.caption(f"{ui.ROLE_REFERENCE_MARK}: brak pliku logo")
+            return
+        st.image(mark, width="stretch")
+        st.caption(ui.ROLE_REFERENCE_MARK, help=source)
+
+
+def _recovered_mark_cell(session: Path, row: Mapping[str, Any]) -> None:
+    path = report_mgr.recovered_mark_path(session, row)
+    if path.is_file():
+        st.image(_grid_mark(str(path), path.stat().st_mtime_ns), width="stretch")
+    else:
+        st.caption("Brak obrazu")
+    caption = f"{row[ATTACK_COLUMN]} · BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
+    st.caption(caption, help=f"{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}")
+
+
+@st.cache_data(show_spinner=False, max_entries=MARK_CACHE_ENTRIES)
+def _grid_mark(path: str, mtime_ns: int) -> np.ndarray:
+    """Odzyskane logo powiększone całkowitą krotnością do ``MARK_GRID_SIZE`` px, bez interpolacji (``gui.md`` §6)."""
+    logo = payload_mgr.load_logo(path)
+    factor = max(1, MARK_GRID_SIZE // logo.shape[0])
+    return np.repeat(np.repeat(logo, factor, axis=0), factor, axis=1)
 
 
 def _series_line(frame: pd.DataFrame, value_metric: str) -> go.Figure:
@@ -506,17 +864,54 @@ def _series_line(frame: pd.DataFrame, value_metric: str) -> go.Figure:
         frame,
         x=report_mgr.VALUE_COLUMN,
         y=f"{value_metric}{report_mgr.MEAN_SUFFIX}",
-        error_y=f"{value_metric}{report_mgr.STD_SUFFIX}",
         color=SERIES_COLUMN,
         color_discrete_map=colors,
         symbol=SERIES_COLUMN,
         symbol_map={label: VARIANT_SYMBOLS[variant % len(VARIANT_SYMBOLS)] for label, variant in variants.items()},
         markers=True,
         category_orders={SERIES_COLUMN: list(colors)},
-        hover_data={metrics.SUMMARY_COUNT_COLUMN: True},
+        hover_data=_hover_data(value_metric),
+        **_whisker_arguments(value_metric),
     )
     figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
     return figure
+
+
+def _whisker_arguments(metric: str) -> dict[str, str]:
+    """Argumenty ``error_y`` Plotly Express: wąsy min–max zamiast odchylenia (BER nie schodzi poniżej 0)."""
+    return {"error_y": f"{metric}{WHISKER_PLUS_SUFFIX}", "error_y_minus": f"{metric}{WHISKER_MINUS_SUFFIX}"}
+
+
+def _trace_whiskers(frame: pd.DataFrame, metric: str) -> dict[str, Any]:
+    return {
+        "type": "data",
+        "symmetric": False,
+        "array": frame[f"{metric}{WHISKER_PLUS_SUFFIX}"],
+        "arrayminus": frame[f"{metric}{WHISKER_MINUS_SUFFIX}"],
+    }
+
+
+def _hover_data(metric: str) -> dict[str, Any]:
+    """Dymek punktu: ``n`` oraz min i max metryki zamiast długości wąsów."""
+    return {
+        metrics.SUMMARY_COUNT_COLUMN: True,
+        f"{metric}{report_mgr.MIN_SUFFIX}": True,
+        f"{metric}{report_mgr.MAX_SUFFIX}": True,
+        f"{metric}{WHISKER_PLUS_SUFFIX}": False,
+        f"{metric}{WHISKER_MINUS_SUFFIX}": False,
+    }
+
+
+def _attack_rank(column: pd.Series) -> pd.Series:
+    """Ranga nazwy ataku: ``none`` pierwszy, potem kolejność rejestru (``report_mgr.attack_names``)."""
+    order = [metrics.NO_ATTACK, *report_mgr.attack_names(pd.DataFrame({"attack": column}))]
+    return column.map({attack: rank for rank, attack in enumerate(order)})
+
+
+def _plugin_name_rank(frame: pd.DataFrame) -> Callable[[pd.Series], pd.Series]:
+    """Klucz sortowania: nazwa algorytmu według kolejności rejestru, pozostałe kolumny bez zmian."""
+    order = {ui.plugin_label(plugin): rank for rank, plugin in enumerate(report_mgr.plugin_order(frame[ui.PLUGIN_COLUMN]))}
+    return lambda column: column.map(order) if column.name == PLUGIN_NAME_COLUMN else column
 
 
 def _series_styles(frame: pd.DataFrame) -> SeriesStyles:
@@ -535,14 +930,33 @@ def _patterns(variants: Mapping[str, int]) -> dict[str, str]:
     return {label: VARIANT_PATTERNS[variant % len(VARIANT_PATTERNS)] for label, variant in variants.items()}
 
 
-def _show_chart(figure: go.Figure, x_title: str, metric: str | None, key: str, y_title: str | None = None) -> None:
-    """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics`` (``gui.md`` §8) i ``theme="streamlit"``."""
-    for value, text in THRESHOLDS.get(metric or "", ()):
+def _show_chart(
+    figure: go.Figure,
+    x_title: str,
+    metric: str | None,
+    key: str,
+    y_title: str | None = None,
+    thresholds: Sequence[tuple[float, str]] | None = None,
+) -> None:
+    """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics`` (``gui.md`` §8) i ``theme="streamlit"``.
+
+    Dla BER dochodzi kropkowana linia odczytu losowego ``metrics.RANDOM_GUESS_BER``; ``thresholds``
+    zastępuje domyślne progi metryki (kompromis – tylko próg BER po ataku).
+    """
+    for value, text in THRESHOLDS.get(metric or "", ()) if thresholds is None else thresholds:
         figure.add_hline(
             y=value,
             line_dash=THRESHOLD_LINE_DASH,
             line_color=THRESHOLD_LINE_COLOR,
             annotation_text=text,
+            annotation_position="top left",
+        )
+    if metric == BER_METRIC:
+        figure.add_hline(
+            y=metrics.RANDOM_GUESS_BER,
+            line_dash=RANDOM_GUESS_LINE_DASH,
+            line_color=THRESHOLD_LINE_COLOR,
+            annotation_text=RANDOM_GUESS_TEXT,
             annotation_position="top left",
         )
     figure.update_xaxes(title_text=x_title)
@@ -551,36 +965,46 @@ def _show_chart(figure: go.Figure, x_title: str, metric: str | None, key: str, y
     st.plotly_chart(figure, theme="streamlit", key=key)
 
 
-SCENARIO_CHARTS: Mapping[str, Callable[[pd.DataFrame, report_mgr.Scenario, str, str], None]] = {
+SCENARIO_CHARTS: Mapping[str, Callable[[pd.DataFrame, report_mgr.Scenario, ChartContext], None]] = {
     report_mgr.SCENARIO_QUALITY: _quality_chart,
     report_mgr.SCENARIO_ROBUSTNESS: _robustness_chart,
+    report_mgr.SCENARIO_DEGRADATION: _degradation_chart,
+    report_mgr.SCENARIO_TRADEOFF: _tradeoff_chart,
     report_mgr.SCENARIO_ATTACK_PARAM: _attack_param_chart,
     report_mgr.SCENARIO_PLUGIN_PARAM: _plugin_param_chart,
+    report_mgr.SCENARIO_BER_MATRIX: _ber_matrix_chart,
+    report_mgr.SCENARIO_MARKS: _marks_chart,
     report_mgr.SCENARIO_TIMING: _timing_chart,
-    report_mgr.SCENARIO_PASS_MATRIX: _pass_matrix_chart,
 }
 
 
 def _scenario_dataframe(frame: pd.DataFrame, table: pd.DataFrame) -> None:
     """Tabela ``scenario_table`` z nazwami algorytmów i etykietami wyświetlanymi zamiast kluczy (``gui.md`` §4)."""
-    display = table.assign(
-        **{
-            ui.PLUGIN_COLUMN: ui.plugin_labels(table[ui.PLUGIN_COLUMN]),
-            report_mgr.PLUGIN_LABEL_COLUMN: frame[SERIES_COLUMN],
-            report_mgr.ATTACK_LABEL_COLUMN: frame[ATTACK_COLUMN],
-        }
-    )
+    labels = {
+        ui.PLUGIN_COLUMN: ui.plugin_labels(table[ui.PLUGIN_COLUMN]),
+        report_mgr.PLUGIN_LABEL_COLUMN: frame[SERIES_COLUMN],
+    }
+    if report_mgr.ATTACK_LABEL_COLUMN in table.columns:
+        labels[report_mgr.ATTACK_LABEL_COLUMN] = frame[ATTACK_COLUMN]
+    display = table.assign(**labels)
     column_config: dict[str, Any] = {
-        f"{metric}{suffix}": st.column_config.NumberColumn(f"{metric}{suffix}", format=f"%.{decimals}f")
-        for metric, decimals in metrics.METRIC_DECIMALS.items()
-        for suffix in (report_mgr.MEAN_SUFFIX, report_mgr.STD_SUFFIX)
-        if f"{metric}{suffix}" in table.columns
+        column: st.column_config.NumberColumn(column, format=f"%.{metrics.METRIC_DECIMALS[_metric_of(column)]}f")
+        for column in table.columns
+        if _metric_of(column) in metrics.METRIC_DECIMALS
     }
     if report_mgr.PASSED_SHARE_COLUMN in table.columns:
         column_config[report_mgr.PASSED_SHARE_COLUMN] = st.column_config.NumberColumn(
             report_mgr.PASSED_SHARE_COLUMN, format=f"%.{PASSED_SHARE_DECIMALS}f"
         )
     st.dataframe(display, hide_index=True, column_config=column_config)
+
+
+def _metric_of(column: str) -> str:
+    """Metryka kolumny tabeli scenariusza: ``ber_mean`` → ``ber``; kolumna bez przyrostka statystyki – bez zmian."""
+    for suffix in report_mgr.STATISTIC_SUFFIXES:
+        if column.endswith(suffix):
+            return column.removesuffix(suffix)
+    return column
 
 
 def _render_summary(session: Path, results: pd.DataFrame) -> None:

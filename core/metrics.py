@@ -2,11 +2,13 @@
 
 Specyfikacja: ``03_TOOLS_AND_ENV.md`` §3.1 (definicje), §3.2 (progi) oraz
 ``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``). PSNR i SSIM liczone
-są na obrazach RGB ``uint8``, BER i NCC na wektorach bitów ``{0, 1}``. Mapa różnic
-jest podglądem GUI (``agents/prompts/gui.md`` §6) i nie trafia do ``results.csv``.
+są na obrazach RGB ``uint8`` – dla pary nośnik → obraz ze znakiem (``psnr``, ``ssim``)
+i dla pary obraz ze znakiem → obraz po ataku (``attack_psnr``, ``attack_ssim``); BER i NCC
+na wektorach bitów ``{0, 1}``. Mapa różnic jest podglądem GUI (``agents/prompts/gui.md`` §6)
+i nie trafia do ``results.csv``.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -22,17 +24,32 @@ BER_MAX_ATTACKED: float = 0.15
 BER_MAX_UNATTACKED: float = 0.01
 NCC_MIN: float = 0.85
 
+RANDOM_GUESS_BER: float = 0.5
+"""BER odczytu losowego: ekstrakcja bez informacji o znaku myli średnio połowę bitów."""
+
 NO_ATTACK: str = "none"
 
 SUMMARY_GROUP_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payload", "attack", "attack_params")
-SUMMARY_VALUE_COLUMNS: tuple[str, ...] = ("psnr", "ssim", "ber", "ncc", "embed_time_s", "extract_time_s")
+SUMMARY_VALUE_COLUMNS: tuple[str, ...] = (
+    "psnr",
+    "ssim",
+    "attack_psnr",
+    "attack_ssim",
+    "ber",
+    "ncc",
+    "embed_time_s",
+    "extract_time_s",
+)
 SUMMARY_STATISTICS: tuple[str, ...] = ("mean", "std")
+RANGE_STATISTICS: tuple[str, ...] = ("min", "max")
 SUMMARY_COUNT_COLUMN: str = "n"
 
 METRIC_DECIMALS: Mapping[str, int] = MappingProxyType(
     {
         "psnr": 2,
         "ssim": 4,
+        "attack_psnr": 2,
+        "attack_ssim": 4,
         "ber": 4,
         "ncc": 4,
         "bpp": 5,
@@ -60,6 +77,7 @@ class ThresholdResult:
 def psnr(cover: np.ndarray, watermarked: np.ndarray) -> float:
     """PSNR w dB między nośnikiem a obrazem ze znakiem, liczony na RGB.
 
+    Ta sama funkcja daje ``attack_psnr`` dla pary obraz ze znakiem → obraz po ataku.
     Dla obrazów identycznych (MSE = 0) zwraca ``inf``.
 
     Raises:
@@ -74,6 +92,8 @@ def psnr(cover: np.ndarray, watermarked: np.ndarray) -> float:
 
 def ssim(cover: np.ndarray, watermarked: np.ndarray) -> float:
     """SSIM między nośnikiem a obrazem ze znakiem, liczony na RGB z uśrednieniem kanałów.
+
+    Ta sama funkcja daje ``attack_ssim`` dla pary obraz ze znakiem → obraz po ataku.
 
     Raises:
         TypeError: Obraz nie jest ``np.ndarray`` typu ``uint8``.
@@ -142,16 +162,22 @@ def evaluate_thresholds(psnr_db: float, ssim_value: float, ber_value: float, ncc
     )
 
 
-def summarize_results(results: pd.DataFrame) -> pd.DataFrame:
+def summarize_results(results: pd.DataFrame, statistics: Sequence[str] = SUMMARY_STATISTICS) -> pd.DataFrame:
     """Raport zbiorczy: średnia, odchylenie standardowe i liczebność ``n`` w grupach.
 
     Grupowanie po ``plugin, params, profile, payload, attack, attack_params``. Odchylenie
     standardowe jest próbkowe (``ddof=1``), bo obrazy zbioru testowego są próbą; dla
-    grupy z ``n = 1`` ma wartość ``NaN``.
+    grupy z ``n = 1`` ma wartość ``NaN``. ``attack_psnr`` i ``attack_ssim`` wierszy
+    ``none`` są puste (``NaN``), więc ich statystyki w tych grupach też są ``NaN``.
+
+    Args:
+        results: Wiersze ``results.csv``.
+        statistics: Statystyki ``pandas`` w kolejności kolumn; scenariusze analizy dodają
+            ``RANGE_STATISTICS`` (wąsy min–max wykresów).
 
     Returns:
-        Ramka z kolumnami grupującymi, kolumnami ``<metryka>_mean`` i ``<metryka>_std``
-        dla PSNR, SSIM, BER, NCC i obu czasów oraz kolumną ``n``.
+        Ramka z kolumnami grupującymi, kolumnami ``<metryka>_<statystyka>`` dla metryk
+        ``SUMMARY_VALUE_COLUMNS`` oraz kolumną ``n``.
 
     Raises:
         ValueError: Brak wymaganej kolumny ``results.csv``.
@@ -163,10 +189,10 @@ def summarize_results(results: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"Brak kolumn w wynikach: {', '.join(missing)}.")
 
     grouped = results.groupby(group_columns, sort=True, dropna=False)
-    statistics = grouped[value_columns].agg(list(SUMMARY_STATISTICS))
-    statistics.columns = [f"{metric}_{statistic}" for metric, statistic in statistics.columns]
-    statistics[SUMMARY_COUNT_COLUMN] = grouped.size()
-    return statistics.reset_index()
+    summary = grouped[value_columns].agg(list(statistics))
+    summary.columns = [f"{metric}_{statistic}" for metric, statistic in summary.columns]
+    summary[SUMMARY_COUNT_COLUMN] = grouped.size()
+    return summary.reset_index()
 
 
 def _require_rgb_pair(cover: np.ndarray, watermarked: np.ndarray) -> None:
