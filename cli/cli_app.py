@@ -19,7 +19,8 @@ Składnia opcji:
     wtyczkę do ``workspace/plugins/``; ``plugins --remove <klucz>`` usuwa wtyczkę użytkownika.
     ``fpr <folder> --plugin …`` to plan analizy FPR na obrazach nieznakowanych (nowa analiza,
     ``fpr_results.csv``), a ``benchmark <folder> … --fpr`` wykonuje go na nośnikach benchmarku
-    (zestawienie ``TPR@FPR``).
+    (zestawienie ``TPR@FPR``). ``report --session <sesja 1> --compare <sesja 2>`` zestawia wyniki
+    dwóch sesji o tym samym zbiorze obrazów (np. Profil A vs B) bez uruchamiania silnika.
 """
 
 from enum import StrEnum
@@ -99,6 +100,10 @@ PREVIEW_GLYPHS: dict[tuple[bool, bool], str] = {
     (True, True): "█",
 }
 SLOT_HELP = "Slot sesji: current, previous albo nazwa sesji z workspace/saved/."
+COMPARE_HELP = (
+    "Druga sesja (slot) do zestawienia z --session o tym samym zbiorze obrazów, np. Profil A vs B: pojemność, "
+    "PSNR i BER obu sesji obok siebie z różnicą (zamiast raportu zbiorczego)."
+)
 FPR_OPTION_HELP: str = (
     "Po benchmarku plan analizy FPR na nieznakowanych nośnikach 0_cover/ tej samej sesji: fpr_results.csv "
     "i zestawienie TPR@FPR."
@@ -338,12 +343,18 @@ def report_command(
         str | None, typer.Option("--session", "-s", help=f"{SLOT_HELP} Domyślnie current.")
     ] = None,
     pdf: Annotated[Path | None, typer.Option("--pdf", help="Zapisz raport PDF sesji do pliku (np. raport.pdf).")] = None,
+    compare: Annotated[str | None, typer.Option("--compare", "-c", help=COMPARE_HELP)] = None,
 ) -> None:
-    """Raport zbiorczy z results.csv (średnia, odchylenie i n w grupach) i tabele planu FPR; opcjonalnie raport PDF.
+    """Raport zbiorczy z results.csv (średnia, odchylenie, 95% CI i n w grupach) i tabele planu FPR; opcjonalnie raport PDF.
 
-    Sesja bez results.csv, ale z fpr_results.csv (plan FPR), pokazuje wyłącznie tabele FPR.
+    Sesja bez results.csv, ale z fpr_results.csv (plan FPR), pokazuje wyłącznie tabele FPR. Z --compare
+    komenda pokazuje zestawienie dwóch sesji (report_mgr.compare_sessions) zamiast raportu zbiorczego.
     """
     slot = session or storage_mgr.CURRENT_DIR_NAME
+    if compare is not None:
+        _print_comparison(slot, compare)
+        if pdf is None:
+            return
     with _user_errors():
         session_dir = _existing_slot(slot)
         has_fpr = storage_mgr.fpr_results_path(session_dir).is_file()
@@ -351,9 +362,9 @@ def report_command(
         if storage_mgr.results_path(session_dir).is_file() or not has_fpr:
             results = storage_mgr.read_results(session_dir)
         fpr_results = storage_mgr.read_fpr_results(session_dir) if has_fpr else None
-    if results is not None:
+    if results is not None and compare is None:
         _print_summary(metrics.summarize_results(results), f"Raport zbiorczy: {slot}")
-    if fpr_results is not None:
+    if fpr_results is not None and compare is None:
         _print_fpr_tables(fpr_results, results, f"Plan FPR: {slot}")
     if pdf is None:
         return
@@ -611,7 +622,7 @@ def _print_summary(summary: pd.DataFrame, title: str) -> None:
     if summary.empty:
         console.print("[yellow]Brak wierszy wyników do podsumowania.[/yellow]")
         return
-    table = Table(title=f"{title}: średnia ± odchylenie standardowe (n)")
+    table = Table(title=f"{title}: średnia ± odchylenie standardowe, w drugiej linii {metrics.CONFIDENCE_LEVEL:.0%} CI (n)")
     text = report_mgr.format_summary(summary)
     for column in text.columns:
         numeric = column == metrics.SUMMARY_COUNT_COLUMN or column in metrics.SUMMARY_VALUE_COLUMNS
@@ -619,6 +630,30 @@ def _print_summary(summary: pd.DataFrame, title: str) -> None:
     for row in text.itertuples(index=False):
         table.add_row(*row)
     console.print(table)
+
+
+def _print_comparison(first_slot: str, second_slot: str) -> None:
+    """Zestawienie dwóch sesji (``report_mgr.compare_sessions``): tabela algorytmów i tabela wariantów ataku."""
+    with _user_errors():
+        if first_slot == second_slot:
+            raise ValueError(f"Zestawienie wymaga dwóch różnych sesji, podano dwa razy {first_slot!r}.")
+        first_dir, second_dir = _existing_slot(first_slot), _existing_slot(second_slot)
+        comparison = report_mgr.compare_sessions(storage_mgr.read_results(first_dir), storage_mgr.read_results(second_dir))
+        manifests = (storage_mgr.read_manifest(first_dir), storage_mgr.read_manifest(second_dir))
+    for number, (slot, manifest) in enumerate(zip((first_slot, second_slot), manifests, strict=True), start=1):
+        console.print(
+            f"Sesja {number}: {slot} · profil {manifest['profile']} · ładunek {report_mgr.payload_text(manifest['payload'])} · "
+            f"obrazy: {len(manifest['images'])}",
+            highlight=False,
+        )
+    title = f"{report_mgr.TITLE_COMPARISON}: {first_slot} → {second_slot}"
+    _print_text_table(
+        report_mgr.format_comparison(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS), f"{title} (algorytmy)"
+    )
+    _print_text_table(
+        report_mgr.format_comparison(comparison.attacks, report_mgr.COMPARISON_ATTACK_METRICS), f"{title} (warianty ataku)"
+    )
+    console.print(report_mgr.COMPARISON_LEGEND, highlight=False)
 
 
 def _print_fpr_location() -> None:

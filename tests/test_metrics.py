@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 from scipy.stats import binom
 
 from core import metrics
@@ -260,6 +261,53 @@ def test_summary_with_range_statistics_reports_min_and_max() -> None:
     assert summary["psnr_max"] == pytest.approx(53.0)
     assert summary["psnr_mean"] == pytest.approx(51.333, abs=1e-3)
     assert math.isnan(summary["attack_psnr_min"])
+
+
+def test_summary_confidence_interval_matches_student_t_over_images() -> None:
+    values = (50.0, 53.0, 51.0, 52.0)
+    results = pd.DataFrame([_results_row(f"{index}.png", "none", psnr_db, 0.0) for index, psnr_db in enumerate(values)])
+
+    summary = metrics.summarize_results(results, (*metrics.SUMMARY_STATISTICS, *metrics.RANGE_STATISTICS))
+    row = summary.iloc[0]
+
+    expected = stats.t.interval(0.95, len(values) - 1, loc=np.mean(values), scale=np.std(values, ddof=1) / np.sqrt(len(values)))
+    assert (row["psnr_ci_low"], row["psnr_ci_high"]) == pytest.approx(expected)
+    assert row["ssim_ci_low"] == row["ssim_ci_high"] == pytest.approx(0.99)
+    assert math.isnan(row["attack_psnr_ci_low"])
+    assert [column for column in summary.columns if column.startswith("psnr_")] == [
+        "psnr_mean",
+        "psnr_std",
+        "psnr_ci_low",
+        "psnr_ci_high",
+        "psnr_min",
+        "psnr_max",
+    ]
+
+
+def test_confidence_bounds_are_clipped_to_metric_domain() -> None:
+    half_width = stats.t.ppf(0.975, 2) * 0.02 / np.sqrt(3)
+
+    low, high = metrics.confidence_bounds([0.01, 0.99], [0.02, 0.02], [3, 3], metrics.METRIC_DOMAINS["ber"])
+
+    assert low[0] == 0.0 and high[0] == pytest.approx(0.01 + half_width)
+    assert low[1] == pytest.approx(0.99 - half_width) and high[1] == 1.0
+
+
+def test_confidence_bounds_undefined_for_single_value_or_infinite_mean() -> None:
+    low, high = metrics.confidence_bounds([0.5, math.inf, 0.5], [math.nan, math.nan, 0.1], [1, 3, 3])
+
+    assert np.isnan(low[:2]).all() and np.isnan(high[:2]).all()
+    assert np.isfinite([low[2], high[2]]).all()
+
+
+def test_summary_without_interval_for_single_image_or_infinite_psnr() -> None:
+    results = pd.DataFrame([_results_row("1.png", "none", 50.0, 0.0), _results_row("1.png", "jpeg", math.inf, 0.2)])
+
+    summary = metrics.summarize_results(pd.concat([results, results.assign(image="2.png")], ignore_index=True)).set_index("attack")
+
+    assert math.isnan(summary.loc["jpeg", "psnr_ci_low"]) and math.isinf(summary.loc["jpeg", "psnr_mean"])
+    single = metrics.summarize_results(results).set_index("attack")
+    assert math.isnan(single.loc["none", "psnr_ci_low"]) and math.isnan(single.loc["none", "psnr_ci_high"])
 
 
 def test_attack_quality_columns_and_decimals() -> None:

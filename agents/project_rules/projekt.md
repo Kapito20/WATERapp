@@ -31,10 +31,10 @@ Główny silnik aplikacji (`ImageManager` oraz `PayloadManager`) odpowiada za ws
   * Kształt: Identyczny z wejściową macierzą `image` (`(512, 512)` lub `(512, 512, 3)`).
 
 ### Dane wejściowe i wyjściowe metody `extract(watermarked_image, expected_length, reference_image) -> extracted_bits`
-* **Wejście `watermarked_image` (`np.ndarray`):** Macierz `np.uint8` o kształcie `(512, 512)` lub `(512, 512, 3)` (potencjalnie zdegradowana przez potok ataków).
-* **Wejście `expected_length` (`int`, opcjonalnie domyślnie `1024`):** Oczekiwana liczba bitów ładunku do wyodrębnienia, równa długości $N$ profilu.
-* **Wejście `reference_image` (`np.ndarray | None`, domyślnie `None`):** Macierz `np.uint8` o kształcie identycznym z `watermarked_image` albo `None`. Kiedy i co silnik przekazuje: `plugin.md` §1.4.
-* **Wyjście `extracted_bits` (`np.ndarray`):** Jednowymiarowy wektor `np.uint8` o kształcie `(expected_length,)`, zawierający wyłącznie wartości `0` i `1`.
+* **Wejście `watermarked_image` (`np.ndarray`):** Macierz `np.uint8` o kształcie `(512, 512)` lub `(512, 512, 3)` (potencjalnie zdegradowana przez potok ataków albo całkowicie nieznakowana w planie analizy FPR, `03_TOOLS_AND_ENV.md` §3.1).
+* **Wejście `expected_length` (`int`, opcjonalnie domyślnie `1024`):** Oczekiwana liczba bitów ładunku do wyodrębnienia, równa długości $N$ profilu; wartość ujemna (`expected_length < 0`) musi zgłaszać `ValueError`.
+* **Wejście `reference_image` (`np.ndarray | None`, domyślnie `None`):** Macierz `np.uint8` o kształcie identycznym z `watermarked_image` albo `None`. Kiedy i co silnik przekazuje (w tym sąsiedni nośnik w planie FPR dla wtyczek nieślepych): `plugin.md` §1.4 i §3.
+* **Wyjście `extracted_bits` (`np.ndarray`):** Jednowymiarowy wektor `np.uint8` o kształcie `(expected_length,)`, zawierający wyłącznie wartości `0` i `1` (zwracany bezpiecznie bez wyjątków i `NaN` także dla obrazu bez znaku lub po silnym ataku).
 
 ---
 
@@ -49,7 +49,7 @@ Plik musi rozpoczynać się od docstringu opisującego pochodzenie algorytmu, tr
 Deklaracja na poziomie modułu. Schemat i reguły pól: `plugin.md` §1.3.
 
 ### Sekcja C: Klasa `WatermarkPlugin` i funkcje obowiązkowe
-Klasa implementuje `__init__()`, `embed()` i `extract()` o sygnaturach z `plugin.md` §1.2 (oraz nadpisuje `effective_capacity_bits()`, jeśli pojemność zależy od `params`) oraz:
+Klasa dziedziczy po `BasePlugin`, implementuje `__init__()`, `embed()` i `extract()` o sygnaturach z `plugin.md` §1.2 (oraz nadpisuje `effective_capacity_bits()`, jeśli pojemność zależy od `params`), korzysta z chronionych pomocników walidacji `BasePlugin` (`_validate_image`, `_validate_payload`, `_require_in_range`, `_require_choice`) z granicami z jednego źródła (`PLUGIN_CONFIG["params"]` lub stałe modułu) oraz zawiera:
 1. Metody pomocnicze (`_nazwa_kroku`) – rozbicie pseudokodu z artykułu na czytelne podfunkcje (np. podział na bloki $8 \times 8$, transformata prosta, eliminacja warunków niejednoznacznych, kwantyzacja, transformata odwrotna).
 
 ---
@@ -59,7 +59,7 @@ Klasa implementuje `__init__()`, `embed()` i `extract()` o sygnaturach z `plugin
 Jedynym źródłem kodu szablonu jest plik `plugins/plugin_template.py`: działający przykład (QIM średniej bloku 8x8 kanału Y; B. Chen, G. W. Wornell, 2001), który przechodzi `test_plugin.py` (test w `tests/test_core.py`). Nazwa pliku nie pasuje do wzorca `*_plugin.py`, więc silnik go nie wykrywa; nowy algorytm powstaje z kopii `<klucz>_plugin.py` (`plugin.md` §7). Szablon pokazuje:
 * sekcję A z polami „Algorytm”, „Źródło naukowe”, „Domena” (wartość `domain` z `plugin.md` §1.3), „Typ ekstrakcji” (ślepa albo nieślepa – `is_blind`), mapowaniem kroków na metody, pojemnością, kalibracją i „Odstępstwami od artykułu”;
 * sekcję B: `PLUGIN_CONFIG` z kompletem kluczy z `plugin.md` §1.3, parametrem sterowalnym (`delta`, symbol `Δ`) i stałym kluczem (`seed`);
-* sekcję C: `__init__()` z walidacją zakresów (`ValueError`) i kolejnością bloków wyliczoną raz z `seed`; `embed()` i `extract()` z walidacją obrazu i ładunku, osadzeniem pierwszych `max_capacity_bits` bitów, dopełnieniem zerami w `extract()` i końcowym `clip/round/uint8`; metody kroków `_nazwa_kroku` oraz jawną kompensację obcinania (`plugin.md` §3);
+* sekcję C: `__init__()` z walidacją zakresów i skończoności liczb (`ValueError` przez pomocniki `BasePlugin` na granicach z jednego źródła) i kolejnością bloków wyliczoną raz z `seed`; `embed()` i `extract()` z walidacją obrazu i ładunku, osadzeniem pierwszych `effective_capacity_bits()` bitów (domyślnie `max_capacity_bits`), dopełnieniem zerami w `extract()` i końcowym `clip/round/uint8`; metody kroków `_nazwa_kroku` oraz jawną kompensację obcinania (`plugin.md` §3);
 * kalibrację parametru siły do PSNR 40 ± 1 dB dla profilu A z wartościami odrzuconymi w docstringu (`plugin.md` §5).
 
 Wtyczka `"RGB"` waliduje kształt `(512, 512, 3)`, a wtyczka z `is_blind=False` zgłasza w `extract()` `ValueError` dla `reference_image=None` (`plugin.md` §1.4).

@@ -1,7 +1,8 @@
 """Metryki niewidoczności i odporności, progi robocze, raport zbiorczy, FPR i mapa różnic.
 
 Specyfikacja: ``03_TOOLS_AND_ENV.md`` §3.1 (definicje), §3.2 (progi) oraz
-``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``). PSNR i SSIM liczone
+``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``: średnia, odchylenie, 95% przedział
+ufności t-Studenta przycięty do dziedziny metryki i ``n``). PSNR i SSIM liczone
 są na obrazach RGB ``uint8`` – dla pary nośnik → obraz ze znakiem (``psnr``, ``ssim``)
 i dla pary obraz ze znakiem → obraz po ataku (``attack_psnr``, ``attack_ssim``); BER i NCC
 na wektorach bitów ``{0, 1}``. Plan analizy FPR (cel 9) ocenia BER ekstrakcji z obrazów
@@ -20,6 +21,7 @@ from types import MappingProxyType
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 
 PIXEL_DATA_RANGE: int = 255
@@ -49,6 +51,25 @@ SUMMARY_VALUE_COLUMNS: tuple[str, ...] = (
 SUMMARY_STATISTICS: tuple[str, ...] = ("mean", "std")
 RANGE_STATISTICS: tuple[str, ...] = ("min", "max")
 SUMMARY_COUNT_COLUMN: str = "n"
+
+CONFIDENCE_LEVEL: float = 0.95
+CI_LOW: str = "ci_low"
+CI_HIGH: str = "ci_high"
+CONFIDENCE_STATISTICS: tuple[str, ...] = (CI_LOW, CI_HIGH)
+"""Granice 95% przedziału ufności średniej (``<metryka>_ci_low``, ``<metryka>_ci_high`` raportu zbiorczego)."""
+METRIC_DOMAINS: Mapping[str, tuple[float, float]] = MappingProxyType(
+    {
+        "psnr": (0.0, math.inf),
+        "ssim": (-1.0, 1.0),
+        "attack_psnr": (0.0, math.inf),
+        "attack_ssim": (-1.0, 1.0),
+        "ber": (0.0, 1.0),
+        "ncc": (-1.0, 1.0),
+        "embed_time_s": (0.0, math.inf),
+        "extract_time_s": (0.0, math.inf),
+    }
+)
+"""Dziedzina metryki, do której przycinane są granice 95% CI (``02_ARCHITECTURE.md`` §3)."""
 
 METRIC_DECIMALS: Mapping[str, int] = MappingProxyType(
     {
@@ -243,21 +264,24 @@ def evaluate_thresholds(
 
 
 def summarize_results(results: pd.DataFrame, statistics: Sequence[str] = SUMMARY_STATISTICS) -> pd.DataFrame:
-    """Raport zbiorczy: średnia, odchylenie standardowe i liczebność ``n`` w grupach.
+    """Raport zbiorczy: średnia, odchylenie standardowe, 95% przedział ufności i liczebność ``n`` w grupach.
 
-    Grupowanie po ``plugin, params, profile, payload, attack, attack_params``. Odchylenie
-    standardowe jest próbkowe (``ddof=1``), bo obrazy zbioru testowego są próbą; dla
-    grupy z ``n = 1`` ma wartość ``NaN``. ``attack_psnr`` i ``attack_ssim`` wierszy
-    ``none`` są puste (``NaN``), więc ich statystyki w tych grupach też są ``NaN``.
+    Grupowanie po ``plugin, params, profile, payload, attack, attack_params``, więc rozrzut
+    w grupie to rozrzut po obrazach przy stałym wariancie ataku (rozrzut po kategoriach ataków
+    podaje osobno tabela kompromisu ``report_mgr``). Odchylenie standardowe jest próbkowe
+    (``ddof=1``), bo obrazy zbioru testowego są próbą; dla grupy z ``n = 1`` ma wartość ``NaN``.
+    Granice ``<metryka>_ci_low`` i ``<metryka>_ci_high`` liczy ``confidence_bounds`` z liczbą
+    niepustych wartości metryki w grupie. ``attack_psnr`` i ``attack_ssim`` wierszy ``none``
+    są puste (``NaN``), więc ich statystyki w tych grupach też są ``NaN``.
 
     Args:
         results: Wiersze ``results.csv``.
-        statistics: Statystyki ``pandas`` w kolejności kolumn; scenariusze analizy dodają
-            ``RANGE_STATISTICS`` (wąsy min–max wykresów).
+        statistics: Statystyki ``pandas`` w kolejności kolumn; granice CI stoją po ``std``,
+            a scenariusze analizy dodają ``RANGE_STATISTICS`` (wąsy min–max wykresów).
 
     Returns:
         Ramka z kolumnami grupującymi, kolumnami ``<metryka>_<statystyka>`` dla metryk
-        ``SUMMARY_VALUE_COLUMNS`` oraz kolumną ``n``.
+        ``SUMMARY_VALUE_COLUMNS`` (w tym ``_ci_low`` i ``_ci_high``) oraz kolumną ``n``.
 
     Raises:
         ValueError: Brak wymaganej kolumny ``results.csv``.
@@ -266,11 +290,56 @@ def summarize_results(results: pd.DataFrame, statistics: Sequence[str] = SUMMARY
     value_columns = list(SUMMARY_VALUE_COLUMNS)
     _require_columns(results, (*group_columns, *value_columns))
 
+    pandas_statistics = [statistic for statistic in statistics if statistic not in CONFIDENCE_STATISTICS]
     grouped = results.groupby(group_columns, sort=True, dropna=False)
-    summary = grouped[value_columns].agg(list(statistics))
-    summary.columns = [f"{metric}_{statistic}" for metric, statistic in summary.columns]
+    aggregated = grouped[value_columns].agg(list(dict.fromkeys([*pandas_statistics, "mean", "std", "count"])))
+    columns: dict[str, pd.Series] = {}
+    for metric in value_columns:
+        low, high = confidence_bounds(
+            aggregated[(metric, "mean")], aggregated[(metric, "std")], aggregated[(metric, "count")], METRIC_DOMAINS[metric]
+        )
+        bounds = {CI_LOW: pd.Series(low, index=aggregated.index), CI_HIGH: pd.Series(high, index=aggregated.index)}
+        for statistic in _with_confidence_bounds(pandas_statistics):
+            columns[f"{metric}_{statistic}"] = bounds[statistic] if statistic in bounds else aggregated[(metric, statistic)]
+    summary = pd.DataFrame(columns, index=aggregated.index)
     summary[SUMMARY_COUNT_COLUMN] = grouped.size()
     return summary.reset_index()
+
+
+def confidence_bounds(
+    mean: Sequence[float] | np.ndarray | pd.Series,
+    std: Sequence[float] | np.ndarray | pd.Series,
+    count: Sequence[float] | np.ndarray | pd.Series,
+    domain: tuple[float, float] = (-math.inf, math.inf),
+    level: float = CONFIDENCE_LEVEL,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Granice przedziału ufności średniej z rozkładu t-Studenta, przycięte do dziedziny metryki.
+
+    ``średnia ± t(1 − (1 − level)/2; n − 1) · s / √n`` – wariancja populacji nie jest znana,
+    a próba obrazów bywa mała (5 obrazów: t = 2,776 zamiast z = 1,96). Granice są przycinane
+    do ``domain`` (``METRIC_DOMAINS``): przy BER bliskim 0 i małym ``n`` dolna granica wzoru
+    byłaby ujemna. Przedział nie istnieje (``NaN``) dla ``n < 2`` i dla nieskończonej średniej
+    lub odchylenia (np. PSNR = ``inf`` przy ``MSE = 0``).
+
+    Args:
+        mean: Średnie grup.
+        std: Odchylenia standardowe próbkowe (``ddof=1``) grup.
+        count: Liczby wartości w grupach.
+        domain: Dziedzina metryki ``(dolna, górna)``.
+        level: Poziom ufności z przedziału ``(0, 1)``.
+
+    Returns:
+        Dolne i górne granice przedziałów (``float64``).
+    """
+    means = np.asarray(mean, dtype=np.float64)
+    deviations = np.asarray(std, dtype=np.float64)
+    counts = np.asarray(count, dtype=np.float64)
+    defined = (counts >= 2) & np.isfinite(means) & np.isfinite(deviations)
+    samples = np.where(defined, counts, 2.0)
+    half_width = stats.t.ppf(0.5 + level / 2.0, samples - 1.0) * np.where(defined, deviations, 0.0) / np.sqrt(samples)
+    low = np.where(defined, np.clip(means - half_width, *domain), np.nan)
+    high = np.where(defined, np.clip(means + half_width, *domain), np.nan)
+    return low, high
 
 
 def is_false_positive(ber_value: float, tau: float = BER_MAX_ATTACKED) -> bool:
@@ -462,6 +531,13 @@ def _require_rgb_pair(cover: np.ndarray, watermarked: np.ndarray) -> None:
             raise ValueError(f"Oczekiwano obrazu RGB (H, W, 3), otrzymano: {image.shape}.")
     if cover.shape != watermarked.shape:
         raise ValueError(f"Różne kształty obrazów: {cover.shape} i {watermarked.shape}.")
+
+
+def _with_confidence_bounds(statistics: Sequence[str]) -> list[str]:
+    """Statystyki raportu zbiorczego z granicami CI wstawionymi po ``std`` (bez ``std`` – na końcu)."""
+    ordered = list(statistics)
+    position = ordered.index("std") + 1 if "std" in ordered else len(ordered)
+    return [*ordered[:position], *CONFIDENCE_STATISTICS, *ordered[position:]]
 
 
 def _require_columns(frame: pd.DataFrame, columns: Sequence[str]) -> None:

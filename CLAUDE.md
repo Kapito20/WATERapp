@@ -60,7 +60,7 @@ Nadrzędnym źródłem celów i zadań jest `agents/prompts/instrukcje.md`, a sz
 - [x] **CEL 6:** `cli/cli_app.py`.
 - [x] **CEL 7:** `gui/` (6 zakładek) i `README.md`.
 - [ ] **CEL 8:** GUI v2 (7 zakładek), sesje `previous/`, pliki z Eksploratora Windows, raport PDF (pozostał przegląd `8.9`).
-- [ ] **CEL 9:** poprawki krytyczne silnika i metryk, FPR, rozwiązanie paradoksu `passed`, plany analizy (`audyt_poprawki.md` §9).
+- [x] **CEL 9:** poprawki krytyczne silnika i metryk, FPR, rozwiązanie paradoksu `passed`, plany analizy (`audyt_poprawki.md` §9).
 - [ ] **CEL 10:** ataki DL – atak regeneracyjny (`dl_regen`) oraz atak adwersarialny (`dl_adv`, podpunkty `D4`) (`audyt_poprawki.md` §10, §D4).
 - [ ] **CEL 11:** dopracowanie zasad tworzenia pluginów (`plugin.md`, `test_plugin.py`) i poprawki istniejących wtyczek (`audyt_poprawki.md` §11).
 - [ ] **CEL 12:** nowy odporny algorytm DCT lub lepiej dopasowana metoda z literatury (handoff z `plugin.md`) (`audyt_poprawki.md` §12).

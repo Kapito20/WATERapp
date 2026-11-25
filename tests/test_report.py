@@ -1,5 +1,7 @@
 """Testy raportów: scenariusze analizy, tabele scenariuszy i raport PDF sesji."""
 
+import functools
+import json
 import logging
 import math
 import re
@@ -11,8 +13,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
+from typer.testing import CliRunner
 
-from core import engine, metrics, report_mgr, storage_mgr
+from cli import cli_app
+from core import engine, metrics, payload_mgr, report_mgr, storage_mgr
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
@@ -124,8 +129,10 @@ def test_detect_scenarios_in_table_order(results: pd.DataFrame) -> None:
     assert scenarios[1].title == "Wpływ algorytmu na odporność na jpeg"
     assert scenarios[4].title == "Odporność a degradacja obrazu po ataku"
     assert scenarios[5].title == "Kompromis niewidoczność–odporność"
-    assert scenarios[6].title == "Odporność w funkcji jpeg.quality – dct"
-    assert scenarios[8].title == "PSNR, SSIM, BER i NCC w funkcji dct.quant_scale (seed=42)"
+    assert scenarios[6].title == "BER, NCC i PSNR po ataku w funkcji jpeg.quality – DCT"
+    assert report_mgr.scenario_title(scenarios[6], "ncc") == "NCC i PSNR po ataku w funkcji jpeg.quality – DCT"
+    assert report_mgr.scenario_title(scenarios[1], "ncc") == scenarios[1].title
+    assert scenarios[8].title == "PSNR, SSIM, BER i NCC w funkcji quant_scale – DCT (seed=42)"
     assert scenarios[8].fixed_params == '{"seed": 42}'
     assert scenarios[9].title == "Średni BER: algorytm × atak"
     assert scenarios[10].title == "Znaki odzyskane: algorytm × atak"
@@ -170,14 +177,15 @@ def test_quality_table_has_one_row_per_plugin_variant(results: pd.DataFrame) -> 
     table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_QUALITY))
 
     assert list(table[report_mgr.PLUGIN_LABEL_COLUMN]) == [
-        "dct (quant_scale=0.5)",
-        "dct (quant_scale=1.0)",
-        "dct (quant_scale=1.5)",
-        "lsb",
+        "DCT (quant_scale=0.5)",
+        "DCT (quant_scale=1.0)",
+        "DCT (quant_scale=1.5)",
+        "LSB",
     ]
     lsb = _row(table, plugin="lsb")
     assert lsb["psnr_mean"] == pytest.approx(50.5)
     assert lsb["psnr_std"] == pytest.approx(np.std([50.0, 51.0], ddof=1))
+    assert (lsb["psnr_ci_low"], lsb["psnr_ci_high"]) == pytest.approx(stats.t.interval(0.95, 1, loc=50.5, scale=0.5))
     assert lsb["n"] == 2
 
 
@@ -220,18 +228,52 @@ def test_degradation_table_pairs_attack_psnr_with_ber(results: pd.DataFrame) -> 
     assert row["ncc_max"] == pytest.approx(0.70)
 
 
-def test_tradeoff_table_pools_attacks_per_plugin_variant(results: pd.DataFrame) -> None:
+def _category_levels() -> dict[str, list[float]]:
+    levels: dict[str, list[float]] = {}
+    for attack, _, level in ATTACK_VARIANTS:
+        if attack != "none":
+            levels.setdefault(attack, []).append(level)
+    return levels
+
+
+def test_tradeoff_table_weights_attack_categories_equally(results: pd.DataFrame) -> None:
     table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_TRADEOFF))
 
-    assert list(table[report_mgr.PLUGIN_LABEL_COLUMN]) == ["dct (quant_scale=0.5)", "dct (quant_scale=1.0)", "dct (quant_scale=1.5)", "lsb"]
+    assert list(table[report_mgr.PLUGIN_LABEL_COLUMN]) == ["DCT (quant_scale=0.5)", "DCT (quant_scale=1.0)", "DCT (quant_scale=1.5)", "LSB"]
     lsb = _row(table, plugin="lsb")
-    attacked_levels = [level for attack, _, level in ATTACK_VARIANTS if attack != "none"]
+    category_means = [np.mean(levels) + 0.01 for levels in _category_levels().values()]
+    image_scores = [np.mean([np.mean(levels) + 0.02 * index for levels in _category_levels().values()]) for index in range(len(IMAGES))]
+    pooled = np.mean([level for levels in _category_levels().values() for level in levels]) + 0.01
     assert lsb["psnr_mean"] == pytest.approx(50.5)
     assert lsb["psnr_min"] == pytest.approx(50.0)
-    assert lsb["ber_mean"] == pytest.approx(np.mean(attacked_levels) + 0.01)
-    assert lsb["ber_min"] == pytest.approx(min(attacked_levels))
-    assert lsb["ber_max"] == pytest.approx(max(attacked_levels) + 0.02)
-    assert lsb["n"] == len(IMAGES) * len(attacked_levels)
+    assert lsb["ber_mean"] == pytest.approx(np.mean(category_means))
+    assert lsb["ber_mean"] != pytest.approx(pooled)
+    assert lsb["ber_std"] == pytest.approx(np.std(image_scores, ddof=1))
+    assert (lsb["ber_min"], lsb["ber_max"]) == pytest.approx((min(image_scores), max(image_scores)))
+    assert (lsb["ber_attack_min"], lsb["ber_attack_max"]) == pytest.approx((min(category_means), max(category_means)))
+    assert lsb["ber_attack_std"] == pytest.approx(np.std(category_means, ddof=1))
+    assert lsb["n"] == len(IMAGES)
+    assert lsb[report_mgr.ATTACK_COUNT_COLUMN] == len(category_means)
+    half_width = stats.t.ppf(0.975, len(IMAGES) - 1) * np.std(image_scores, ddof=1) / np.sqrt(len(IMAGES))
+    assert (lsb["ber_ci_low"], lsb["ber_ci_high"]) == pytest.approx((lsb["ber_mean"] - half_width, lsb["ber_mean"] + half_width))
+
+
+def test_tradeoff_mean_is_not_dominated_by_many_variants_of_one_attack() -> None:
+    jpeg_variants = [("jpeg", [{"quality": quality}], 0.40) for quality in range(10, 101, 10)]
+    rows = [
+        _result_row(image_index, "lsb", {"step": 5}, 0.0, attack, attack_params, level)
+        for image_index in range(len(IMAGES))
+        for attack, attack_params, level in [ATTACK_VARIANTS[0], *jpeg_variants, ("median", [{"kernel": 3}], 0.0)]
+    ]
+    unbalanced = pd.DataFrame(rows, columns=list(storage_mgr.RESULT_COLUMNS))
+
+    lsb = report_mgr.scenario_table(unbalanced, _scenario(unbalanced, report_mgr.SCENARIO_TRADEOFF)).iloc[0]
+
+    assert lsb["ber_mean"] == pytest.approx((0.40 + 0.0) / 2 + 0.01)
+    assert unbalanced.loc[unbalanced["attack"] != "none", "ber"].mean() == pytest.approx(10 * 0.40 / 11 + 0.01)
+    assert (lsb["ber_attack_min"], lsb["ber_attack_max"]) == pytest.approx((0.01, 0.41))
+    assert lsb[report_mgr.ATTACK_COUNT_COLUMN] == 2
+    assert lsb["n"] == len(IMAGES)
 
 
 def test_cascade_label_joins_steps(results: pd.DataFrame) -> None:
@@ -328,7 +370,7 @@ def test_series_keys_and_attack_names_follow_registry_order(results: pd.DataFram
 
     assert report_mgr.series_keys(results) == list(zip(quality["plugin"], quality["params"]))
     assert report_mgr.attack_names(results) == ["jpeg", "gaussian_noise", "jpeg+gaussian_noise"]
-    assert report_mgr.series_labels(results)[("lsb", '{"step": 5}')] == "lsb"
+    assert report_mgr.series_labels(results)[("lsb", '{"step": 5}')] == "LSB"
 
 
 def test_read_results_of_older_session_fills_attack_quality_with_nan(tmp_path: Path) -> None:
@@ -349,12 +391,16 @@ def test_format_summary_matches_metric_decimals(results: pd.DataFrame) -> None:
     text = report_mgr.format_summary(metrics.summarize_results(results))
 
     lsb_none = _row(text, plugin="lsb", attack="none")
-    assert lsb_none["psnr"] == "50.50 ± 0.71"
+    assert lsb_none["psnr"] == "50.50 ± 0.71\n[44.15; 56.85]"
     assert lsb_none["attack_psnr"] == "— ± —"
-    assert lsb_none["ber"] == "0.0100 ± 0.0141"
+    assert lsb_none["ber"] == "0.0100 ± 0.0141\n[0.0000; 0.1371]"
     assert lsb_none["n"] == "2"
     lsb_jpeg = _row(text, plugin="lsb", attack_params='[{"quality": 30}]')
-    assert lsb_jpeg["attack_psnr"] == "30.50 ± 0.71"
+    assert lsb_jpeg["attack_psnr"] == "30.50 ± 0.71\n[24.15; 36.85]"
+    one_line = report_mgr.format_summary(metrics.summarize_results(results), line_separator=" ")
+    assert _row(one_line, plugin="lsb", attack="none")["psnr"] == "50.50 ± 0.71 [44.15; 56.85]"
+    single = report_mgr.format_summary(metrics.summarize_results(results[results["image"] == IMAGES[0]]))
+    assert _row(single, plugin="lsb", attack="none")["psnr"] == "50.00 ± —"
 
 
 def _page_count(document: bytes) -> int:
@@ -461,10 +507,10 @@ def test_fpr_tables_summary_and_curve_in_registry_order() -> None:
 
     assert list(tables.summary["plugin"]) == ["dct", "dct", "dct", "lsb"]
     assert list(tables.summary[report_mgr.PLUGIN_LABEL_COLUMN]) == [
-        "dct (quant_scale=0.5)",
-        "dct (quant_scale=1.0)",
-        "dct (quant_scale=1.5)",
-        "lsb",
+        "DCT (quant_scale=0.5)",
+        "DCT (quant_scale=1.0)",
+        "DCT (quant_scale=1.5)",
+        "LSB",
     ]
     assert len(tables.rows) == len(fpr_results) and report_mgr.PLUGIN_LABEL_COLUMN in tables.rows.columns
     assert len(tables.curve) == len(PLUGIN_VARIANTS) * len(metrics.FPR_THRESHOLDS)
@@ -550,3 +596,156 @@ def test_export_pdf_of_benchmark_with_fpr_adds_tpr_page(tmp_path: Path, caplog: 
 
     fpr_chart_table_and_tpr = 3
     assert _page_count(document) == 4 + len(scenarios) + fpr_chart_table_and_tpr
+
+
+def test_scenario_tables_have_confidence_interval_over_images(results: pd.DataFrame) -> None:
+    table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_ROBUSTNESS, attack="jpeg"))
+    row = _row(table, plugin="lsb", attack_params='[{"quality": 30}]')
+
+    lower, upper = report_mgr.confidence_whiskers(table, "ber")
+
+    assert [column for column in table.columns if column.startswith("ber_")] == [
+        "ber_mean",
+        "ber_std",
+        "ber_ci_low",
+        "ber_ci_high",
+        "ber_min",
+        "ber_max",
+    ]
+    expected = stats.t.interval(0.95, 1, loc=0.31, scale=np.std([0.30, 0.32], ddof=1) / np.sqrt(2))
+    assert (row["ber_ci_low"], row["ber_ci_high"]) == pytest.approx(expected)
+    assert lower[row.name] == pytest.approx(row["ber_mean"] - row["ber_ci_low"])
+    assert upper[row.name] == pytest.approx(row["ber_ci_high"] - row["ber_mean"])
+
+
+def test_metric_of_column_strips_statistic_and_attack_spread_suffixes() -> None:
+    assert report_mgr.metric_of_column("ber_ci_low") == "ber"
+    assert report_mgr.metric_of_column("ber_attack_std") == "ber"
+    assert report_mgr.metric_of_column("attack_psnr_max") == "attack_psnr"
+    assert report_mgr.metric_of_column(report_mgr.PASSED_SHARE_COLUMN) == report_mgr.PASSED_SHARE_COLUMN
+
+
+def test_geometric_note_names_geometric_attacks_also_inside_cascades() -> None:
+    note = report_mgr.geometric_note(["jpeg", "jpeg+rotation", "cropping"])
+
+    assert report_mgr.geometric_note(["jpeg", "gaussian_noise", "jpeg+median"]) == ""
+    assert "(rotation, cropping)" in note
+    assert "03_TOOLS_AND_ENV.md §3.1" in note
+
+
+def test_thresholds_and_random_guess_label_come_from_metrics_constants() -> None:
+    ber_thresholds = report_mgr.METRIC_THRESHOLDS["ber"]
+
+    assert [threshold.value for threshold in ber_thresholds] == [metrics.BER_MAX_ATTACKED, metrics.BER_MAX_UNATTACKED]
+    assert report_mgr.ATTACKED_BER_THRESHOLDS == ber_thresholds[:1]
+    assert report_mgr.METRIC_THRESHOLDS["psnr"][0] == (metrics.PSNR_MIN_DB, f"PSNR ≥ {metrics.PSNR_MIN_DB} dB")
+    assert report_mgr.RANDOM_GUESS_LABEL == f"odczyt losowy (BER = {metrics.RANDOM_GUESS_BER})"
+
+
+def test_attack_order_and_rank_follow_attack_registry() -> None:
+    attacks = pd.Series(["jpeg+gaussian_noise", "median", "none", "jpeg", "median"])
+
+    assert report_mgr.ordered_attacks(attacks) == ["none", "jpeg", "median", "jpeg+gaussian_noise"]
+    assert list(report_mgr.attack_rank(attacks)) == [3, 2, 0, 1, 2]
+
+
+def test_row_cascade_parses_steps_of_result_row(results: pd.DataFrame) -> None:
+    row = _row(results, image=IMAGES[0], plugin="lsb", attack="jpeg+gaussian_noise")
+
+    assert report_mgr.row_cascade(row) == [("jpeg", {"quality": 50}), ("gaussian_noise", {"seed": 42, "sigma": 5.0})]
+    assert report_mgr.row_cascade({"attack": metrics.NO_ATTACK, "attack_params": "[]"}) == []
+
+
+def test_enlarge_logo_repeats_pixels_by_integer_factor() -> None:
+    logo = np.array([[0, 255], [255, 0]], dtype=np.uint8)
+
+    enlarged = report_mgr.enlarge_logo(logo, 8)
+
+    assert enlarged.shape == (8, 8)
+    assert (enlarged[:4, :4] == 0).all() and (enlarged[:4, 4:] == 255).all()
+    assert report_mgr.enlarge_logo(logo, 1).shape == logo.shape
+
+
+def test_reference_logo_of_random_payload_equals_payload_bits() -> None:
+    profile = payload_mgr.get_profile("A")
+    manifest = {"profile": "A", "payload": {"mode": engine.PAYLOAD_RANDOM, "seed": 42, "logo": None}}
+
+    logo = report_mgr.reference_logo(manifest, IMAGES[0])
+
+    assert np.array_equal(logo, payload_mgr.bits_to_logo(payload_mgr.random_bits(IMAGES[0], profile, 42), profile))
+    with pytest.raises((OSError, ValueError)):
+        report_mgr.reference_logo({"profile": "A", "payload": {"mode": engine.PAYLOAD_LOGO, "seed": 42, "logo": "brak.png"}}, IMAGES[0])
+
+
+def test_plugin_names_replace_keys_only_for_display() -> None:
+    table = pd.DataFrame({"plugin": ["dwt_svd", "hidden", "nieznana"], "n": [1, 2, 3]})
+
+    named = report_mgr.with_plugin_names(table)
+
+    assert list(named["plugin"]) == ["DWT-SVD", "HiDDeN", "NIEZNANA"]
+    assert list(table["plugin"]) == ["dwt_svd", "hidden", "nieznana"]
+    assert report_mgr.plugin_name("dct") == "DCT"
+
+
+def _profile_b(results: pd.DataFrame) -> pd.DataFrame:
+    """Ta sama sesja w Profilu B: 4096 bitów, PSNR niższy o 3 dB i BER wyższy o 0,05 w każdym wierszu."""
+    return results.assign(profile="B", capacity_bits=4096, bpp=4096 / 512**2, psnr=results["psnr"] - 3.0, ber=results["ber"] + 0.05)
+
+
+def test_compare_sessions_pairs_plugin_and_attack_variants(results: pd.DataFrame) -> None:
+    comparison = report_mgr.compare_sessions(results, _profile_b(results))
+
+    tradeoff = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_TRADEOFF))
+    lsb = _row(comparison.overview, plugin="lsb")
+    assert list(comparison.overview[report_mgr.PLUGIN_LABEL_COLUMN]) == list(tradeoff[report_mgr.PLUGIN_LABEL_COLUMN])
+    assert (lsb["capacity_bits_1"], lsb["capacity_bits_2"], lsb["capacity_bits_delta"]) == (1024, 4096, 3072)
+    assert lsb["psnr_mean_delta"] == pytest.approx(-3.0)
+    assert lsb["ber_mean_1"] == pytest.approx(_row(tradeoff, plugin="lsb")["ber_mean"])
+    assert lsb["ber_mean_delta"] == pytest.approx(0.05)
+    assert lsb["ber_ci_low_1"] == pytest.approx(_row(tradeoff, plugin="lsb")["ber_ci_low"])
+    assert (lsb["n_1"], lsb["n_2"]) == (len(IMAGES), len(IMAGES))
+    jpeg = _row(comparison.attacks, plugin="lsb", attack_params='[{"quality": 30}]')
+    assert (jpeg["ber_mean_1"], jpeg["ber_mean_2"]) == pytest.approx((0.31, 0.36))
+    assert jpeg[report_mgr.ATTACK_LABEL_COLUMN] == "jpeg(quality=30)"
+    assert len(comparison.attacks) == len(PLUGIN_VARIANTS) * len(ATTACK_VARIANTS)
+
+
+def test_compare_sessions_keeps_unpaired_variants_and_rejects_other_images(results: pd.DataFrame) -> None:
+    comparison = report_mgr.compare_sessions(results, results[results["plugin"] == "lsb"])
+
+    text = report_mgr.format_comparison(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS)
+    assert comparison.overview.loc[comparison.overview["plugin"] == "dct", "capacity_bits_2"].isna().all()
+    assert text.loc[0, "capacity_bits"] == "1024 → —"
+    assert _row(text, plugin="lsb")["capacity_bits"] == "1024 → 1024\nΔ +0"
+    assert _row(text, plugin="lsb")["n"] == "2 → 2"
+    with pytest.raises(ValueError, match="różne zbiory obrazów"):
+        report_mgr.compare_sessions(results, results[results["image"] == IMAGES[0]])
+
+
+def test_cli_report_compare_prints_comparison_of_two_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    for profile in ("A", "B"):
+        assert engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg"], profile=profile, workspace=workspace).errors == []
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=workspace))
+    monkeypatch.setattr(cli_app.console, "width", 200)
+    runner = CliRunner()
+
+    compared = runner.invoke(cli_app.app, ["report", "--session", "previous", "--compare", "current"])
+    same = runner.invoke(cli_app.app, ["report", "--compare", "current"])
+
+    assert compared.exit_code == 0, compared.output
+    assert "Zestawienie sesji: previous → current (algorytmy)" in compared.output
+    assert "1024 → 4096" in compared.output
+    assert "Raport zbiorczy" not in compared.output
+    assert same.exit_code != 0 and "dwóch różnych sesji" in same.output
+
+
+def test_export_pdf_with_geometric_attack(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], ["rotation"], workspace=tmp_path)
+    session = storage_mgr.current_dir(tmp_path)
+    scenarios = report_mgr.detect_scenarios(storage_mgr.read_results(session))
+
+    document = _export_without_glyph_warnings(session, caplog)
+
+    assert report_mgr.SCENARIO_DEGRADATION in {scenario.kind for scenario in scenarios}
+    assert _page_count(document) == 4 + len(scenarios)

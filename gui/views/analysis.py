@@ -1,19 +1,20 @@
 """Zakładka Analysis: planer badania, kafelki scenariuszy i raport zbiorczy z ``results.csv`` slotu sesji.
 
-Odpowiedniki CLI: ``benchmark``, ``benchmark --fpr``, ``fpr``, ``report`` i ``report --pdf``
-(``02_ARCHITECTURE.md`` §4), funkcje ``engine.benchmark()``, ``engine.evaluate_fpr()``,
+Odpowiedniki CLI: ``benchmark``, ``benchmark --fpr``, ``fpr``, ``report``, ``report --pdf`` i
+``report --compare`` (``02_ARCHITECTURE.md`` §4), funkcje ``engine.benchmark()``, ``engine.evaluate_fpr()``,
 ``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``, ``report_mgr.fpr_tables()``,
-``report_mgr.export_pdf()`` i ``metrics.summarize_results()``. Źródłem wyników jest slot
-``current``, ``previous`` albo sesja zapisana. Układ: ``agents/prompts/gui.md`` §7.6, kafelki
-scenariuszy i wykresy §8. Planer korzysta z konfiguracji wspólnej z Embedding, Attack i Lab
-(W23), a podgląd pokazuje ją obok konfiguracji wybranej sesji. „Konfiguracja wykresów” (W24)
-wybiera widok (porównanie algorytmów albo wpływ parametru), warianty algorytmów i ataki
-(``report_mgr.select_results``). Wykresy prezentują wyłącznie wartości ``scenario_table``
-(średnia, min, max, ``n``) i wąsy ``report_mgr.whiskers``; GUI nie liczy statystyk. Kafelek planu
-analizy FPR (szablon 4 planera) prezentuje ``report_mgr.fpr_tables`` z ``fpr_results.csv``.
+``report_mgr.compare_sessions()``, ``report_mgr.export_pdf()`` i ``metrics.summarize_results()``. Źródłem
+wyników jest slot ``current``, ``previous`` albo sesja zapisana. Układ: ``agents/prompts/gui.md`` §7.6,
+kafelki scenariuszy i wykresy §8. Planer korzysta z konfiguracji wspólnej z Embedding, Attack i Lab
+(W23), pokazuje odpowiednik CLI szablonu, a podgląd pokazuje konfigurację wspólną obok konfiguracji
+wybranej sesji. „Konfiguracja wykresów” (W24) wybiera widok (porównanie algorytmów albo wpływ
+parametru), warianty algorytmów i ataki (``report_mgr.select_results``). Wykresy prezentują wyłącznie
+wartości ``scenario_table`` (średnia, 95% CI, min, max, ``n``), wąsy ``report_mgr.whiskers`` albo
+``report_mgr.confidence_whiskers`` oraz progi, kolejność ataków i nazwy algorytmów z ``report_mgr``;
+GUI nie liczy statystyk. Kafelek planu analizy FPR (szablon 4 planera) prezentuje ``report_mgr.fpr_tables``
+z ``fpr_results.csv``, a szablon 5 – zestawienie dwóch sesji ``report_mgr.compare_sessions``.
 """
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +26,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import engine, metrics, payload_mgr, report_mgr, storage_mgr
+from core import engine, metrics, report_mgr, storage_mgr
 from gui import views as ui
 
 VIEW_KEY: str = "analysis"
@@ -42,7 +43,8 @@ TEMPLATE_COMPARE: str = "Porównanie algorytmów"
 TEMPLATE_ATTACK_SWEEP: str = "Odporność w funkcji parametru ataku"
 TEMPLATE_PLUGIN_SWEEP: str = "Kompromis parametr wtyczki – jakość"
 TEMPLATE_FPR: str = "Analiza FPR (obrazy nieznakowane)"
-TEMPLATES: tuple[str, ...] = (TEMPLATE_COMPARE, TEMPLATE_ATTACK_SWEEP, TEMPLATE_PLUGIN_SWEEP, TEMPLATE_FPR)
+TEMPLATE_SESSIONS: str = "Porównanie pojemności (Profil A vs B)"
+TEMPLATES: tuple[str, ...] = (TEMPLATE_COMPARE, TEMPLATE_ATTACK_SWEEP, TEMPLATE_PLUGIN_SWEEP, TEMPLATE_FPR, TEMPLATE_SESSIONS)
 TEMPLATE_DESCRIPTIONS: Mapping[str, str] = {
     TEMPLATE_COMPARE: (
         "Każdy algorytm z listy (także ten sam algorytm z innymi parametrami) przetwarza ten sam folder i tę samą "
@@ -62,12 +64,20 @@ TEMPLATE_DESCRIPTIONS: Mapping[str, str] = {
         "fałszywe alarmy BER ≤ τ, krzywa FPR(τ) i referencja dwumianowa w fpr_results.csv. Przełącznik dołącza "
         "benchmark z listą ataków na tych samych obrazach – zestawienie TPR@FPR."
     ),
+    TEMPLATE_SESSIONS: (
+        "Zestawienie dwóch sesji o tym samym zbiorze obrazów (np. tych samych algorytmów w Profilu A i B): pojemność, "
+        "PSNR osadzenia i BER po atakach (równo ważony po kategoriach ataków oraz dla każdego wariantu ataku) obok "
+        "siebie, bez uruchamiania silnika. Sesja 1 to „Źródło wyników” powyżej."
+    ),
 }
 FPR_BENCHMARK_KEY: str = "analysis-fpr-benchmark"
+COMPARE_SESSION_KEY: str = "analysis-compare-session"
+SESSION_COLUMN: str = "session"
+COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po atakach (równe ważenie kategorii)"
 COMPARE_MIN_PLUGINS: int = 2
 PLANNER_GRID_COLUMNS: int = 4
 
-ROBUSTNESS_METRICS: Mapping[str, str] = {"ber": "BER", "ncc": "NCC"}
+ROBUSTNESS_METRICS: Mapping[str, str] = report_mgr.ROBUSTNESS_METRIC_NAMES
 QUALITY_METRICS: tuple[str, ...] = ("psnr", "ssim")
 TIMING_METRICS: tuple[str, ...] = ("embed_time_s", "extract_time_s")
 ATTACK_QUALITY_METRIC: str = "attack_psnr"
@@ -77,7 +87,9 @@ PLUGIN_NAME_COLUMN: str = "plugin_name"
 ATTACK_COLUMN: str = "attack_display"
 WHISKER_MINUS_SUFFIX: str = "_whisker_minus"
 WHISKER_PLUS_SUFFIX: str = "_whisker_plus"
-SERIES_AXIS_TITLE: str = "Algorytm"
+CI_MINUS_SUFFIX: str = "_ci_minus"
+CI_PLUS_SUFFIX: str = "_ci_plus"
+SERIES_AXIS_TITLE: str = report_mgr.SERIES_AXIS_TITLE
 ATTACK_AXIS_TITLE: str = "Wariant ataku"
 ATTACK_LEGEND_TITLE: str = "Atak (znacznik)"
 PASSED_SHARE_TITLE: str = f"Udział {ui.PASSED_COLUMN} = {ui.YES}"
@@ -89,11 +101,11 @@ COUNT_HELP: str = (
     f"Liczba wierszy {storage_mgr.RESULTS_NAME} (obrazów) na punkt wykresu – reguła grupowania raportu zbiorczego."
 )
 POOLED_COUNT_HELP: str = (
-    f"Liczba wierszy {storage_mgr.RESULTS_NAME} z atakiem na punkt wykresu (obrazy × warianty ataku) – BER uśredniony "
-    "po wszystkich wybranych atakach."
+    "Liczba obrazów na punkt wykresu: BER obrazu to średnia po kategoriach ataków (nazwach) średnich BER w obrębie "
+    "kategorii, więc każda kategoria waży tyle samo niezależnie od liczby wariantów; wąsy – 95% CI po obrazach."
 )
+ATTACK_COUNT_HELP: str = "Liczba kategorii ataków (nazw; kaskada to jedna nazwa) uśrednionych z równą wagą."
 SCENARIO_CACHE_ENTRIES: int = 16
-MARK_CACHE_ENTRIES: int = 256
 
 CHART_VIEW_KEY: str = "analysis-chart-view"
 CHART_SERIES_KEY: str = "analysis-chart-series"
@@ -154,17 +166,6 @@ CHART_MARGIN: Mapping[str, int] = {"l": 0, "r": 0, "t": 24, "b": 0}
 THRESHOLD_LINE_DASH: str = "dash"
 THRESHOLD_LINE_COLOR: str = "gray"
 RANDOM_GUESS_LINE_DASH: str = "dot"
-THRESHOLDS: Mapping[str, tuple[tuple[float, str], ...]] = {
-    "psnr": ((metrics.PSNR_MIN_DB, f"PSNR ≥ {metrics.PSNR_MIN_DB} dB"),),
-    "ssim": ((metrics.SSIM_MIN, f"SSIM ≥ {metrics.SSIM_MIN}"),),
-    "ber": (
-        (metrics.BER_MAX_ATTACKED, f"BER ≤ {metrics.BER_MAX_ATTACKED} (po ataku)"),
-        (metrics.BER_MAX_UNATTACKED, f"BER ≤ {metrics.BER_MAX_UNATTACKED} ({metrics.NO_ATTACK})"),
-    ),
-    "ncc": ((metrics.NCC_MIN, f"NCC ≥ {metrics.NCC_MIN}"),),
-}
-ATTACKED_BER_THRESHOLD: tuple[tuple[float, str], ...] = THRESHOLDS["ber"][:1]
-RANDOM_GUESS_TEXT: str = f"odczyt losowy (BER = {metrics.RANDOM_GUESS_BER})"
 FPR_TAU_TEXT: str = f"τ = {metrics.BER_MAX_ATTACKED}"
 FPR_TARGET_TEXT: str = f"α = {metrics.FPR_TARGET:.1%}"
 FPR_TAU_AXIS_TITLE: str = "Próg τ (BER)"
@@ -225,7 +226,7 @@ def render() -> None:
     actions = ui.page_header(
         "Analysis – Analiza statystyczna",
         "Badanie statystyczne przetwarza folder obrazów × algorytmy × ataki; kafelki scenariuszy i raport "
-        "zbiorczy (średnia ± odchylenie, n) pochodzą z results.csv wybranej sesji.",
+        "zbiorczy (średnia ± odchylenie, 95% CI, n) pochodzą z results.csv wybranej sesji.",
     )
     plan_requested = _apply_queries()
     session = _render_source()
@@ -234,7 +235,7 @@ def render() -> None:
     expanded = plan_requested or not (storage_mgr.results_path(session).is_file() or has_fpr)
     plugins = engine.discover_plugins()
     with ui.panel("Planer badania", PANEL_KEY, expanded=expanded):
-        study = _render_planner(plugins)
+        study = _render_planner(plugins, session)
     with preview:
         ui.configuration_preview(ui.shared_configuration(plugins), session)
     notices = st.container()
@@ -321,16 +322,20 @@ def _session_description(session: Path) -> str:
     )
 
 
-def _render_planner(plugins: Mapping[str, engine.PluginInfo]) -> Study | None:
-    """Szablon, wspólne kroki konfiguracji i przycisk „Uruchom badanie” (``gui.md`` §7.6).
+def _render_planner(plugins: Mapping[str, engine.PluginInfo], session: Path) -> Study | None:
+    """Szablon, wspólne kroki konfiguracji, przycisk „Uruchom badanie” i odpowiednik CLI (``gui.md`` §7.6).
 
-    Szablon nie zmienia kontrolek: określa wymagania wobec konfiguracji wspólnej (gotowość W17).
-    Kafelki listy ataków i wpisów listy algorytmów leżą w wierszach pod wierszem wyboru.
+    Szablony 1–4 nie zmieniają kontrolek: określają wymagania wobec konfiguracji wspólnej (gotowość W17).
+    Kafelki listy ataków i wpisów listy algorytmów leżą w wierszach pod wierszem wyboru. Szablon 5
+    zastępuje konfigurację wyborem drugiej sesji i zestawieniem bez wywołań silnika.
     """
     template = st.segmented_control(
         "Szablon badania", TEMPLATES, default=TEMPLATE_COMPARE, required=True, key=TEMPLATE_KEY
     )
     st.caption(TEMPLATE_DESCRIPTIONS[template])
+    if template == TEMPLATE_SESSIONS:
+        _render_session_comparison(session)
+        return None
     with_benchmark = template != TEMPLATE_FPR or st.toggle(
         "Dołącz benchmark z listą ataków (TPR@FPR)",
         key=FPR_BENCHMARK_KEY,
@@ -368,6 +373,8 @@ def _render_planner(plugins: Mapping[str, engine.PluginInfo]) -> Study | None:
         disabled=not (ready and distinct),
         on_click=_show_study_results,
     )
+    if config.folder is not None and config.plugins:
+        st.caption(f"Odpowiednik CLI: `{_cli_command(config, with_benchmark, template == TEMPLATE_FPR)}`")
     if not clicked or config.folder is None:
         return None
     return Study(
@@ -379,6 +386,162 @@ def _render_planner(plugins: Mapping[str, engine.PluginInfo]) -> Study | None:
         benchmark=with_benchmark,
         fpr=template == TEMPLATE_FPR,
     )
+
+
+def _cli_command(config: ui.SharedConfiguration, with_benchmark: bool, fpr: bool) -> str:
+    """Komenda CLI uruchamiająca ten sam plan (``02_ARCHITECTURE.md`` §4): ``benchmark`` (z ``--fpr``) albo ``fpr``.
+
+    Zakresy ``start..stop..step`` trafiają do opcji ``--plugin`` i ``--attack`` w tej samej składni,
+    a profil i ładunek są podane jawnie, bo domyślny ładunek CLI (``random``) różni się od GUI (``logo``).
+    """
+    payload = config.payload
+    source = ["--logo", _cli_argument(ui.display_path(config.logo))] if payload.mode == engine.PAYLOAD_LOGO else ["--seed", str(payload.seed)]
+    parts = [
+        ui.CLI_PREFIX,
+        "benchmark" if with_benchmark else "fpr",
+        _cli_argument(ui.display_path(config.folder)) if config.folder is not None else "",
+        *(f"-p {_cli_argument(ui.format_plugin_request(request))}" for request in config.plugins),
+        *(f"-a {_cli_argument(ui.format_cascade(cascade))}" for cascade in (config.attacks if with_benchmark else [])),
+        f"--profile {payload.profile} --payload {payload.mode}",
+        *source,
+        "--fpr" if with_benchmark and fpr else "",
+    ]
+    return " ".join(part for part in parts if part)
+
+
+def _cli_argument(text: str) -> str:
+    return f'"{text}"' if " " in text else text
+
+
+def _render_session_comparison(first: Path) -> None:
+    """Szablon 5 (``gui.md`` §7.6): sesja 1 ze „Źródła wyników”, wybór sesji 2 i kafelek zestawienia.
+
+    Zestawienie czyta wyłącznie pliki ``results.csv`` obu sesji (``report_mgr.compare_sessions``),
+    więc nie ma przycisku akcji; brak sesji z wynikami – ``st.info`` (W17).
+    """
+    choices = {
+        label: path
+        for label, path in ui.session_choices().items()
+        if path != first and storage_mgr.results_path(path).is_file()
+    }
+    first_column, second_column = st.columns(2)
+    with first_column:
+        st.markdown("**Sesja 1**")
+        st.caption(f"`{_slot_label(first)}` – wybrana w „Źródle wyników”.")
+    with second_column:
+        st.markdown("**Sesja 2**")
+        second = ui.choice_control(
+            "Sesja porównywana",
+            choices,
+            COMPARE_SESSION_KEY,
+            help_text="Slot sesji z results.csv (current, previous albo saved/<nazwa>) o tym samym zbiorze obrazów co sesja 1.",
+        )
+    missing = [] if storage_mgr.results_path(first).is_file() else [f"sesji 1 z {storage_mgr.RESULTS_NAME} („Źródło wyników”)"]
+    if second is None:
+        missing.append(f"sesji 2 z {storage_mgr.RESULTS_NAME} (zapisz sesję w zakładce Session)")
+    if not ui.action_ready(missing) or second is None:
+        return
+    st.caption(f"Odpowiednik CLI: `{ui.CLI_PREFIX} report --session {first.name} --compare {second.name}`")
+    with ui.input_errors():
+        comparison = _session_comparison(
+            str(first),
+            storage_mgr.results_path(first).stat().st_mtime_ns,
+            str(second),
+            storage_mgr.results_path(second).stat().st_mtime_ns,
+        )
+        _render_comparison(first, second, comparison)
+
+
+def _slot_label(session: Path) -> str:
+    """Etykieta slotu sesji jak na liście „Źródło wyników” (``current``, ``previous``, ``saved/<nazwa>``)."""
+    return ui.session_slot_label(session.name)
+
+
+@st.cache_data(show_spinner=False, max_entries=SCENARIO_CACHE_ENTRIES)
+def _session_comparison(first: str, first_mtime_ns: int, second: str, second_mtime_ns: int) -> report_mgr.SessionComparison:
+    """``report_mgr.compare_sessions`` dwóch sesji, buforowane po czasach modyfikacji obu ``results.csv``."""
+    return report_mgr.compare_sessions(storage_mgr.read_results(Path(first)), storage_mgr.read_results(Path(second)))
+
+
+def _render_comparison(first: Path, second: Path, comparison: report_mgr.SessionComparison) -> None:
+    """Kafelek zestawienia: PSNR osadzenia i BER po atakach obu sesji (wąsy 95% CI) oraz tabele zestawienia."""
+    labels = (_slot_label(first), _slot_label(second))
+    with ui.tile(ui.TILE_NEUTRAL, "analysis-comparison"):
+        st.markdown(f"**{report_mgr.TITLE_COMPARISON}: {labels[0]} vs {labels[1]}**")
+        ui.badge_row([_session_badge(number, session) for number, session in enumerate((first, second), start=1)])
+        frame = _comparison_frame(comparison.overview, labels)
+        quality_column, robustness_column = st.columns(2)
+        with quality_column:
+            _comparison_chart(frame, "psnr", "analysis-comparison-psnr")
+        with robustness_column:
+            _comparison_chart(frame, BER_METRIC, "analysis-comparison-ber", COMPARISON_ROBUSTNESS_TITLE)
+        st.markdown("**Algorytmy**")
+        _comparison_dataframe(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS)
+        st.markdown("**Warianty ataku**")
+        _comparison_dataframe(comparison.attacks, report_mgr.COMPARISON_ATTACK_METRICS)
+        st.caption(report_mgr.COMPARISON_LEGEND)
+
+
+def _session_badge(number: int, session: Path) -> ui.Badge:
+    manifest = storage_mgr.read_manifest(session)
+    return (
+        f"Sesja {number}: {_slot_label(session)} · profil {manifest['profile']}",
+        "gray",
+        f"ładunek: {ui.format_payload(manifest['payload'])}; obrazy: {len(manifest['images'])}; utworzona: {manifest['created']}",
+    )
+
+
+def _comparison_frame(overview: pd.DataFrame, labels: Sequence[str]) -> pd.DataFrame:
+    """Postać długa ``overview``: wiersz na wariant algorytmu × sesję ze średnią i wąsami 95% CI PSNR i BER."""
+    parts = []
+    for suffix, label in zip((report_mgr.FIRST_SUFFIX, report_mgr.SECOND_SUFFIX), labels, strict=True):
+        part = pd.DataFrame(
+            {
+                SERIES_COLUMN: overview[report_mgr.PLUGIN_LABEL_COLUMN],
+                SESSION_COLUMN: label,
+                "capacity_bits": overview[f"capacity_bits{suffix}"],
+                metrics.SUMMARY_COUNT_COLUMN: overview[f"{metrics.SUMMARY_COUNT_COLUMN}{suffix}"],
+            }
+        )
+        for metric in report_mgr.COMPARISON_INTERVAL_METRICS:
+            for column_suffix in (report_mgr.MEAN_SUFFIX, report_mgr.CI_LOW_SUFFIX, report_mgr.CI_HIGH_SUFFIX):
+                part[f"{metric}{column_suffix}"] = overview[f"{metric}{column_suffix}{suffix}"].astype(float)
+            lower, upper = report_mgr.confidence_whiskers(part, metric)
+            part[f"{metric}{CI_MINUS_SUFFIX}"] = lower
+            part[f"{metric}{CI_PLUS_SUFFIX}"] = upper
+        parts.append(part)
+    return pd.concat(parts, ignore_index=True)
+
+
+def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str | None = None) -> None:
+    """Słupkowy zgrupowany: oś X algorytm, słupki – sesje, wąsy – 95% CI po obrazach."""
+    figure = px.bar(
+        frame,
+        x=SERIES_COLUMN,
+        y=f"{metric}{report_mgr.MEAN_SUFFIX}",
+        color=SESSION_COLUMN,
+        barmode="group",
+        category_orders={SERIES_COLUMN: list(dict.fromkeys(frame[SERIES_COLUMN]))},
+        error_y=f"{metric}{CI_PLUS_SUFFIX}",
+        error_y_minus=f"{metric}{CI_MINUS_SUFFIX}",
+        hover_data={
+            "capacity_bits": True,
+            metrics.SUMMARY_COUNT_COLUMN: True,
+            f"{metric}{report_mgr.CI_LOW_SUFFIX}": ":.4f",
+            f"{metric}{report_mgr.CI_HIGH_SUFFIX}": ":.4f",
+            f"{metric}{CI_PLUS_SUFFIX}": False,
+            f"{metric}{CI_MINUS_SUFFIX}": False,
+        },
+    )
+    figure.update_layout(legend_title_text="Sesja")
+    thresholds = report_mgr.ATTACKED_BER_THRESHOLDS if metric == BER_METRIC else None
+    _show_chart(figure, SERIES_AXIS_TITLE, metric, key, y_title=y_title, thresholds=thresholds)
+
+
+def _comparison_dataframe(table: pd.DataFrame, measures: Sequence[str]) -> None:
+    """Tabela zestawienia (te same komórki co CLI ``report --compare``) z nazwami algorytmów, w jednej linii."""
+    text = report_mgr.format_comparison(table, measures, line_separator=" · ")
+    st.dataframe(report_mgr.with_plugin_names(text), hide_index=True)
 
 
 def _preview_source(folder: Path | None) -> ui.PreviewSource | None:
@@ -546,7 +709,7 @@ def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:
     Returns:
         Wybór „Konfiguracji wykresów” (widok i warianty algorytmów obowiązują też kafelek planu FPR).
     """
-    labels = _display_labels(results)
+    labels = report_mgr.series_labels(results)
     selection = _render_chart_configuration(results, labels)
     if not selection.series:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-no-series"):
@@ -568,17 +731,6 @@ def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:
         context = ChartContext(session, selection.metric, selection.image, f"analysis-scenario-{index}")
         _render_scenario(scenario, table, labels, context)
     return selection
-
-
-def _display_labels(results: pd.DataFrame) -> dict[report_mgr.SeriesKey, str]:
-    """Etykieta wariantu do wyświetlenia (``gui.md`` §4): nazwa algorytmu i parametry różniące warianty.
-
-    Liczona z całego ``results.csv`` sesji, więc filtr algorytmów nie zmienia etykiet serii.
-    """
-    return {
-        (plugin, params): ui.plugin_label(plugin) + label.removeprefix(plugin)
-        for (plugin, params), label in report_mgr.series_labels(results).items()
-    }
 
 
 def _session_scenarios(session: Path, selection: ChartSelection) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
@@ -604,7 +756,7 @@ def _render_scenario(
     """Kafelek scenariusza (``gui.md`` §8): tytuł-zdanie, chipy, wykres Plotly i zwinięta tabela scenariusza."""
     frame = _chart_frame(table, labels)
     with ui.tile(ui.TILE_NEUTRAL, context.key):
-        st.markdown(f"**{_scenario_title(scenario, context.metric)}**")
+        st.markdown(f"**{report_mgr.scenario_title(scenario, context.metric)}**")
         ui.badge_row(_scenario_badges(scenario, table, context))
         if frame.empty:
             st.caption("Brak wierszy scenariusza.")
@@ -615,7 +767,11 @@ def _render_scenario(
 
 
 def _chart_frame(table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]) -> pd.DataFrame:
-    """Tabela scenariusza z etykietami do wyświetlenia i długościami wąsów min–max (``report_mgr.whiskers``)."""
+    """Tabela scenariusza z etykietami do wyświetlenia i długościami wąsów min–max i 95% CI (``report_mgr``).
+
+    Etykiety serii pochodzą z całego ``results.csv`` sesji (``report_mgr.series_labels``), więc filtr
+    algorytmów nie zmienia etykiet.
+    """
     frame = table.assign(
         **{
             SERIES_COLUMN: [
@@ -631,19 +787,11 @@ def _chart_frame(table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]
             lower, upper = report_mgr.whiskers(table, metric)
             frame[f"{metric}{WHISKER_MINUS_SUFFIX}"] = lower
             frame[f"{metric}{WHISKER_PLUS_SUFFIX}"] = upper
+        if f"{metric}{report_mgr.CI_LOW_SUFFIX}" in table.columns:
+            lower, upper = report_mgr.confidence_whiskers(table, metric)
+            frame[f"{metric}{CI_MINUS_SUFFIX}"] = lower
+            frame[f"{metric}{CI_PLUS_SUFFIX}"] = upper
     return frame
-
-
-def _scenario_title(scenario: report_mgr.Scenario, metric: str) -> str:
-    """Tytuł kafelka z nazwą algorytmu (``gui.md`` §4); przebieg parametru ataku nazywa wybraną metrykę."""
-    plugin = ui.plugin_label(scenario.plugin) if scenario.plugin else ""
-    fixed = json.loads(scenario.fixed_params)
-    suffix = f" ({ui.format_params(fixed)})" if fixed else ""
-    if scenario.kind == report_mgr.SCENARIO_ATTACK_PARAM:
-        return f"{ROBUSTNESS_METRICS[metric]} i PSNR po ataku w funkcji {scenario.attack}.{scenario.param} – {plugin}{suffix}"
-    if scenario.kind == report_mgr.SCENARIO_PLUGIN_PARAM:
-        return f"PSNR, SSIM, BER i NCC w funkcji {scenario.param} – {plugin}{suffix}"
-    return scenario.title
 
 
 def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, context: ChartContext) -> list[ui.Badge]:
@@ -660,13 +808,18 @@ def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, context
         if context.image is not None:
             badges.append((f"Obraz: {context.image}", "gray"))
         return badges
+    tradeoff = scenario.kind == report_mgr.SCENARIO_TRADEOFF
     counts = table[metrics.SUMMARY_COUNT_COLUMN]
     if not counts.empty:
-        low, high = int(counts.min()), int(counts.max())
-        count_text = f"{low}" if low == high else f"{low}–{high}"
-        help_text = POOLED_COUNT_HELP if scenario.kind == report_mgr.SCENARIO_TRADEOFF else COUNT_HELP
-        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {count_text}", "gray", help_text))
+        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {_count_range(counts)}", "gray", POOLED_COUNT_HELP if tradeoff else COUNT_HELP))
+    if tradeoff and not table.empty:
+        badges.append((f"kategorie ataków = {_count_range(table[report_mgr.ATTACK_COUNT_COLUMN])}", "gray", ATTACK_COUNT_HELP))
     return badges
+
+
+def _count_range(counts: pd.Series) -> str:
+    low, high = int(counts.min()), int(counts.max())
+    return f"{low}" if low == high else f"{low}–{high}"
 
 
 def _quality_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
@@ -762,16 +915,26 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
                 legendgrouptitle_text=ATTACK_LEGEND_TITLE if position == 0 else None,
             )
         )
-    attacked_only = ATTACKED_BER_THRESHOLD if context.metric == BER_METRIC else None
+    attacked_only = report_mgr.ATTACKED_BER_THRESHOLDS if context.metric == BER_METRIC else None
     _show_chart(figure, report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC], context.metric, context.key, thresholds=attacked_only)
+    note = report_mgr.geometric_note(frame["attack"])
+    if note:
+        st.caption(note)
 
 
 def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Średni BER po atakach w funkcji PSNR osadzenia; warianty jednego algorytmu połączone linią (wąsy min–max)."""
+    """BER po atakach (równe ważenie kategorii) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach.
+
+    Warianty jednego algorytmu są połączone linią; dymek podaje też rozrzut między kategoriami ataków.
+    """
     quality_metric, robustness_metric = scenario.metrics
     x_column = f"{quality_metric}{report_mgr.MEAN_SUFFIX}"
     ordered = frame.sort_values([PLUGIN_NAME_COLUMN, x_column], key=_plugin_name_rank(frame), kind="stable")
     colors = {name: report_mgr.plugin_color(plugin) for plugin, name in zip(frame[ui.PLUGIN_COLUMN], frame[PLUGIN_NAME_COLUMN])}
+    spread = {
+        f"{robustness_metric}{suffix}": f":.{metrics.METRIC_DECIMALS[robustness_metric]}f"
+        for suffix in report_mgr.ATTACK_SPREAD_SUFFIXES
+    }
     figure = px.line(
         ordered,
         x=x_column,
@@ -780,17 +943,25 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         color_discrete_map=colors,
         markers=True,
         hover_name=SERIES_COLUMN,
-        hover_data={**_hover_data(robustness_metric), **_hover_data(quality_metric), PLUGIN_NAME_COLUMN: False},
-        error_x=f"{quality_metric}{WHISKER_PLUS_SUFFIX}",
-        error_x_minus=f"{quality_metric}{WHISKER_MINUS_SUFFIX}",
-        **_whisker_arguments(robustness_metric),
+        hover_data={
+            **_hover_data(robustness_metric, confidence_whiskers=True),
+            **_hover_data(quality_metric, confidence_whiskers=True),
+            **spread,
+            report_mgr.ATTACK_COUNT_COLUMN: True,
+            PLUGIN_NAME_COLUMN: False,
+        },
+        error_x=f"{quality_metric}{CI_PLUS_SUFFIX}",
+        error_x_minus=f"{quality_metric}{CI_MINUS_SUFFIX}",
+        error_y=f"{robustness_metric}{CI_PLUS_SUFFIX}",
+        error_y_minus=f"{robustness_metric}{CI_MINUS_SUFFIX}",
     )
     figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
+    psnr_threshold = report_mgr.METRIC_THRESHOLDS[quality_metric][0]
     figure.add_vline(
-        x=metrics.PSNR_MIN_DB,
+        x=psnr_threshold.value,
         line_dash=THRESHOLD_LINE_DASH,
         line_color=THRESHOLD_LINE_COLOR,
-        annotation_text=THRESHOLDS[quality_metric][0][1],
+        annotation_text=psnr_threshold.label,
         annotation_position="top right",
     )
     _show_chart(
@@ -798,7 +969,7 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         report_mgr.METRIC_AXIS_TITLES[quality_metric],
         robustness_metric,
         context.key,
-        thresholds=ATTACKED_BER_THRESHOLD,
+        thresholds=report_mgr.ATTACKED_BER_THRESHOLDS,
     )
 
 
@@ -858,7 +1029,7 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
 def _ber_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
     """Mapa ciepła średniego BER: wiersze algorytmy, kolumny warianty ataku (z ``none``), skala od 0 do odczytu losowego."""
     series = list(dict.fromkeys(frame[SERIES_COLUMN]))
-    attacks = list(dict.fromkeys(frame.sort_values("attack", key=_attack_rank, kind="stable")[ATTACK_COLUMN]))
+    attacks = list(dict.fromkeys(frame.sort_values("attack", key=report_mgr.attack_rank, kind="stable")[ATTACK_COLUMN]))
     means = _matrix(frame, f"{BER_METRIC}{report_mgr.MEAN_SUFFIX}", series, attacks)
     shares = _matrix(frame, report_mgr.PASSED_SHARE_COLUMN, series, attacks)
     counts = _matrix(frame, metrics.SUMMARY_COUNT_COLUMN, series, attacks)
@@ -899,7 +1070,7 @@ def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: Ch
     _reference_mark_row(context.session, image)
     for series, points in rows.groupby(SERIES_COLUMN, sort=False):
         ui.badge_row([(str(series), "blue")])
-        records = points.sort_values("attack", key=_attack_rank, kind="stable").to_dict("records")
+        records = points.sort_values("attack", key=report_mgr.attack_rank, kind="stable").to_dict("records")
         for start in range(0, len(records), MARK_GRID_COLUMNS):
             for column, row in zip(st.columns(MARK_GRID_COLUMNS), records[start : start + MARK_GRID_COLUMNS]):
                 with column:
@@ -921,19 +1092,11 @@ def _reference_mark_row(session: Path, image: str) -> None:
 def _recovered_mark_cell(session: Path, row: Mapping[str, Any]) -> None:
     path = report_mgr.recovered_mark_path(session, row)
     if path.is_file():
-        st.image(_grid_mark(str(path), path.stat().st_mtime_ns), width="stretch")
+        st.image(ui.session_logo(path, MARK_GRID_SIZE), width="stretch")
     else:
         st.caption("Brak obrazu")
     caption = f"{row[ATTACK_COLUMN]} · BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
     st.caption(caption, help=f"{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}")
-
-
-@st.cache_data(show_spinner=False, max_entries=MARK_CACHE_ENTRIES)
-def _grid_mark(path: str, mtime_ns: int) -> np.ndarray:
-    """Odzyskane logo powiększone całkowitą krotnością do ``MARK_GRID_SIZE`` px, bez interpolacji (``gui.md`` §6)."""
-    logo = payload_mgr.load_logo(path)
-    factor = max(1, MARK_GRID_SIZE // logo.shape[0])
-    return np.repeat(np.repeat(logo, factor, axis=0), factor, axis=1)
 
 
 def _series_line(frame: pd.DataFrame, value_metric: str) -> go.Figure:
@@ -969,21 +1132,18 @@ def _trace_whiskers(frame: pd.DataFrame, metric: str) -> dict[str, Any]:
     }
 
 
-def _hover_data(metric: str) -> dict[str, Any]:
-    """Dymek punktu: ``n`` oraz min i max metryki zamiast długości wąsów."""
+def _hover_data(metric: str, confidence_whiskers: bool = False) -> dict[str, Any]:
+    """Dymek punktu (``gui.md`` §8): ``n``, 95% CI, min i max metryki zamiast długości wąsów."""
+    hidden = (CI_PLUS_SUFFIX, CI_MINUS_SUFFIX) if confidence_whiskers else (WHISKER_PLUS_SUFFIX, WHISKER_MINUS_SUFFIX)
+    number_format = f":.{metrics.METRIC_DECIMALS[metric]}f"
     return {
         metrics.SUMMARY_COUNT_COLUMN: True,
-        f"{metric}{report_mgr.MIN_SUFFIX}": True,
-        f"{metric}{report_mgr.MAX_SUFFIX}": True,
-        f"{metric}{WHISKER_PLUS_SUFFIX}": False,
-        f"{metric}{WHISKER_MINUS_SUFFIX}": False,
+        f"{metric}{report_mgr.CI_LOW_SUFFIX}": number_format,
+        f"{metric}{report_mgr.CI_HIGH_SUFFIX}": number_format,
+        f"{metric}{report_mgr.MIN_SUFFIX}": number_format,
+        f"{metric}{report_mgr.MAX_SUFFIX}": number_format,
+        **{f"{metric}{suffix}": False for suffix in hidden},
     }
-
-
-def _attack_rank(column: pd.Series) -> pd.Series:
-    """Ranga nazwy ataku: ``none`` pierwszy, potem kolejność rejestru (``report_mgr.attack_names``)."""
-    order = [metrics.NO_ATTACK, *report_mgr.attack_names(pd.DataFrame({"attack": column}))]
-    return column.map({attack: rank for rank, attack in enumerate(order)})
 
 
 def _plugin_name_rank(frame: pd.DataFrame) -> Callable[[pd.Series], pd.Series]:
@@ -1014,14 +1174,15 @@ def _show_chart(
     metric: str | None,
     key: str,
     y_title: str | None = None,
-    thresholds: Sequence[tuple[float, str]] | None = None,
+    thresholds: Sequence[report_mgr.Threshold] | None = None,
 ) -> None:
     """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics`` (``gui.md`` §8) i ``theme="streamlit"``.
 
-    Dla BER dochodzi kropkowana linia odczytu losowego ``metrics.RANDOM_GUESS_BER``; ``thresholds``
-    zastępuje domyślne progi metryki (kompromis – tylko próg BER po ataku).
+    Progi i opisy pochodzą z ``report_mgr.METRIC_THRESHOLDS`` (te same co w raporcie PDF). Dla BER dochodzi
+    kropkowana linia odczytu losowego ``report_mgr.RANDOM_GUESS_LABEL``; ``thresholds`` zastępuje domyślne
+    progi metryki (kompromis – tylko próg BER po ataku).
     """
-    for value, text in THRESHOLDS.get(metric or "", ()) if thresholds is None else thresholds:
+    for value, text in report_mgr.METRIC_THRESHOLDS.get(metric or "", ()) if thresholds is None else thresholds:
         figure.add_hline(
             y=value,
             line_dash=THRESHOLD_LINE_DASH,
@@ -1034,7 +1195,7 @@ def _show_chart(
             y=metrics.RANDOM_GUESS_BER,
             line_dash=RANDOM_GUESS_LINE_DASH,
             line_color=THRESHOLD_LINE_COLOR,
-            annotation_text=RANDOM_GUESS_TEXT,
+            annotation_text=report_mgr.RANDOM_GUESS_LABEL,
             annotation_position="top left",
         )
     figure.update_xaxes(title_text=x_title)
@@ -1066,23 +1227,15 @@ def _scenario_dataframe(frame: pd.DataFrame, table: pd.DataFrame) -> None:
         labels[report_mgr.ATTACK_LABEL_COLUMN] = frame[ATTACK_COLUMN]
     display = table.assign(**labels)
     column_config: dict[str, Any] = {
-        column: st.column_config.NumberColumn(column, format=f"%.{metrics.METRIC_DECIMALS[_metric_of(column)]}f")
+        column: st.column_config.NumberColumn(column, format=f"%.{metrics.METRIC_DECIMALS[report_mgr.metric_of_column(column)]}f")
         for column in table.columns
-        if _metric_of(column) in metrics.METRIC_DECIMALS
+        if report_mgr.metric_of_column(column) in metrics.METRIC_DECIMALS
     }
     if report_mgr.PASSED_SHARE_COLUMN in table.columns:
         column_config[report_mgr.PASSED_SHARE_COLUMN] = st.column_config.NumberColumn(
             report_mgr.PASSED_SHARE_COLUMN, format=f"%.{PASSED_SHARE_DECIMALS}f"
         )
     st.dataframe(display, hide_index=True, column_config=column_config)
-
-
-def _metric_of(column: str) -> str:
-    """Metryka kolumny tabeli scenariusza: ``ber_mean`` → ``ber``; kolumna bez przyrostka statystyki – bez zmian."""
-    for suffix in report_mgr.STATISTIC_SUFFIXES:
-        if column.endswith(suffix):
-            return column.removesuffix(suffix)
-    return column
 
 
 def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) -> None:
@@ -1159,15 +1312,8 @@ def _fpr_badges(tables: report_mgr.FprTables) -> list[ui.Badge]:
 
 
 def _with_display_series(table: pd.DataFrame) -> pd.DataFrame:
-    """Etykieta wariantu do wyświetlenia (``gui.md`` §4): nazwa algorytmu i parametry różniące warianty."""
-    return table.assign(
-        **{
-            SERIES_COLUMN: [
-                ui.plugin_label(plugin) + str(label).removeprefix(plugin)
-                for plugin, label in zip(table[ui.PLUGIN_COLUMN], table[report_mgr.PLUGIN_LABEL_COLUMN])
-            ]
-        }
-    )
+    """Etykieta wariantu do wyświetlenia (``gui.md`` §4): ``report_mgr`` podaje nazwę algorytmu i parametry różniące warianty."""
+    return table.assign(**{SERIES_COLUMN: table[report_mgr.PLUGIN_LABEL_COLUMN]})
 
 
 def _fpr_distribution_chart(rows: pd.DataFrame) -> None:
@@ -1185,7 +1331,7 @@ def _fpr_distribution_chart(rows: pd.DataFrame) -> None:
     )
     figure.update_layout(showlegend=False)
     figure.update_yaxes(range=[0.0, max(float(rows[BER_METRIC].max()), metrics.RANDOM_GUESS_BER) + FPR_AXIS_MARGIN])
-    _show_chart(figure, SERIES_AXIS_TITLE, BER_METRIC, "analysis-fpr-distribution", thresholds=ATTACKED_BER_THRESHOLD)
+    _show_chart(figure, SERIES_AXIS_TITLE, BER_METRIC, "analysis-fpr-distribution", thresholds=report_mgr.ATTACKED_BER_THRESHOLDS)
 
 
 def _fpr_curve_chart(curve: pd.DataFrame, summary: pd.DataFrame) -> None:
@@ -1223,7 +1369,7 @@ def _fpr_curve_chart(curve: pd.DataFrame, summary: pd.DataFrame) -> None:
 
 def _fpr_dataframe(text: pd.DataFrame) -> None:
     """Tabela tekstowa planu FPR (te same liczby co CLI i PDF) z nazwami algorytmów zamiast kluczy."""
-    st.dataframe(text.assign(**{ui.PLUGIN_COLUMN: ui.plugin_labels(text[ui.PLUGIN_COLUMN])}), hide_index=True)
+    st.dataframe(report_mgr.with_plugin_names(text), hide_index=True)
 
 
 def _render_summary(session: Path, results: pd.DataFrame) -> None:
@@ -1233,14 +1379,16 @@ def _render_summary(session: Path, results: pd.DataFrame) -> None:
         st.subheader("Raport zbiorczy")
         st.caption(
             f"Grupowanie po {', '.join(metrics.SUMMARY_GROUP_COLUMNS)}; w komórkach metryk średnia ± odchylenie "
-            f"standardowe próbkowe, {metrics.SUMMARY_COUNT_COLUMN} – liczba wierszy grupy (obrazów). "
-            "Te same liczby podaje CLI report."
+            f"standardowe próbkowe i {metrics.CONFIDENCE_LEVEL:.0%} przedział ufności średniej po obrazach [dolna; górna] "
+            "(t-Studenta, przycięty do dziedziny metryki; brak przy n = 1), "
+            f"{metrics.SUMMARY_COUNT_COLUMN} – liczba wierszy grupy (obrazów). Te same liczby podaje CLI report."
         )
         if summary is not None:
-            table = report_mgr.format_summary(summary)
-            table[ui.PLUGIN_COLUMN] = ui.plugin_labels(table[ui.PLUGIN_COLUMN])
+            table = report_mgr.with_plugin_names(report_mgr.format_summary(summary, line_separator=" "))
             column_config = {
-                metric: st.column_config.TextColumn(metric, help="średnia ± odchylenie standardowe")
+                metric: st.column_config.TextColumn(
+                    metric, help=f"średnia ± odchylenie standardowe [{metrics.CONFIDENCE_LEVEL:.0%} CI]"
+                )
                 for metric in metrics.SUMMARY_VALUE_COLUMNS
             }
             st.dataframe(table, hide_index=True, column_config=column_config)

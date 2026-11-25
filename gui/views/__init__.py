@@ -18,7 +18,6 @@ działa wyłącznie na ``localhost``, więc okno otwiera się na komputerze uży
 
 import functools
 import json
-import math
 import os
 import re
 import threading
@@ -44,6 +43,8 @@ UPLOADS_DIR: Path = storage_mgr.uploads_dir()
 PAYLOADS_DIR: Path = storage_mgr.WORKSPACE_DIR / "payloads"
 DEFAULT_COVER: Path = storage_mgr.PROJECT_ROOT / "src" / "example.png"
 CURRENT_SESSION_LABEL: str = storage_mgr.CURRENT_DIR_NAME
+CLI_PREFIX: str = "python -m cli.cli_app"
+"""Wywołanie CLI z korzenia repozytorium (okno „Pomoc”, odpowiednik CLI planera Analysis)."""
 SAVED_SESSION_PREFIX: str = f"{storage_mgr.SAVED_DIR_NAME}/"
 FOLDER_LABEL_SUFFIX: str = "/"
 LISTED_FOLDER_IMAGES_MAX: int = 50
@@ -426,9 +427,8 @@ def badge_row(badges: Sequence[Badge]) -> None:
 
 
 def plugin_label(key: str) -> str:
-    """Nazwa algorytmu w widokach (``gui.md`` §4): ``PLUGIN_CONFIG["name"]``; wtyczka spoza rejestru – klucz wielkimi literami."""
-    info = _plugin_registry().get(key)
-    return str(info.config["name"]) if info is not None else key.upper()
+    """Nazwa algorytmu w widokach (``gui.md`` §4): ``report_mgr.plugin_name`` – ta sama co w raporcie PDF."""
+    return report_mgr.plugin_name(key)
 
 
 def short_citation(source: Mapping[str, Any]) -> str:
@@ -571,16 +571,17 @@ def embedding_quality(cover: Path, embedded: Path) -> tuple[float, float] | None
 def reference_mark(manifest: Mapping[str, Any], image_name: str) -> tuple[np.ndarray, str]:
     """Znak wzorcowy obrazu sesji (``gui.md`` §7.4) powiększony do 512x512 px i opis jego źródła.
 
-    Tryb ``logo`` – logo z manifestu po binaryzacji profilu; tryb ``random`` – bity
-    ``payload_mgr.random_bits`` dla nazwy obrazu i ziarna, przedstawione jako obraz.
+    Wzorzec liczy ``report_mgr.reference_logo`` (ten sam co w raporcie PDF): tryb ``logo`` – logo
+    z manifestu po binaryzacji profilu; tryb ``random`` – bity dla nazwy obrazu i ziarna jako obraz.
     """
     payload = manifest["payload"]
     profile = str(manifest["profile"])
     if payload["mode"] == engine.PAYLOAD_RANDOM:
-        seed = int(payload["seed"])
-        return _random_mark(image_name, profile, seed), f"{engine.PAYLOAD_RANDOM}:seed={seed} · {image_name}"
+        mark = _reference_mark(storage_mgr.canonical_json(dict(payload)), profile, image_name, 0)
+        return mark, f"{engine.PAYLOAD_RANDOM}:seed={payload['seed']} · {image_name}"
     logo = project_path(payload["logo"])
-    return payload_logo(logo, profile), display_path(logo)
+    mark = _reference_mark(storage_mgr.canonical_json(dict(payload)), profile, image_name, logo.stat().st_mtime_ns)
+    return mark, display_path(logo)
 
 
 def export_pdf_report(session: Path, initial_name: str) -> None:
@@ -929,9 +930,8 @@ def attacked_file(embedded: Path, cascade: AttackCascade) -> Path:
 
 
 def row_cascade(row: Mapping[str, Any]) -> AttackCascade:
-    """Kaskada ataków wiersza ``results.csv`` (kolumny ``attack`` i ``attack_params``); pusta dla ``none``."""
-    names = [] if row["attack"] == metrics.NO_ATTACK else row["attack"].split(storage_mgr.CASCADE_SEPARATOR)
-    return list(zip(names, json.loads(row["attack_params"]), strict=True))
+    """Kaskada ataków wiersza ``results.csv`` (``report_mgr.row_cascade``); pusta dla ``none``."""
+    return report_mgr.row_cascade(row)
 
 
 def row_embedded_file(row: Mapping[str, Any]) -> Path:
@@ -947,9 +947,8 @@ def row_attacked_file(row: Mapping[str, Any]) -> Path:
 
 
 def extracted_file(row: Mapping[str, Any]) -> Path:
-    """Odzyskane logo w ``3_extracted/`` dla wiersza ``results.csv``."""
-    embedded_stem = storage_mgr.embedded_stem(row["image"], row["plugin"], json.loads(row["params"]))
-    return _stage_file(storage_mgr.EXTRACTED_STAGE, storage_mgr.attacked_stem(embedded_stem, row_cascade(row)))
+    """Odzyskane logo w ``3_extracted/`` bieżącej sesji dla wiersza ``results.csv`` (``report_mgr.recovered_mark_path``)."""
+    return report_mgr.recovered_mark_path(storage_mgr.current_dir(), row)
 
 
 def attack_label(row: Mapping[str, Any]) -> str:
@@ -1000,6 +999,12 @@ def format_cascade(cascade: AttackCascade) -> str:
     )
 
 
+def format_plugin_request(request: PluginRequest) -> str:
+    """Wpis listy algorytmów w składni ``--plugin`` CLI, bez spacji: ``dct:quant_scale=0.5..1.5..0.25,seed=42``."""
+    key, params = request
+    return f"{key}{engine.ATTACK_NAME_SEPARATOR}{_cli_params(params)}" if params else key
+
+
 def format_payload(payload: Mapping[str, Any]) -> str:
     """Sekcja ``payload`` manifestu: tryb i ziarno albo plik logo."""
     if payload.get("mode") == engine.PAYLOAD_RANDOM:
@@ -1008,13 +1013,8 @@ def format_payload(payload: Mapping[str, Any]) -> str:
 
 
 def format_metric(column: str, value: Any) -> str:
-    """Wartość metryki z liczbą miejsc po przecinku z ``metrics.METRIC_DECIMALS`` (jak w CLI)."""
-    number = float(value)
-    if math.isnan(number):
-        return MISSING_VALUE
-    if math.isinf(number):
-        return "∞" if number > 0 else "-∞"
-    return f"{number:.{metrics.METRIC_DECIMALS[column]}f}"
+    """Wartość metryki z liczbą miejsc po przecinku z ``metrics.METRIC_DECIMALS`` (``report_mgr.format_metric``, jak w CLI i PDF)."""
+    return report_mgr.format_metric(column, value)
 
 
 def yes_no(value: Any) -> str:
@@ -1786,9 +1786,9 @@ def payload_logo(path: Path, profile_name: str) -> np.ndarray:
     return _payload_logo(str(path), path.stat().st_mtime_ns, profile_name)
 
 
-def session_logo(path: Path) -> np.ndarray:
-    """Logo z ``3_extracted/`` powiększone do ``512x512`` px."""
-    return _session_logo(str(path), path.stat().st_mtime_ns)
+def session_logo(path: Path, size: int = MARK_DISPLAY_SIZE) -> np.ndarray:
+    """Logo z ``3_extracted/`` powiększone do ``size`` px (domyślnie ``512x512``), buforowane po czasie modyfikacji."""
+    return _session_logo(str(path), path.stat().st_mtime_ns, size)
 
 
 def logo_image(logo: np.ndarray, caption: str) -> None:
@@ -1796,10 +1796,9 @@ def logo_image(logo: np.ndarray, caption: str) -> None:
     st.image(logo, caption=caption, width=LOGO_PREVIEW_SIZE)
 
 
-def enlarge_logo(logo: np.ndarray) -> np.ndarray:
-    """Logo powiększone całkowitą krotnością (``np.repeat``) do ``512x512`` px, bez interpolacji (``gui.md`` §6)."""
-    factor = max(1, MARK_DISPLAY_SIZE // logo.shape[0])
-    return np.repeat(np.repeat(logo, factor, axis=0), factor, axis=1)
+def enlarge_logo(logo: np.ndarray, size: int = MARK_DISPLAY_SIZE) -> np.ndarray:
+    """Logo powiększone całkowitą krotnością do ``size`` px (domyślnie ``512x512``, ``report_mgr.enlarge_logo``)."""
+    return report_mgr.enlarge_logo(logo, size)
 
 
 def source_image(path: Path) -> np.ndarray:
@@ -2118,9 +2117,10 @@ def _embedding_quality(cover: str, cover_mtime_ns: int, embedded: str, embedded_
 
 
 @st.cache_data(show_spinner=False)
-def _random_mark(image_name: str, profile_name: str, seed: int) -> np.ndarray:
-    profile = payload_mgr.get_profile(profile_name)
-    return enlarge_logo(payload_mgr.bits_to_logo(payload_mgr.random_bits(image_name, profile, seed), profile))
+def _reference_mark(payload_json: str, profile_name: str, image_name: str, logo_mtime_ns: int) -> np.ndarray:
+    """Znak wzorcowy buforowany po ładunku manifestu, profilu, obrazie i czasie modyfikacji logo (0 – tryb ``random``)."""
+    manifest = {"payload": json.loads(payload_json), "profile": profile_name}
+    return enlarge_logo(report_mgr.reference_logo(manifest, image_name))
 
 
 @st.cache_data(show_spinner=False)
@@ -2131,8 +2131,8 @@ def _payload_logo(path: str, mtime_ns: int, profile_name: str) -> np.ndarray:
 
 
 @st.cache_data(show_spinner=False)
-def _session_logo(path: str, mtime_ns: int) -> np.ndarray:
-    return enlarge_logo(payload_mgr.load_logo(path))
+def _session_logo(path: str, mtime_ns: int, size: int) -> np.ndarray:
+    return enlarge_logo(payload_mgr.load_logo(path), size)
 
 
 @st.cache_data(show_spinner=False)
@@ -2619,8 +2619,9 @@ def _plugin_registry() -> dict[str, engine.PluginInfo]:
 
 
 def refresh_plugin_registry() -> None:
-    """Czyści pamięć rejestru wtyczek po wczytaniu lub usunięciu wtyczki użytkownika (``engine.install_plugin``)."""
+    """Czyści pamięć rejestru wtyczek i nazw algorytmów po wczytaniu lub usunięciu wtyczki użytkownika (``engine.install_plugin``)."""
     _plugin_registry.clear()
+    report_mgr.refresh_plugin_names()
 
 
 def _plugin_schema(key: str) -> Mapping[str, Mapping[str, Any]]:

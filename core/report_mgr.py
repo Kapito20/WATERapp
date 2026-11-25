@@ -1,19 +1,23 @@
 """Scenariusze analizy wyników i raport PDF sesji.
 
-Specyfikacja: ``02_ARCHITECTURE.md`` §3 (raport zbiorczy, raport PDF) oraz ``agents/prompts/gui.md`` §8
-(scenariusze). ``select_results`` zawęża wyniki do wybranej konfiguracji wykresów (warianty wtyczek
-i ataki), ``detect_scenarios`` wykrywa scenariusze w ``results.csv``, ``scenario_table`` podaje
-wartości wykresu według reguły grupowania raportu zbiorczego (``metrics.summarize_results`` ze
-statystykami min i max), ``fpr_tables`` – wartości kafelka planu analizy FPR z ``fpr_results.csv``
-(cel 9), a ``export_pdf`` składa raport PDF dowolnego slotu sesji (``matplotlib`` bez ``pyplot``).
-Moduł wyłącznie czyta sesję.
+Specyfikacja: ``02_ARCHITECTURE.md`` §3 (raport zbiorczy, zestawienie dwóch sesji, raport PDF) oraz
+``agents/prompts/gui.md`` §8 (scenariusze). ``select_results`` zawęża wyniki do wybranej konfiguracji
+wykresów (warianty wtyczek i ataki), ``detect_scenarios`` wykrywa scenariusze w ``results.csv``,
+``scenario_table`` podaje wartości wykresu według reguły grupowania raportu zbiorczego
+(``metrics.summarize_results`` z 95% CI oraz statystykami min i max), ``fpr_tables`` – wartości kafelka
+planu analizy FPR z ``fpr_results.csv`` (cel 9), ``compare_sessions`` – zestawienie dwóch sesji
+(np. Profil A vs B), a ``export_pdf`` składa raport PDF dowolnego slotu sesji (``matplotlib`` bez
+``pyplot``). Moduł jest jedynym źródłem progów, kolejności ataków, nazw algorytmów, etykiet i
+formatowania liczb dla CLI, PDF i zakładki Analysis. Moduł wyłącznie czyta sesję.
 
 Koszt czasowy liczony jest z wierszy ``attack = none``: każde osadzenie występuje w nich
 dokładnie raz, a w wierszach z atakiem ten sam czas ``embed()`` jest powtórzony. Wąsy wykresów
 obejmują zakres min–max po obrazach: BER nie schodzi poniżej 0, więc wąsy ±σ wychodziłyby
-poza dziedzinę metryki.
+poza dziedzinę metryki. Wyjątkiem jest kompromis niewidoczność–odporność: wąsy to 95% CI
+po obrazach, a BER jest równo ważony po kategoriach ataków (decyzja użytkownika 2026-11-25).
 """
 
+import functools
 import io
 import json
 import math
@@ -22,7 +26,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib
 import numpy as np
@@ -84,14 +88,45 @@ ATTACK_LABEL_COLUMN: str = "attack_label"
 IMAGE_COLUMN: str = "image"
 MEAN_SUFFIX: str = "_mean"
 STD_SUFFIX: str = "_std"
+CI_LOW_SUFFIX: str = f"_{metrics.CI_LOW}"
+CI_HIGH_SUFFIX: str = f"_{metrics.CI_HIGH}"
 MIN_SUFFIX: str = "_min"
 MAX_SUFFIX: str = "_max"
-STATISTIC_SUFFIXES: tuple[str, ...] = (MEAN_SUFFIX, STD_SUFFIX, MIN_SUFFIX, MAX_SUFFIX)
+STATISTIC_SUFFIXES: tuple[str, ...] = (MEAN_SUFFIX, STD_SUFFIX, CI_LOW_SUFFIX, CI_HIGH_SUFFIX, MIN_SUFFIX, MAX_SUFFIX)
 SCENARIO_STATISTICS: tuple[str, ...] = (*metrics.SUMMARY_STATISTICS, *metrics.RANGE_STATISTICS)
+ATTACK_STD_SUFFIX: str = "_attack_std"
+ATTACK_MIN_SUFFIX: str = "_attack_min"
+ATTACK_MAX_SUFFIX: str = "_attack_max"
+ATTACK_SPREAD_SUFFIXES: tuple[str, ...] = (ATTACK_STD_SUFFIX, ATTACK_MIN_SUFFIX, ATTACK_MAX_SUFFIX)
+"""Rozrzut średnich kategorii ataków w tabeli kompromisu (odchylenie, najlepsza i najgorsza kategoria)."""
+ATTACK_COUNT_COLUMN: str = "n_attacks"
 SERIES_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payload")
 """Kolumny grupujące bez ataku: wariant wtyczki w sesji (profil i ładunek są stałe w sesji)."""
-POOLED_ATTACK: str = "*"
 MISSING_VALUE: str = "—"
+CELL_LINE_SEPARATOR: str = "\n"
+"""Druga linia komórki tekstowej (95% CI raportu zbiorczego, różnica zestawienia sesji) w CLI i PDF."""
+
+ROBUSTNESS_METRIC_NAMES: Mapping[str, str] = MappingProxyType({"ber": "BER", "ncc": "NCC"})
+GEOMETRIC_ATTACKS: tuple[str, ...] = ("rotation", "scaling", "cropping")
+"""Ataki geometryczne: ich ``attack_psnr`` obejmuje przesunięcie treści (``03_TOOLS_AND_ENV.md`` §3.1)."""
+
+COMPARISON_KEY_COLUMNS: tuple[str, ...] = ("plugin", "params")
+"""Wariant wtyczki zestawienia dwóch sesji: profil i ładunek należą do sesji, więc nie łączą wierszy."""
+FIRST_SUFFIX: str = "_1"
+SECOND_SUFFIX: str = "_2"
+DELTA_SUFFIX: str = "_delta"
+COMPARISON_OVERVIEW_METRICS: tuple[str, ...] = ("capacity_bits", "bpp", "psnr_mean", "ber_mean")
+COMPARISON_INTERVAL_METRICS: tuple[str, ...] = ("psnr", "ber")
+COMPARISON_ATTACK_METRICS: tuple[str, ...] = ("ber_mean", "ncc_mean")
+COMPARISON_DECIMALS: Mapping[str, int] = MappingProxyType(
+    {"capacity_bits": 0, "bpp": METRIC_DECIMALS["bpp"], **{f"{metric}{MEAN_SUFFIX}": METRIC_DECIMALS[metric] for metric in ("psnr", "ber", "ncc")}}
+)
+COMPARISON_LEGEND: str = (
+    "W komórkach: sesja 1 → sesja 2 i w drugiej linii Δ = sesja 2 − sesja 1; „—” bez linii Δ – wariant albo atak tylko w jednej sesji. "
+    "psnr_mean – PSNR osadzenia (none); ber_mean w tabeli algorytmów – BER po atakach równo ważony po kategoriach ataków "
+    "(jak na wykresie kompromisu), w tabeli ataków – średni BER wariantu ataku; n – liczba obrazów."
+)
+TITLE_COMPARISON: str = "Zestawienie sesji"
 
 FPR_TAU_COLUMN: str = "tau"
 BINOMIAL_FPR_COLUMN: str = "binomial_fpr"
@@ -160,6 +195,7 @@ ATTACK_MARKERS: tuple[str, ...] = ("o", "s", "^", "D", "v", "P", "X", "*", "h", 
 THRESHOLD_LINE_STYLE: Mapping[str, Any] = MappingProxyType({"linestyle": "--", "color": "gray", "linewidth": 0.8})
 RANDOM_GUESS_LINE_STYLE: Mapping[str, Any] = MappingProxyType({"linestyle": ":", "color": "dimgray", "linewidth": 1.2})
 RANDOM_GUESS_LABEL: str = f"odczyt losowy (BER = {metrics.RANDOM_GUESS_BER})"
+SERIES_AXIS_TITLE: str = "Algorytm"
 
 METRIC_AXIS_TITLES: Mapping[str, str] = MappingProxyType(
     {
@@ -173,14 +209,30 @@ METRIC_AXIS_TITLES: Mapping[str, str] = MappingProxyType(
         "extract_time_s": "Czas extract() [s]",
     }
 )
-METRIC_THRESHOLDS: Mapping[str, tuple[float, ...]] = MappingProxyType(
+
+
+class Threshold(NamedTuple):
+    """Próg ``passed`` na wykresie (``gui.md`` §8): wartość ze stałych ``core.metrics`` i opis linii."""
+
+    value: float
+    label: str
+
+
+METRIC_THRESHOLDS: Mapping[str, tuple[Threshold, ...]] = MappingProxyType(
     {
-        "psnr": (metrics.PSNR_MIN_DB,),
-        "ssim": (metrics.SSIM_MIN,),
-        "ber": (metrics.BER_MAX_ATTACKED, metrics.BER_MAX_UNATTACKED),
-        "ncc": (metrics.NCC_MIN,),
+        "psnr": (Threshold(metrics.PSNR_MIN_DB, f"PSNR ≥ {metrics.PSNR_MIN_DB} dB"),),
+        "ssim": (Threshold(metrics.SSIM_MIN, f"SSIM ≥ {metrics.SSIM_MIN}"),),
+        "ber": (
+            Threshold(metrics.BER_MAX_ATTACKED, f"BER ≤ {metrics.BER_MAX_ATTACKED} (po ataku)"),
+            Threshold(metrics.BER_MAX_UNATTACKED, f"BER ≤ {metrics.BER_MAX_UNATTACKED} ({NO_ATTACK})"),
+        ),
+        "ncc": (Threshold(metrics.NCC_MIN, f"NCC ≥ {metrics.NCC_MIN}"),),
     }
 )
+"""Linie progów wykresów raportu PDF i zakładki Analysis (te same wartości i opisy)."""
+ATTACKED_BER_THRESHOLDS: tuple[Threshold, ...] = METRIC_THRESHOLDS["ber"][:1]
+"""Próg BER po ataku – jedyny próg BER wykresów z samymi wierszami z atakiem (degradacja, kompromis, FPR)."""
+THRESHOLD_LABEL_SIZE: float = 6.0
 
 A4_PORTRAIT: tuple[float, float] = (8.27, 11.69)
 A4_LANDSCAPE: tuple[float, float] = (11.69, 8.27)
@@ -189,6 +241,8 @@ PDF_RC_PARAMS: Mapping[str, Any] = MappingProxyType(
     {"font.family": "DejaVu Sans", "font.size": 8, "pdf.fonttype": 42, "axes.unicode_minus": True}
 )
 FOOTER_HEIGHT: float = 0.03
+NOTE_HEIGHT: float = 0.05
+NOTE_WRAP: int = 160
 
 TEXT_MARGIN: float = 0.07
 TEXT_TOP: float = 0.93
@@ -209,24 +263,25 @@ SUMMARY_CHAR_WIDTH_PT: float = 3.5
 SUMMARY_TABLE_BOX: tuple[float, float, float, float] = (0.03, 0.06, 0.94, 0.86)
 SUMMARY_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
     {
-        "plugin": 0.045,
-        "params": 0.12,
+        "plugin": 0.05,
+        "params": 0.1,
         "profile": 0.03,
         "payload": 0.065,
         "attack": 0.06,
-        "attack_params": 0.1,
+        "attack_params": 0.083,
         SUMMARY_COUNT_COLUMN: 0.02,
-        "psnr": 0.07,
-        "ssim": 0.07,
-        "attack_psnr": 0.07,
-        "attack_ssim": 0.07,
-        "ber": 0.07,
-        "ncc": 0.07,
-        "embed_time_s": 0.07,
-        "extract_time_s": 0.07,
+        "psnr": 0.074,
+        "ssim": 0.074,
+        "attack_psnr": 0.074,
+        "attack_ssim": 0.074,
+        "ber": 0.074,
+        "ncc": 0.074,
+        "embed_time_s": 0.074,
+        "extract_time_s": 0.074,
     }
 )
-"""Szerokość kolumny tabeli raportu zbiorczego jako ułamek szerokości tabeli (suma 1)."""
+"""Szerokość kolumny tabeli raportu zbiorczego jako ułamek szerokości tabeli (suma 1); kolumna metryki mieści
+w jednej linii przedział ``[0.0000; 0.1371]``."""
 
 FPR_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
     {
@@ -320,7 +375,7 @@ def detect_scenarios(results: pd.DataFrame) -> list[Scenario]:
     """
     if results.empty:
         return []
-    attacks = _ordered_attacks(results["attack"].unique())
+    attacks = ordered_attacks(results["attack"].unique())
     attacked = [attack for attack in attacks if attack != NO_ATTACK]
     has_baseline = NO_ATTACK in attacks
     scenarios: list[Scenario] = []
@@ -400,21 +455,103 @@ def series_keys(results: pd.DataFrame) -> list[SeriesKey]:
 
 
 def series_labels(results: pd.DataFrame) -> dict[SeriesKey, str]:
-    """Etykieta wariantu wtyczki: klucz, a przy kilku wariantach także parametry różniące warianty."""
+    """Etykieta wariantu wtyczki: nazwa algorytmu, a przy kilku wariantach także parametry różniące warianty."""
     return _plugin_labels(results)
 
 
 def attack_names(results: pd.DataFrame) -> list[str]:
     """Nazwy ataków wyników poza ``none`` w kolejności rejestru (kaskady na końcu)."""
-    return [attack for attack in _ordered_attacks(results["attack"].unique()) if attack != NO_ATTACK]
+    return [attack for attack in ordered_attacks(results["attack"].unique()) if attack != NO_ATTACK]
+
+
+def ordered_attacks(attacks: Iterable[str]) -> list[str]:
+    """Nazwy ataków bez powtórzeń: ``none``, potem kolejność rejestru ``attack_mgr``; kaskady i nieznane na końcu, alfabetycznie."""
+    names = [NO_ATTACK, *attack_mgr.attack_names()]
+    return sorted(set(attacks), key=lambda attack: (names.index(attack), "") if attack in names else (len(names), attack))
+
+
+def attack_rank(column: pd.Series) -> pd.Series:
+    """Ranga nazwy ataku według ``ordered_attacks`` – klucz ``sort_values(key=…)`` kolumny ``attack``."""
+    ranks = {attack: rank for rank, attack in enumerate(ordered_attacks(column.unique()))}
+    return column.map(ranks)
+
+
+def row_cascade(row: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Kaskada ataków wiersza ``results.csv`` (kolumny ``attack`` i ``attack_params``); pusta dla ``none``."""
+    return _cascade(str(row["attack"]), str(row["attack_params"]))
+
+
+def plugin_name(key: str) -> str:
+    """Nazwa algorytmu do wyświetlenia (``gui.md`` §4): ``PLUGIN_CONFIG["name"]``; wtyczka spoza rejestru – klucz wielkimi literami."""
+    return _registry_names(tuple(engine.plugin_keys())).get(key, key.upper())
+
+
+def refresh_plugin_names() -> None:
+    """Czyści pamięć nazw algorytmów (po wczytaniu, zastąpieniu lub usunięciu wtyczki użytkownika)."""
+    _registry_names.cache_clear()
+
+
+def scenario_title(scenario: Scenario, robustness_metric: str | None = None) -> str:
+    """Tytuł kafelka scenariusza; przebieg parametru ataku nazywa wybraną metrykę odporności (``None`` – BER i NCC jak w PDF)."""
+    if scenario.kind != SCENARIO_ATTACK_PARAM or robustness_metric is None:
+        return scenario.title
+    return _attack_param_title(
+        str(scenario.plugin), str(scenario.attack), str(scenario.param), scenario.fixed_params, (robustness_metric,)
+    )
+
+
+def geometric_note(attacks: Iterable[str]) -> str:
+    """Zastrzeżenie wykresu odporności a degradacji obrazu po ataku; pusty napis, gdy wśród ataków nie ma geometrycznych.
+
+    Ataki geometryczne (``GEOMETRIC_ATTACKS``, także jako krok kaskady) przesuwają treść obrazu, więc ich PSNR
+    po ataku nie jest porównywalny z PSNR po ataku sygnałowym (``03_TOOLS_AND_ENV.md`` §3.1).
+    """
+    steps = {step for attack in attacks for step in str(attack).split(storage_mgr.CASCADE_SEPARATOR)}
+    present = [attack for attack in GEOMETRIC_ATTACKS if attack in steps]
+    if not present:
+        return ""
+    return (
+        f"Zastrzeżenie: PSNR po ataku geometrycznym ({', '.join(present)}) porównuje piksele w tych samych współrzędnych, "
+        "więc obejmuje także przesunięcie treści (utratę synchronizacji), a nie tylko degradację widoczną dla oka. "
+        "Porównuj punkty w obrębie jednego rodzaju ataku, nie między atakami geometrycznymi i sygnałowymi "
+        "(03_TOOLS_AND_ENV.md §3.1)."
+    )
 
 
 def whiskers(table: pd.DataFrame, metric: str) -> tuple[pd.Series, pd.Series]:
     """Długości wąsów min–max metryki tabeli scenariusza: (średnia − min, max − średnia); brak wartości → 0."""
-    mean = table[f"{metric}{MEAN_SUFFIX}"].astype(float)
-    lower = (mean - table[f"{metric}{MIN_SUFFIX}"].astype(float)).fillna(0.0)
-    upper = (table[f"{metric}{MAX_SUFFIX}"].astype(float) - mean).fillna(0.0)
-    return lower, upper
+    return _whisker_lengths(table, metric, MIN_SUFFIX, MAX_SUFFIX)
+
+
+def confidence_whiskers(table: pd.DataFrame, metric: str) -> tuple[pd.Series, pd.Series]:
+    """Długości wąsów 95% CI (wykres kompromisu): (średnia − dolna granica, górna granica − średnia); brak CI → 0."""
+    return _whisker_lengths(table, metric, CI_LOW_SUFFIX, CI_HIGH_SUFFIX)
+
+
+def metric_of_column(column: str) -> str:
+    """Metryka kolumny tabeli scenariusza (``ber_ci_low`` → ``ber``, ``ber_attack_std`` → ``ber``); inna kolumna – bez zmian."""
+    for suffix in (*ATTACK_SPREAD_SUFFIXES, *STATISTIC_SUFFIXES):
+        if column.endswith(suffix):
+            return column.removesuffix(suffix)
+    return column
+
+
+def enlarge_logo(logo: np.ndarray, size: int) -> np.ndarray:
+    """Logo binarne powiększone całkowitą krotnością (``np.repeat``) do około ``size`` px, bez interpolacji (``gui.md`` §6)."""
+    factor = max(1, size // logo.shape[0])
+    return np.repeat(np.repeat(logo, factor, axis=0), factor, axis=1)
+
+
+def reference_logo(manifest: Mapping[str, Any], image_name: str) -> np.ndarray:
+    """Znak wzorcowy obrazu sesji w rozmiarze profilu: logo po binaryzacji albo bity trybu ``random`` jako obraz.
+
+    Raises:
+        OSError: Brak pliku logo z manifestu.
+        ValueError: Uszkodzone logo albo nieznany profil lub tryb ładunku.
+    """
+    profile = payload_mgr.get_profile(str(manifest["profile"]))
+    bits = engine.PayloadSpec(**manifest["payload"]).bits(image_name, profile)
+    return payload_mgr.bits_to_logo(bits, profile)
 
 
 def has_values(table: pd.DataFrame, column: str) -> bool:
@@ -427,8 +564,82 @@ def has_values(table: pd.DataFrame, column: str) -> bool:
 def recovered_mark_path(session: Path, row: Mapping[str, Any]) -> Path:
     """Odzyskane logo ``3_extracted/`` sesji ``session`` dla wiersza ``results.csv`` (albo tabeli znaków)."""
     embedded = storage_mgr.embedded_stem(row["image"], row["plugin"], json.loads(row["params"]))
-    stem = storage_mgr.attacked_stem(embedded, _row_cascade(row["attack"], row["attack_params"]))
+    stem = storage_mgr.attacked_stem(embedded, row_cascade(row))
     return Path(session) / storage_mgr.EXTRACTED_STAGE / f"{stem}{storage_mgr.IMAGE_SUFFIX}"
+
+
+@dataclass(frozen=True)
+class SessionComparison:
+    """Zestawienie dwóch sesji (szablon 5 planera, ``report --compare``; ``02_ARCHITECTURE.md`` §3).
+
+    ``overview`` – wiersz na wariant wtyczki (``COMPARISON_KEY_COLUMNS``): ``capacity_bits``, ``bpp``,
+    ``psnr_mean`` osadzenia i ``ber_mean`` po atakach równo ważony po kategoriach (jak wykres kompromisu),
+    z granicami 95% CI PSNR i BER oraz ``n``; ``attacks`` – wiersz na wariant wtyczki × wariant ataku
+    (z ``none``): ``ber_mean``, ``ncc_mean`` i ``n``. Kolumna ``<miara>_1`` należy do sesji 1, ``_2`` –
+    do sesji 2, ``_delta`` = sesja 2 − sesja 1; wariant obecny tylko w jednej sesji ma ``NaN`` po drugiej stronie.
+    """
+
+    overview: pd.DataFrame
+    attacks: pd.DataFrame
+
+
+def compare_sessions(first: pd.DataFrame, second: pd.DataFrame) -> SessionComparison:
+    """Zestawienie wyników dwóch sesji o tym samym zbiorze obrazów, np. Profil A vs Profil B.
+
+    Args:
+        first: Wiersze ``results.csv`` sesji 1.
+        second: Wiersze ``results.csv`` sesji 2.
+
+    Raises:
+        ValueError: Pusta sesja albo różne zbiory obrazów (zestawienie porównuje te same nośniki).
+    """
+    if first.empty or second.empty:
+        raise ValueError("Zestawienie wymaga wyników (results.csv) w obu sesjach.")
+    first_images, second_images = set(first[IMAGE_COLUMN]), set(second[IMAGE_COLUMN])
+    if first_images != second_images:
+        raise ValueError(
+            "Sesje mają różne zbiory obrazów – zestawienie porównuje te same nośniki: "
+            f"tylko w sesji 1: {sorted(first_images - second_images) or MISSING_VALUE}; "
+            f"tylko w sesji 2: {sorted(second_images - first_images) or MISSING_VALUE}."
+        )
+    labels = _plugin_labels(pd.concat([first, second], ignore_index=True))
+    overview = _paired(
+        _comparison_overview(first), _comparison_overview(second), COMPARISON_KEY_COLUMNS, COMPARISON_OVERVIEW_METRICS
+    )
+    attack_keys = (*COMPARISON_KEY_COLUMNS, "attack", "attack_params")
+    attacks = _paired(_comparison_attacks(first), _comparison_attacks(second), attack_keys, COMPARISON_ATTACK_METRICS)
+    overview[PLUGIN_LABEL_COLUMN] = [labels[key] for key in zip(overview["plugin"], overview["params"])]
+    attacks[PLUGIN_LABEL_COLUMN] = [labels[key] for key in zip(attacks["plugin"], attacks["params"])]
+    attacks[ATTACK_LABEL_COLUMN] = [attack_label(attack, params) for attack, params in zip(attacks["attack"], attacks["attack_params"])]
+    return SessionComparison(_sorted(overview, COMPARISON_KEY_COLUMNS), _sorted(attacks, attack_keys))
+
+
+def format_comparison(table: pd.DataFrame, measures: Sequence[str], line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
+    """Tabela zestawienia jako tekst (CLI i GUI): kolumny kluczy, ``n`` i miary w postaci „sesja 1 → sesja 2” + „Δ …”.
+
+    Args:
+        table: ``SessionComparison.overview`` albo ``SessionComparison.attacks``.
+        measures: Miary tabeli (``COMPARISON_OVERVIEW_METRICS`` albo ``COMPARISON_ATTACK_METRICS``).
+        line_separator: Separator linii komórki: nowa linia w CLI, spacja w GUI.
+    """
+    keys = [column for column in (*COMPARISON_KEY_COLUMNS, "attack", "attack_params") if column in table.columns]
+    text = table[keys].astype(str)
+    text[SUMMARY_COUNT_COLUMN] = [
+        f"{_format_count(first)} → {_format_count(second)}"
+        for first, second in zip(table[f"{SUMMARY_COUNT_COLUMN}{FIRST_SUFFIX}"], table[f"{SUMMARY_COUNT_COLUMN}{SECOND_SUFFIX}"])
+    ]
+    for measure in measures:
+        decimals = COMPARISON_DECIMALS[measure]
+        cells = zip(table[f"{measure}{FIRST_SUFFIX}"], table[f"{measure}{SECOND_SUFFIX}"], table[f"{measure}{DELTA_SUFFIX}"])
+        text[measure] = [
+            _with_second_line(
+                f"{format_number(first, decimals)} → {format_number(second, decimals)}",
+                "" if pd.isna(delta) else f"Δ {_format_signed(delta, decimals)}",
+                line_separator,
+            )
+            for first, second, delta in cells
+        ]
+    return text.reset_index(drop=True)
 
 
 def fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None = None) -> FprTables:
@@ -539,20 +750,53 @@ def export_pdf(session: str | Path) -> bytes:
     return buffer.getvalue()
 
 
-def format_summary(summary: pd.DataFrame) -> pd.DataFrame:
-    """Raport zbiorczy jako tekst (CLI i PDF): kolumny grupujące, ``n`` i „średnia ± odchylenie” metryk."""
+def format_summary(summary: pd.DataFrame, line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
+    """Raport zbiorczy jako tekst (CLI, PDF i GUI): kolumny grupujące, ``n`` i komórka metryki.
+
+    Komórka metryki to „średnia ± odchylenie”, a po ``line_separator`` (nowa linia w CLI i PDF,
+    spacja w GUI) 95% CI „[dolna; górna]”; bez przedziału (``n = 1``, metryka pusta) – sama pierwsza linia.
+    """
     text = summary[list(SUMMARY_GROUP_COLUMNS)].astype(str)
     text[SUMMARY_COUNT_COLUMN] = summary[SUMMARY_COUNT_COLUMN].astype(str)
     for metric in SUMMARY_VALUE_COLUMNS:
-        pairs = zip(summary[f"{metric}{MEAN_SUFFIX}"], summary[f"{metric}{STD_SUFFIX}"])
-        text[metric] = [format_mean_std(metric, mean, std) for mean, std in pairs]
+        cells = zip(
+            summary[f"{metric}{MEAN_SUFFIX}"],
+            summary[f"{metric}{STD_SUFFIX}"],
+            summary[f"{metric}{CI_LOW_SUFFIX}"],
+            summary[f"{metric}{CI_HIGH_SUFFIX}"],
+        )
+        text[metric] = [
+            _with_second_line(format_mean_std(metric, mean, std), format_confidence_interval(metric, low, high), line_separator)
+            for mean, std, low, high in cells
+        ]
     return text.reset_index(drop=True)
+
+
+def with_plugin_names(table: pd.DataFrame) -> pd.DataFrame:
+    """Kopia tabeli do wyświetlenia z nazwą algorytmu (``plugin_name``) w kolumnie ``plugin`` – PDF i GUI.
+
+    CLI pokazuje klucze, bo klucz to składnia opcji ``--plugin`` (``gui.md`` §4).
+    """
+    return table.assign(plugin=[plugin_name(str(key)) for key in table["plugin"]])
 
 
 def format_mean_std(metric: str, mean: Any, std: Any) -> str:
     """Komórka „średnia ± odchylenie” z liczbą miejsc po przecinku z ``METRIC_DECIMALS``."""
     decimals = METRIC_DECIMALS[metric]
     return f"{format_number(mean, decimals)} ± {format_number(std, decimals)}"
+
+
+def format_confidence_interval(metric: str, low: Any, high: Any) -> str:
+    """95% CI „[dolna; górna]” z liczbą miejsc z ``METRIC_DECIMALS``; brak przedziału (``NaN``) – pusty napis."""
+    if pd.isna(low) or pd.isna(high):
+        return ""
+    decimals = METRIC_DECIMALS[metric]
+    return f"[{format_number(low, decimals)}; {format_number(high, decimals)}]"
+
+
+def format_metric(metric: str, value: Any) -> str:
+    """Wartość metryki z liczbą miejsc po przecinku z ``METRIC_DECIMALS`` (CLI, PDF i GUI)."""
+    return format_number(value, METRIC_DECIMALS[metric])
 
 
 def format_number(value: Any, decimals: int) -> str:
@@ -569,7 +813,7 @@ def attack_label(attack: str, attack_params: str) -> str:
     """Etykieta wariantu ataku: ``none``, ``jpeg(quality=50)``, ``jpeg(quality=50) + median(kernel=3)``."""
     if attack == NO_ATTACK:
         return NO_ATTACK
-    return " + ".join(f"{name}({_format_params(params)})" for name, params in _row_cascade(attack, attack_params))
+    return " + ".join(f"{name}({_format_params(params)})" for name, params in _cascade(attack, attack_params))
 
 
 def plugin_order(plugins: Iterable[str]) -> list[str]:
@@ -595,7 +839,7 @@ def _attack_param_scenarios(results: pd.DataFrame, attacked: Sequence[str]) -> l
         for param in attack_mgr.ATTACKS[attack].defaults:
             for plugin in plugin_order(rows["plugin"]):
                 for fixed in _sweep_groups(step_params[rows["plugin"] == plugin], param):
-                    title = f"Odporność w funkcji {attack}.{param} – {plugin}{_fixed_suffix(fixed)}"
+                    title = _attack_param_title(plugin, attack, param, fixed, tuple(ROBUSTNESS_METRIC_NAMES))
                     scenarios.append(Scenario(SCENARIO_ATTACK_PARAM, title, plugin, attack, param, fixed))
     return scenarios
 
@@ -607,9 +851,15 @@ def _plugin_param_scenarios(results: pd.DataFrame) -> list[Scenario]:
         param_names = list(dict.fromkeys(name for params in variants for name in params))
         for param in param_names:
             for fixed in _sweep_groups(variants, param):
-                title = f"PSNR, SSIM, BER i NCC w funkcji {plugin}.{param}{_fixed_suffix(fixed)}"
+                title = f"PSNR, SSIM, BER i NCC w funkcji {param} – {plugin_name(plugin)}{_fixed_suffix(fixed)}"
                 scenarios.append(Scenario(SCENARIO_PLUGIN_PARAM, title, plugin, None, param, fixed))
     return scenarios
+
+
+def _attack_param_title(plugin: str, attack: str, param: str, fixed: str, robustness_metrics: Sequence[str]) -> str:
+    """Tytuł przebiegu parametru ataku (``gui.md`` §8): metryki odporności, PSNR po ataku i nazwa algorytmu."""
+    names = [ROBUSTNESS_METRIC_NAMES[metric] for metric in robustness_metrics]
+    return f"{', '.join(names)} i PSNR po ataku w funkcji {attack}.{param} – {plugin_name(plugin)}{_fixed_suffix(fixed)}"
 
 
 def _sweep_groups(param_sets: Iterable[Mapping[str, Any]], param: str) -> list[str]:
@@ -635,10 +885,10 @@ def _has_attack_quality(results: pd.DataFrame) -> bool:
     return has_values(results[results["attack"] != NO_ATTACK], "attack_psnr")
 
 
-def _row_cascade(attack: str, attack_params: str) -> list[tuple[str, dict[str, Any]]]:
+def _cascade(attack: str, attack_params: str) -> list[tuple[str, dict[str, Any]]]:
     if attack == NO_ATTACK:
         return []
-    return list(zip(attack.split(storage_mgr.CASCADE_SEPARATOR), json.loads(attack_params)))
+    return list(zip(attack.split(storage_mgr.CASCADE_SEPARATOR), json.loads(attack_params), strict=True))
 
 
 def _baseline_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
@@ -654,26 +904,74 @@ def _degradation_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFram
 
 
 def _tradeoff_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
-    """PSNR osadzenia (wiersze ``none``) i BER po wszystkich atakach wariantu wtyczki.
+    """PSNR osadzenia (wiersze ``none``) i BER po atakach równo ważony po kategoriach ataków.
 
-    Wiersze z atakiem dostają wspólną etykietę ataku ``POOLED_ATTACK``, więc reguła
-    grupowania raportu zbiorczego łączy je w jedną grupę na wariant wtyczki.
+    Jeden wiersz na wariant wtyczki (``SERIES_COLUMNS``). Kolumny PSNR to statystyki po obrazach
+    wierszy ``none``, kolumny BER – ``_equal_weight_robustness``: ``n`` to liczba obrazów,
+    ``n_attacks`` – liczba kategorii ataków.
     """
     quality_metric, robustness_metric = scenario.metrics
-    columns = [*SERIES_COLUMNS, PLUGIN_LABEL_COLUMN, *_metric_columns(scenario.metrics), SUMMARY_COUNT_COLUMN]
+    columns = [
+        *SERIES_COLUMNS,
+        PLUGIN_LABEL_COLUMN,
+        *_metric_columns(scenario.metrics),
+        *_attack_spread_columns(robustness_metric),
+        SUMMARY_COUNT_COLUMN,
+        ATTACK_COUNT_COLUMN,
+    ]
     baseline = results[results["attack"] == NO_ATTACK]
     attacked = results[results["attack"] != NO_ATTACK]
     if baseline.empty or attacked.empty:
         return pd.DataFrame(columns=columns)
     quality = metrics.summarize_results(baseline, SCENARIO_STATISTICS)[[*SERIES_COLUMNS, *_metric_columns((quality_metric,))]]
-    pooled = attacked.assign(attack=POOLED_ATTACK, attack_params=POOLED_ATTACK)
-    robustness = metrics.summarize_results(pooled, SCENARIO_STATISTICS)[
-        [*SERIES_COLUMNS, *_metric_columns((robustness_metric,)), SUMMARY_COUNT_COLUMN]
-    ]
-    table = quality.merge(robustness, on=list(SERIES_COLUMNS), how="inner")
+    table = quality.merge(_equal_weight_robustness(attacked, robustness_metric), on=list(SERIES_COLUMNS), how="inner")
     labels = _plugin_labels(results)
     table[PLUGIN_LABEL_COLUMN] = [labels[(plugin, params)] for plugin, params in zip(table["plugin"], table["params"])]
     return _sorted(table, ("plugin", "params"))[columns]
+
+
+def _equal_weight_robustness(attacked: pd.DataFrame, metric: str) -> pd.DataFrame:
+    """Metryka odporności wariantu wtyczki z równym ważeniem kategorii ataków (``02_ARCHITECTURE.md`` §3).
+
+    Kategoria to nazwa ataku (kaskada – jedna nazwa z ``+``), więc 10 wariantów ``jpeg.quality``
+    waży tyle co jeden wariant ``median``. ``<metryka>_mean`` – średnia po kategoriach średnich
+    kategorii ``m_c`` (po obrazach i wariantach ataku). Dyspersja międzyobrazowa (``_std``, 95% CI,
+    ``_min``, ``_max``, ``n``) dotyczy wyniku obrazu ``B_i`` – średniej po kategoriach średnich obrazu
+    w obrębie kategorii; przy komplecie wariantów dla każdego obrazu średnia ``B_i`` równa się
+    ``<metryka>_mean``. Dyspersja międzyatakowa (``_attack_std``, ``_attack_min``, ``_attack_max``,
+    ``n_attacks``) dotyczy średnich kategorii ``m_c``.
+    """
+    series = list(SERIES_COLUMNS)
+    image_categories = attacked.groupby([*series, IMAGE_COLUMN, "attack"], sort=False, dropna=False)[metric].mean()
+    image_scores = image_categories.groupby(level=[*series, IMAGE_COLUMN], sort=False, dropna=False).mean()
+    category_means = attacked.groupby([*series, "attack"], sort=False, dropna=False)[metric].mean()
+    over_images = image_scores.groupby(level=series, sort=False, dropna=False).agg(["std", "min", "max", "count"])
+    over_attacks = category_means.groupby(level=series, sort=False, dropna=False).agg(["mean", "std", "min", "max", "count"])
+    over_images = over_images.reindex(over_attacks.index)
+    low, high = metrics.confidence_bounds(
+        over_attacks["mean"], over_images["std"], over_images["count"], metrics.METRIC_DOMAINS[metric]
+    )
+    table = pd.DataFrame(
+        {
+            f"{metric}{MEAN_SUFFIX}": over_attacks["mean"],
+            f"{metric}{STD_SUFFIX}": over_images["std"],
+            f"{metric}{CI_LOW_SUFFIX}": low,
+            f"{metric}{CI_HIGH_SUFFIX}": high,
+            f"{metric}{MIN_SUFFIX}": over_images["min"],
+            f"{metric}{MAX_SUFFIX}": over_images["max"],
+            f"{metric}{ATTACK_STD_SUFFIX}": over_attacks["std"],
+            f"{metric}{ATTACK_MIN_SUFFIX}": over_attacks["min"],
+            f"{metric}{ATTACK_MAX_SUFFIX}": over_attacks["max"],
+            SUMMARY_COUNT_COLUMN: over_images["count"].astype(int),
+            ATTACK_COUNT_COLUMN: over_attacks["count"].astype(int),
+        },
+        index=over_attacks.index,
+    )
+    return table.reset_index()
+
+
+def _attack_spread_columns(metric: str) -> list[str]:
+    return [f"{metric}{suffix}" for suffix in ATTACK_SPREAD_SUFFIXES]
 
 
 def _attack_param_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
@@ -763,19 +1061,89 @@ def _with_labels(table: pd.DataFrame, results: pd.DataFrame) -> pd.DataFrame:
 def _plugin_labels(results: pd.DataFrame) -> dict[tuple[str, str], str]:
     labels: dict[tuple[str, str], str] = {}
     for plugin, params_column in results.groupby("plugin")["params"]:
+        name = plugin_name(str(plugin))
         variants = {params: json.loads(params) for params in params_column.unique()}
-        names = list(dict.fromkeys(name for parsed in variants.values() for name in parsed))
-        varying = [name for name in names if len({storage_mgr.canonical_json(parsed.get(name)) for parsed in variants.values()}) > 1]
+        param_names = list(dict.fromkeys(param for parsed in variants.values() for param in parsed))
+        varying = [
+            param for param in param_names if len({storage_mgr.canonical_json(parsed.get(param)) for parsed in variants.values()}) > 1
+        ]
         for params, parsed in variants.items():
-            labels[(plugin, params)] = f"{plugin} ({_format_params({name: parsed.get(name) for name in varying})})" if varying else plugin
+            labels[(plugin, params)] = f"{name} ({_format_params({param: parsed.get(param) for param in varying})})" if varying else name
     return labels
+
+
+@functools.lru_cache(maxsize=1)
+def _registry_names(keys: tuple[str, ...]) -> Mapping[str, str]:
+    """Nazwy ``PLUGIN_CONFIG["name"]`` rejestru; ``keys`` (klucze plików wtyczek) jest kluczem pamięci podręcznej,
+    więc nowa albo usunięta wtyczka wymusza ponowny odczyt bez importu modułów przy każdej etykiecie."""
+    return MappingProxyType({key: str(info.config["name"]) for key, info in engine.discover_plugins().items()})
+
+
+def _whisker_lengths(table: pd.DataFrame, metric: str, low_suffix: str, high_suffix: str) -> tuple[pd.Series, pd.Series]:
+    mean = table[f"{metric}{MEAN_SUFFIX}"].astype(float)
+    lower = (mean - table[f"{metric}{low_suffix}"].astype(float)).fillna(0.0)
+    upper = (table[f"{metric}{high_suffix}"].astype(float) - mean).fillna(0.0)
+    return lower, upper
+
+
+def _comparison_overview(results: pd.DataFrame) -> pd.DataFrame:
+    """Wiersz zestawienia na wariant wtyczki jednej sesji: pojemność, PSNR osadzenia i BER kompromisu z 95% CI."""
+    keys = list(COMPARISON_KEY_COLUMNS)
+    grouped = results.groupby(keys, sort=False)
+    overview = grouped[["capacity_bits", "bpp"]].first()
+    overview[SUMMARY_COUNT_COLUMN] = grouped[IMAGE_COLUMN].nunique()
+    quality_metric, robustness_metric = COMPARISON_INTERVAL_METRICS
+    baseline = results[results["attack"] == NO_ATTACK]
+    attacked = results[results["attack"] != NO_ATTACK]
+    if not baseline.empty:
+        overview = overview.join(metrics.summarize_results(baseline).set_index(keys)[_interval_columns(quality_metric)])
+    if not attacked.empty:
+        overview = overview.join(_equal_weight_robustness(attacked, robustness_metric).set_index(keys)[_interval_columns(robustness_metric)])
+    for column in (*_interval_columns(quality_metric), *_interval_columns(robustness_metric)):
+        if column not in overview.columns:
+            overview[column] = math.nan
+    return overview.reset_index()
+
+
+def _interval_columns(metric: str) -> list[str]:
+    return [f"{metric}{suffix}" for suffix in (MEAN_SUFFIX, CI_LOW_SUFFIX, CI_HIGH_SUFFIX)]
+
+
+def _comparison_attacks(results: pd.DataFrame) -> pd.DataFrame:
+    """Wiersz zestawienia na wariant wtyczki × wariant ataku jednej sesji: średni BER, NCC i liczba obrazów."""
+    keys = [*COMPARISON_KEY_COLUMNS, "attack", "attack_params"]
+    grouped = results.groupby(keys, sort=False)
+    table = grouped[["ber", "ncc"]].mean().add_suffix(MEAN_SUFFIX)
+    table[SUMMARY_COUNT_COLUMN] = grouped.size()
+    return table.reset_index()
+
+
+def _paired(first: pd.DataFrame, second: pd.DataFrame, keys: Sequence[str], measures: Sequence[str]) -> pd.DataFrame:
+    """Złączenie zewnętrzne tabel obu sesji po ``keys`` z różnicą ``<miara>_delta`` = sesja 2 − sesja 1."""
+    paired = first.merge(second, on=list(keys), how="outer", suffixes=(FIRST_SUFFIX, SECOND_SUFFIX))
+    for measure in measures:
+        paired[f"{measure}{DELTA_SUFFIX}"] = paired[f"{measure}{SECOND_SUFFIX}"].astype(float) - paired[f"{measure}{FIRST_SUFFIX}"].astype(float)
+    return paired
+
+
+def _with_second_line(first: str, second: str, line_separator: str) -> str:
+    return f"{first}{line_separator}{second}" if second else first
+
+
+def _format_count(value: Any) -> str:
+    return MISSING_VALUE if pd.isna(value) else str(int(value))
+
+
+def _format_signed(value: Any, decimals: int) -> str:
+    """Różnica ze znakiem: ``+0.0123``, ``-1.20``."""
+    return f"{float(value):+.{decimals}f}"
 
 
 def _sorted(table: pd.DataFrame, order: Sequence[str]) -> pd.DataFrame:
     rank_builders: Mapping[str, Callable[[pd.Series], pd.Series]] = {
         IMAGE_COLUMN: _value_rank,
         "plugin": lambda column: column.map({key: rank for rank, key in enumerate(plugin_order(column))}),
-        "attack": lambda column: column.map({key: rank for rank, key in enumerate(_ordered_attacks(column.unique()))}),
+        "attack": lambda column: column.map({key: rank for rank, key in enumerate(ordered_attacks(column.unique()))}),
         "params": lambda column: _value_rank(column.map(json.loads)),
         "attack_params": lambda column: _value_rank(column.map(json.loads)),
         VALUE_COLUMN: _value_rank,
@@ -799,11 +1167,6 @@ def _sort_key(value: Any) -> tuple[Any, ...]:
     if isinstance(value, int | float) and not isinstance(value, bool):
         return (0, float(value), "")
     return (1, 0.0, str(value))
-
-
-def _ordered_attacks(attacks: Iterable[str]) -> list[str]:
-    names = [NO_ATTACK, *attack_mgr.attack_names()]
-    return sorted(set(attacks), key=lambda attack: (names.index(attack), "") if attack in names else (len(names), attack))
 
 
 def _single_step_params(attack_params: str) -> dict[str, Any]:
@@ -863,7 +1226,7 @@ def _metadata_page(session: Path, manifest: Mapping[str, Any]) -> Figure:
     profile = payload_mgr.PROFILES.get(str(manifest.get("profile")))
     profile_text = f"{profile.name} ({profile.n_bits} bitów, logo {profile.side}x{profile.side})" if profile else str(manifest.get("profile"))
     plugins = [
-        f"{Path(plugin['path']).name.removesuffix(engine.PLUGIN_FILE_SUFFIX)}: {_format_params(plugin['params'])}"
+        f"{plugin_name(Path(plugin['path']).name.removesuffix(engine.PLUGIN_FILE_SUFFIX))}: {_format_params(plugin['params'])}"
         for plugin in manifest.get("plugins", [])
     ]
     attacks = [_cascade_text(cascade) for cascade in manifest.get("attacks", [])]
@@ -876,12 +1239,12 @@ def _metadata_page(session: Path, manifest: Mapping[str, Any]) -> Figure:
                 f"Utworzona: {manifest.get('created', MISSING_VALUE)}",
                 f"Tryb: {manifest.get('mode', MISSING_VALUE)}",
                 f"Profil: {profile_text}",
-                f"Ładunek: {_payload_text(manifest.get('payload', {}))}",
+                f"Ładunek: {payload_text(manifest.get('payload', {}))}",
                 f"Etapy wykonane: {', '.join(manifest.get('stages_done', [])) or MISSING_VALUE}",
             ],
         ),
         (f"Obrazy ({len(images)})", _limited(images)),
-        (f"Wtyczki ({len(plugins)})", _limited(plugins)),
+        (f"Algorytmy ({len(plugins)})", _limited(plugins)),
         (f"Ataki ({len(attacks)}; none oceniany zawsze)", _limited(attacks) or ["brak (tylko none)"]),
         ("Środowisko", [f"{name}: {value}" for name, value in manifest.get("environment", {}).items()]),
     ]
@@ -905,15 +1268,20 @@ def _thresholds_page() -> Figure:
             "Raport zbiorczy i scenariusze",
             [
                 f"Grupowanie po: {', '.join(SUMMARY_GROUP_COLUMNS)}.",
-                "W komórkach: średnia ± odchylenie standardowe próbkowe (ddof = 1); n – liczba wierszy grupy; "
-                f"„{MISSING_VALUE}” – odchylenie nieokreślone dla n = 1 albo metryka pusta "
-                "(attack_psnr i attack_ssim dla none).",
+                "W komórkach: średnia ± odchylenie standardowe próbkowe (ddof = 1), w drugiej linii "
+                f"{metrics.CONFIDENCE_LEVEL:.0%} przedział ufności średniej po obrazach [dolna; górna] z rozkładu "
+                "t-Studenta (n − 1 stopni swobody), przycięty do dziedziny metryki (BER [0, 1], SSIM i NCC ≤ 1); "
+                f"n – liczba wierszy grupy; „{MISSING_VALUE}” i brak drugiej linii – odchylenie i przedział "
+                "nieokreślone dla n = 1 albo metryka pusta (attack_psnr i attack_ssim dla none).",
                 "psnr, ssim – nośnik względem obrazu ze znakiem; attack_psnr, attack_ssim – obraz ze znakiem względem "
                 "obrazu po ataku (kaskada: obraz końcowy). Dla ataków geometrycznych (rotation, scaling, cropping) "
                 "PSNR po ataku mierzy także przesunięcie treści, a nie tylko degradację widoczną dla oka.",
                 "Wykresy scenariuszy: punkty i słupki – średnia, wąsy – zakres min–max po obrazach; linie przerywane "
                 f"– progi; linia kropkowana – odczyt losowy BER = {metrics.RANDOM_GUESS_BER}.",
-                "Kompromis niewidoczność–odporność: PSNR osadzenia (none) i średni BER po wszystkich atakach sesji.",
+                "Kompromis niewidoczność–odporność: PSNR osadzenia (none) i średni BER po atakach z równym ważeniem "
+                "kategorii ataków (najpierw średnia w obrębie nazwy ataku, potem średnia kategorii – wiele wariantów "
+                f"jednego ataku nie dominuje wyniku); wąsy – {metrics.CONFIDENCE_LEVEL:.0%} CI po obrazach, rozrzut między "
+                "kategoriami ataków w osobnych kolumnach tabeli scenariusza.",
                 "Koszt czasowy liczony z wierszy none (każde osadzenie mierzone raz).",
             ],
         ),
@@ -951,7 +1319,8 @@ def _limited(lines: Sequence[str]) -> list[str]:
     return [*lines[:METADATA_LIST_LIMIT], f"… i jeszcze {len(lines) - METADATA_LIST_LIMIT}"]
 
 
-def _payload_text(payload: Mapping[str, Any]) -> str:
+def payload_text(payload: Mapping[str, Any]) -> str:
+    """Sekcja ``payload`` manifestu do wyświetlenia: „random, ziarno 42” albo „logo logo.png” (PDF i CLI)."""
     if payload.get("mode") == engine.PAYLOAD_RANDOM:
         return f"random, ziarno {payload.get('seed')}"
     return f"logo {Path(str(payload.get('logo') or '')).name}"
@@ -1024,8 +1393,8 @@ def _draw_branch(figure: Figure, axes: Sequence[Axes], session: Path, cover: np.
 def _summary_pages(results: pd.DataFrame) -> list[Figure]:
     if results.empty:
         return [_text_page("Raport zbiorczy", [("Brak wyników", ["Sesja nie zawiera results.csv (etap extract nie został wykonany)."])])]
-    text = format_summary(metrics.summarize_results(results))
-    return _text_table_pages("Raport zbiorczy: średnia ± odchylenie standardowe (n)", text)
+    text = with_plugin_names(format_summary(metrics.summarize_results(results)))
+    return _text_table_pages(f"Raport zbiorczy: średnia ± odchylenie standardowe, {metrics.CONFIDENCE_LEVEL:.0%} CI (n)", text)
 
 
 def _text_table_pages(
@@ -1046,9 +1415,11 @@ def _text_table_pages(
 
 
 def _wrap_cell(column: str, value: str, widths: Mapping[str, float] = SUMMARY_COLUMN_WIDTHS) -> list[str]:
+    """Linie komórki: jawne linie (``CELL_LINE_SEPARATOR``, np. 95% CI) zawijane osobno do szerokości kolumny."""
     table_width_pt = A4_LANDSCAPE[0] * POINTS_PER_INCH * SUMMARY_TABLE_BOX[2]
     characters = int(widths[column] * table_width_pt / SUMMARY_CHAR_WIDTH_PT)
-    return textwrap.wrap(value, characters, break_long_words=True) or [""]
+    lines = [wrapped for line in value.split(CELL_LINE_SEPARATOR) for wrapped in textwrap.wrap(line, characters, break_long_words=True)]
+    return lines or [""]
 
 
 def _paginate(rows: Sequence[list[list[str]]]) -> list[list[list[list[str]]]]:
@@ -1127,7 +1498,8 @@ def _draw_table_row(
 
 def _scenario_page(results: pd.DataFrame, scenario: Scenario, session: Path, manifest: Mapping[str, Any]) -> Figure:
     table = scenario_table(results, scenario)
-    figure = _chart_figure(A4_LANDSCAPE)
+    note = geometric_note(table["attack"]) if scenario.kind == SCENARIO_DEGRADATION else ""
+    figure = _chart_figure(A4_LANDSCAPE, note)
     figure.suptitle(f"{scenario.title}\n{_scenario_chips(scenario, table)}", fontsize=12, x=0.02, ha="left")
     if scenario.kind == SCENARIO_MARKS:
         _draw_marks(figure, table, session, manifest)
@@ -1146,15 +1518,19 @@ def _scenario_page(results: pd.DataFrame, scenario: Scenario, session: Path, man
     return figure
 
 
-def _chart_figure(size: tuple[float, float]) -> Figure:
+def _chart_figure(size: tuple[float, float], note: str = "") -> Figure:
+    """Strona wykresu z miejscem na stopkę; ``note`` – zastrzeżenie pod wykresem (np. ``geometric_note``)."""
     figure = Figure(figsize=size, layout="constrained")
-    figure.get_layout_engine().set(rect=(0, FOOTER_HEIGHT, 1, 1 - FOOTER_HEIGHT))
+    bottom = FOOTER_HEIGHT + (NOTE_HEIGHT if note else 0.0)
+    figure.get_layout_engine().set(rect=(0, bottom, 1, 1 - bottom))
+    if note:
+        figure.text(0.02, bottom - 0.005, textwrap.fill(note, NOTE_WRAP), fontsize=8, va="top", style="italic")
     return figure
 
 
 def _scenario_chips(scenario: Scenario, table: pd.DataFrame) -> str:
     metric_names = ", ".join(METRIC_AXIS_TITLES.get(metric, metric) for metric in scenario.metrics)
-    chips = [f"Metryki: {metric_names}", f"Wtyczki: {', '.join(plugin_order(table['plugin']))}"]
+    chips = [f"Metryki: {metric_names}", f"Algorytmy: {_plugin_list(table['plugin'])}"]
     if scenario.kind == SCENARIO_MARKS and not table.empty:
         layout = _marks_layout(table)
         chips.append(f"Obraz: {layout.image}")
@@ -1181,13 +1557,22 @@ def _series_styles(table: pd.DataFrame) -> dict[str, dict[str, Any]]:
 
 
 def _attack_markers(table: pd.DataFrame) -> dict[str, str]:
-    attacks = _ordered_attacks(table["attack"].unique())
+    attacks = ordered_attacks(table["attack"].unique())
     return {attack: ATTACK_MARKERS[index % len(ATTACK_MARKERS)] for index, attack in enumerate(attacks)}
 
 
 def _yerr(table: pd.DataFrame, metric: str) -> np.ndarray:
     lower, upper = whiskers(table, metric)
     return np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)])
+
+
+def _confidence_err(table: pd.DataFrame, metric: str) -> np.ndarray:
+    lower, upper = confidence_whiskers(table, metric)
+    return np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)])
+
+
+def _plugin_list(plugins: Iterable[str]) -> str:
+    return ", ".join(plugin_name(plugin) for plugin in plugin_order(plugins))
 
 
 def _draw_quality(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
@@ -1202,7 +1587,7 @@ def _draw_quality(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> No
             hatch=[styles[label]["hatch"] for label in labels],
             capsize=3,
         )
-        _finish_axis(axis, metric, "Wtyczka")
+        _finish_axis(axis, metric, SERIES_AXIS_TITLE)
         axis.tick_params(axis="x", labelrotation=30)
 
 
@@ -1251,7 +1636,7 @@ def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario) -
                 capsize=2,
             )
         axis.ticklabel_format(useOffset=False)
-        attacked_only = (metrics.BER_MAX_ATTACKED,) if metric == RANDOM_GUESS_METRIC else None
+        attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
         _finish_axis(axis, metric, METRIC_AXIS_TITLES[quality_metric], thresholds=attacked_only)
     series_handles = [Line2D([], [], color=style["color"], label=label) for label, style in styles.items()]
     attack_handles = [Line2D([], [], color="gray", marker=marker, linestyle="none", label=attack) for attack, marker in markers.items()]
@@ -1259,7 +1644,7 @@ def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario) -
 
 
 def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
-    """Średni BER po atakach w funkcji PSNR osadzenia; warianty jednej wtyczki połączone linią."""
+    """BER po atakach (równe ważenie kategorii) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach; warianty wtyczki połączone linią."""
     quality_metric, robustness_metric = scenario.metrics
     axis = figure.subplots()
     for plugin, points in table.groupby("plugin", sort=False):
@@ -1269,20 +1654,20 @@ def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> N
         axis.errorbar(
             x_values,
             y_values,
-            xerr=_yerr(ordered, quality_metric),
-            yerr=_yerr(ordered, robustness_metric),
+            xerr=_confidence_err(ordered, quality_metric),
+            yerr=_confidence_err(ordered, robustness_metric),
             color=plugin_color(str(plugin)),
             marker="o",
             linestyle="-" if len(ordered) > 1 else "none",
             capsize=3,
-            label=str(plugin),
+            label=plugin_name(str(plugin)),
         )
         if len(ordered) > 1:
             for label, x_value, y_value in zip(ordered[PLUGIN_LABEL_COLUMN], x_values, y_values):
                 axis.annotate(label, (x_value, y_value), textcoords="offset points", xytext=(4, 4), fontsize=6)
-    axis.axvline(metrics.PSNR_MIN_DB, **THRESHOLD_LINE_STYLE)
+    _labelled_vline(axis, METRIC_THRESHOLDS[quality_metric][0])
     axis.ticklabel_format(useOffset=False)
-    _finish_axis(axis, robustness_metric, METRIC_AXIS_TITLES[quality_metric], thresholds=(metrics.BER_MAX_ATTACKED,))
+    _finish_axis(axis, robustness_metric, METRIC_AXIS_TITLES[quality_metric], thresholds=ATTACKED_BER_THRESHOLDS)
     axis.legend(fontsize=7)
 
 
@@ -1301,7 +1686,7 @@ def _draw_attack_param(figure: Figure, table: pd.DataFrame, scenario: Scenario) 
 
 def _draw_plugin_param(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
     """PSNR i SSIM (wiersze ``none``) oraz BER i NCC (seria na każdy wariant ataku) w funkcji parametru."""
-    x_title = f"{scenario.plugin}.{scenario.param}"
+    x_title = f"{plugin_name(str(scenario.plugin))}: {scenario.param}"
     quality_axes, robustness_axes = figure.subplots(2, 2)
     baseline = table[table["attack"] == NO_ATTACK]
     for axis, metric in zip(quality_axes, PLUGIN_SWEEP_QUALITY_METRICS):
@@ -1344,7 +1729,7 @@ def _draw_ber_matrix(figure: Figure, table: pd.DataFrame, scenario: Scenario) ->
     metric = scenario.metrics[0]
     axis = figure.subplots()
     rows = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
-    columns = list(dict.fromkeys(table.sort_values(["attack"], key=_attack_rank_key, kind="stable")[ATTACK_LABEL_COLUMN]))
+    columns = list(dict.fromkeys(table.sort_values(["attack"], key=attack_rank, kind="stable")[ATTACK_LABEL_COLUMN]))
     matrix = table.pivot_table(index=PLUGIN_LABEL_COLUMN, columns=ATTACK_LABEL_COLUMN, values=f"{metric}{MEAN_SUFFIX}").reindex(
         index=rows, columns=columns
     )
@@ -1355,7 +1740,7 @@ def _draw_ber_matrix(figure: Figure, table: pd.DataFrame, scenario: Scenario) ->
     axis.set_xticks(range(len(columns)), columns, rotation=30, ha="right")
     axis.set_yticks(range(len(rows)), rows)
     axis.set_xlabel("Wariant ataku")
-    axis.set_ylabel("Wtyczka")
+    axis.set_ylabel(SERIES_AXIS_TITLE)
     figure.colorbar(image, ax=axis, label=f"Średni BER (skala 0 – {metrics.RANDOM_GUESS_BER}: odczyt losowy)")
 
 
@@ -1373,7 +1758,7 @@ def _marks_layout(table: pd.DataFrame) -> _MarksLayout:
     image = str(table[IMAGE_COLUMN].iloc[0])
     rows = table[table[IMAGE_COLUMN] == image]
     series = list(dict.fromkeys(rows[PLUGIN_LABEL_COLUMN]))
-    attacks = list(dict.fromkeys(rows.sort_values(["attack"], key=_attack_rank_key, kind="stable")[ATTACK_LABEL_COLUMN]))
+    attacks = list(dict.fromkeys(rows.sort_values(["attack"], key=attack_rank, kind="stable")[ATTACK_LABEL_COLUMN]))
     hidden = ""
     if len(series) > MAX_MARK_ROWS or len(attacks) > MAX_MARK_COLUMNS:
         hidden = (
@@ -1392,7 +1777,10 @@ def _draw_marks(figure: Figure, table: pd.DataFrame, session: Path, manifest: Ma
     for axis in axes.ravel():
         axis.set_xticks([])
         axis.set_yticks([])
-    reference = _reference_logo(manifest, layout.image)
+    try:
+        reference: np.ndarray | None = reference_logo(manifest, layout.image)
+    except (OSError, ValueError):
+        reference = None
     _draw_mark(axes[0][0], reference, "Znak wzorcowy")
     for axis in axes[1:, 0]:
         axis.set_axis_off()
@@ -1419,16 +1807,6 @@ def _draw_mark(axis: Axes, logo: np.ndarray | None, caption: str) -> None:
     axis.set_xlabel(caption, fontsize=6)
 
 
-def _reference_logo(manifest: Mapping[str, Any], image_name: str) -> np.ndarray | None:
-    """Znak wzorcowy obrazu (logo po binaryzacji profilu albo bity trybu ``random``); ``None`` bez pliku logo."""
-    profile = payload_mgr.get_profile(str(manifest["profile"]))
-    try:
-        bits = engine.PayloadSpec(**manifest["payload"]).bits(image_name, profile)
-    except (OSError, ValueError):
-        return None
-    return payload_mgr.bits_to_logo(bits, profile)
-
-
 def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
     axis = figure.subplots()
     styles = _series_styles(table)
@@ -1445,7 +1823,7 @@ def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> Non
             capsize=3,
         )
     axis.set_xticks(range(len(labels)), labels, rotation=30, ha="right")
-    axis.set_xlabel("Wtyczka")
+    axis.set_xlabel(SERIES_AXIS_TITLE)
     axis.set_ylabel("Czas [s]")
     axis.legend(
         handles=[Patch(facecolor="lightgray", label="embed()"), Patch(facecolor="lightgray", hatch="//", label="extract()")],
@@ -1461,13 +1839,21 @@ def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame) -> list[Figure]
     pages = [
         _fpr_chart_page(tables),
         *_text_table_pages(
-            TITLE_FPR_TABLE, format_fpr_summary(tables.summary), FPR_COLUMN_WIDTHS, FPR_TEXT_LEFT_COLUMNS, FPR_LEGEND
+            TITLE_FPR_TABLE,
+            with_plugin_names(format_fpr_summary(tables.summary)),
+            FPR_COLUMN_WIDTHS,
+            FPR_TEXT_LEFT_COLUMNS,
+            FPR_LEGEND,
         ),
     ]
     if not tables.tpr.empty:
         pages.extend(
             _text_table_pages(
-                TITLE_TPR_AT_FPR, format_tpr_summary(tables.tpr), TPR_COLUMN_WIDTHS, FPR_TEXT_LEFT_COLUMNS, TPR_LEGEND
+                TITLE_TPR_AT_FPR,
+                with_plugin_names(format_tpr_summary(tables.tpr)),
+                TPR_COLUMN_WIDTHS,
+                FPR_TEXT_LEFT_COLUMNS,
+                TPR_LEGEND,
             )
         )
     return pages
@@ -1478,7 +1864,7 @@ def _fpr_chart_page(tables: FprTables) -> Figure:
     counts = tables.summary[SUMMARY_COUNT_COLUMN].astype(int)
     chips = [
         "Metryki: BER, FPR",
-        f"Wtyczki: {', '.join(plugin_order(tables.summary['plugin']))}",
+        f"Algorytmy: {_plugin_list(tables.summary['plugin'])}",
         f"n = {counts.min()}" if counts.min() == counts.max() else f"n = {counts.min()}–{counts.max()}",
         f"τ = {metrics.BER_MAX_ATTACKED}",
         f"α = {metrics.FPR_TARGET:.1%}",
@@ -1500,7 +1886,7 @@ def _draw_fpr_distribution(axis: Axes, tables: FprTables) -> None:
         offsets = np.linspace(-FPR_JITTER_WIDTH / 2, FPR_JITTER_WIDTH / 2, len(points)) if len(points) > 1 else np.zeros(1)
         axis.scatter(position + offsets, points, s=10, color=styles[label]["color"], zorder=3)
     axis.set_xticks(range(len(labels)), labels, rotation=30, ha="right")
-    _finish_axis(axis, "ber", "Wtyczka", thresholds=(metrics.BER_MAX_ATTACKED,))
+    _finish_axis(axis, "ber", SERIES_AXIS_TITLE, thresholds=ATTACKED_BER_THRESHOLDS)
     axis.set_ylabel("BER (obrazy nieznakowane)")
     highest = max(float(tables.rows["ber"].max()), metrics.RANDOM_GUESS_BER)
     axis.set_ylim(0.0, highest + FPR_AXIS_MARGIN)
@@ -1522,19 +1908,44 @@ def _draw_fpr_curve(axis: Axes, tables: FprTables) -> None:
     axis.legend(fontsize=7)
 
 
-def _attack_rank_key(column: pd.Series) -> pd.Series:
-    ranks = {attack: rank for rank, attack in enumerate(_ordered_attacks(column.unique()))}
-    return column.map(ranks)
-
-
-def _finish_axis(axis: Axes, metric: str, x_title: str, thresholds: Sequence[float] | None = None) -> None:
-    """Progi ``passed`` (domyślnie ``METRIC_THRESHOLDS``), linia odczytu losowego dla BER i tytuły osi."""
+def _finish_axis(axis: Axes, metric: str, x_title: str, thresholds: Sequence[Threshold] | None = None) -> None:
+    """Progi ``passed`` z opisami (domyślnie ``METRIC_THRESHOLDS``), linia odczytu losowego dla BER i tytuły osi."""
     for threshold in METRIC_THRESHOLDS.get(metric, ()) if thresholds is None else thresholds:
-        axis.axhline(threshold, **THRESHOLD_LINE_STYLE)
+        _labelled_hline(axis, threshold.value, threshold.label, THRESHOLD_LINE_STYLE)
     if metric == RANDOM_GUESS_METRIC:
-        axis.axhline(metrics.RANDOM_GUESS_BER, **RANDOM_GUESS_LINE_STYLE)
+        _labelled_hline(axis, metrics.RANDOM_GUESS_BER, RANDOM_GUESS_LABEL, RANDOM_GUESS_LINE_STYLE)
     axis.set_ylabel(METRIC_AXIS_TITLES[metric])
     axis.set_xlabel(x_title)
+
+
+def _labelled_hline(axis: Axes, value: float, label: str, style: Mapping[str, Any]) -> None:
+    """Pozioma linia z opisem przy lewej krawędzi osi (jak adnotacja ``top left`` linii w Analysis)."""
+    axis.axhline(value, **style)
+    axis.annotate(
+        label,
+        xy=(0.0, value),
+        xycoords=axis.get_yaxis_transform(),
+        xytext=(2, 1),
+        textcoords="offset points",
+        fontsize=THRESHOLD_LABEL_SIZE,
+        color=style["color"],
+        va="bottom",
+    )
+
+
+def _labelled_vline(axis: Axes, threshold: Threshold) -> None:
+    """Pionowa linia progu z opisem przy górnej krawędzi osi (próg PSNR wykresu kompromisu)."""
+    axis.axvline(threshold.value, **THRESHOLD_LINE_STYLE)
+    axis.annotate(
+        threshold.label,
+        xy=(threshold.value, 1.0),
+        xycoords=axis.get_xaxis_transform(),
+        xytext=(2, -2),
+        textcoords="offset points",
+        fontsize=THRESHOLD_LABEL_SIZE,
+        color=THRESHOLD_LINE_STYLE["color"],
+        va="top",
+    )
 
 
 def _add_footers(pages: Sequence[Figure], session_name: str) -> None:

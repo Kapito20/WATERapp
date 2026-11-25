@@ -163,7 +163,7 @@ Wymagania użytkownika W1–W14 (2026-11-19) są wejściem zadania 8.1; W15–W1
  Uruchom pytest tests/, check_plugins.py --calibration i check_docs.py. Sprawdź cel 8 oraz każde z W1–W24 z dowodem (komenda i wynik albo ocena wyglądu przez użytkownika). Nie dodawaj funkcji (finalną aktualizację README.md przeniesiono do zadania E.1 po realizacji poprawek z celów 9–13).
 
 cel9 (realizacja poprawek krytycznych, FPR i plany analizy – szczegóły: `audyt_poprawki.md` §9)
-9. Realizacja poprawek silnika, metryk (w tym FPR i rozwiązanie paradoksu `passed`) oraz planów analizy benchmarkowej.
+9. Realizacja poprawek silnika, metryk (w tym FPR i rozwiązanie paradoksu `passed`) oraz planów analizy benchmarkowej. [wykonane]
  Przeczytaj `audyt_poprawki.md` §9 i realizuj po kolei etapy `9.1`–`9.4`: (9.1) krytyczne poprawki rdzenia silnika i walidacji wejścia; (9.2) rozwiązanie paradoksu logicznego `passed`, rewizja metryki NCC i ujednolicenie `test.py`; (9.3) dodanie opcjonalnej metryki i planu analizy FPR na obrazach nieznakowanych; (9.4) opracowanie typowych planów analizy benchmarkowej oraz poprawka ważenia i statystyki (95% CI). Każdy ukończony etap oznacz `[wykonane]` w `audyt_poprawki.md`, a po zamknięciu wszystkich czterech – również tutaj.
 
 cel10 (ataki oparte na uczeniu głębokim – szczegóły: `audyt_poprawki.md` §10 i §D4)
@@ -178,9 +178,9 @@ cel12 (nowy odporny algorytm DCT lub metoda z literatury – szczegóły: `audyt
 12. Opracowanie i włączenie odpornego algorytmu średniopasmowego DCT lub lepiej dopasowanej metody niewidocznego znakowania z literatury.
  Przeczytaj `audyt_poprawki.md` §12 oraz `plugin.md` §4.2 i §7. Algorytm zostanie zaimplementowany przez innego inżyniera wyłącznie na podstawie `plugin.md`, `projekt.md` i `plugins/plugin_template.py`. Realizuj po kolei: (12.1) wybór publikacji (klasyczna odporna metoda średniopasmowa DCT albo lepiej dopasowany do projektu artykuł z `Literatura/`) i przygotowanie pakietu handoff; (12.2) odbiór i pełną weryfikację dostarczonego pliku przez `test_plugin.py`, `test.py --psnr-range 39 41` i przegląd kodu; (12.3) włączenie wtyczki do zestawu porównawczego i weryfikację w potoku silnika. Wykonanie oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md`.
 
-cel13 (rozjazdy specyfikacji interfejsów i logiki – szczegóły: `audyt_poprawki.md` §13)
+cel13 (rozjazdy specyfikacji interfejsów i logiki – szczegóły i dwuetapowa kolejność: `audyt_poprawki.md` §13)
 13. Poprawki rozjazdów specyfikacji interfejsów (GUI/CLI) i logiki raportowania – weryfikacja.
- Przeczytaj `audyt_poprawki.md` §13, `02_ARCHITECTURE.md` §3–§4 i `gui.md`. Realizuj po kolei: (13.1) usunięcie rozjazdów w `gui/app.py`, `gui/views/attack.py`, `gui/views/home.py` i `cli/cli_app.py`; (13.2) paginację długich list i spójność kolorów z `workspace` w `core/report_mgr.py`; (13.3) testy regresyjne i weryfikację równoważności GUI ↔ CLI. Wykonanie oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md`.
+ Przeczytaj `audyt_poprawki.md` §13, `02_ARCHITECTURE.md` §3–§4 i `gui.md`. Realizuj zgodnie z kolejnością z `audyt_poprawki.md`: przed celem 11 – (13.1) usunięcie rozjazdów i duplikacji w GUI, CLI i warstwie I/O, (13.2) paginację długich list, spójność kolorów z `workspace` i wykrywanie gałęzi z manifestu w `core/report_mgr.py` oraz (13.3 przebieg 1) weryfikację `AppTest` i równoważność GUI ↔ CLI; po celu `10.2` (przed `E.3`) – (13.3 przebieg 2) z nową wtyczką z celu 12 i oboma atakami DL. Zamknięcie celu `13` oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md` po przebiegu 2.
 
 cel14 (audyt końcowy – wykonać po celach 9–13, D4 oraz celE; szczegóły: `audyt_poprawki.md` §14)
 14. Audyt końcowy przed oddaniem pracy promotorowi.

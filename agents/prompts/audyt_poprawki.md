@@ -8,7 +8,7 @@ Szczegółowy harmonogram realizacji celów **9–14**, dodatku **D4** (podpunkt
 3. **Podwójne oznaczanie wykonania:** po zaliczeniu etapu agent oznacza go `[wykonane]` w tym pliku (`audyt_poprawki.md`), a po zamknięciu odpowiadającego punktu głównego (lub podpunktu D4 / E) – także `[wykonane]` w `instrukcje.md` (oraz w `CLAUDE.md` §5 po zamknięciu całego celu).
 4. Po każdym etapie agent dopisuje wpis w `logs/dev_journal.md` w formacie z `CLAUDE.md` §4 (w tym wszystkie decyzje, odrzucone warianty i kalibracje).
 5. Sekcje `plik.md §n` czytaj narzędziem `python agents/tool/doc_section.py`, wtyczki sprawdzaj zbiorczo przez `python agents/tool/check_plugins.py --calibration`, a spójność dokumentacji przez `python agents/tool/check_docs.py`.
-6. **Zalecana kolejność wykonawcza:** `9.1 → 9.2 → 9.3 → 9.4 → 10.1 → D4.1 → D4.2 → D4.3 → D4.4 → 10.2 → 11.1 → 11.2 → 12.1 → 12.2 → 12.3 → 13.1 → 13.2 → 13.3 → E.3 → E.1 → E.2 → 14.1 → 14.2` (benchmark `E.3` dostarcza danych liczbowych do dokumentacji `E.2`, a audyt `14` weryfikuje cały gotowy projekt).
+6. **Zalecana kolejność wykonawcza:** `9.1 → 9.2 → 9.3 → 9.4 → 13.1 → 13.2 → 13.3 (przebieg 1) → 11.1 → 11.2 → 12.1 → 12.2 → 12.3 → 10.1 → D4.1 → D4.2 → D4.3 → D4.4 → 10.2 → 13.3 (przebieg 2) → E.3 → E.1 → E.2 → 14.1 → 14.2` (najpierw domknięcie poprawek i deduplikacji GUI/CLI/`report_mgr` z pierwszym przebiegiem `13.3`, następnie utwardzenie kontraktu i nowa wtyczka `11–12`, potem ataki DL `10/D4` testowane już na finalnym zestawie wtyczek, drugi przebieg `13.3` z nowymi atakami DL i wtyczką, benchmark `E.3` dostarczający liczb do `E.2`, a na końcu audyt `14`).
 
 ---
 
@@ -55,8 +55,8 @@ Przeczytaj `03_TOOLS_AND_ENV.md` §3.1, `02_ARCHITECTURE.md` §2–§4 oraz `gui
 * (3) **CLI, GUI i raport:** dodaj opcję/komendę CLI uruchamiającą plan FPR (np. `benchmark --fpr` albo `fpr`), czwarty szablon „Analiza FPR (obrazy nieznakowane)” w planerze zakładki `Analysis` oraz kafelek scenariusza FPR w `report_mgr.py` i raporcie PDF.
 Weryfikacja: `pytest tests/` zielony; przebieg CLI i GUI dla planu FPR zapisuje `fpr_results.csv`, raportuje empiryczny `FPR` dla wszystkich 5 wtyczek klasycznych i nie psuje odczytu starszych sesji bez `fpr_results.csv`.
 
-9.4. Opracowanie typowych planów analizy benchmarkowej, naprawa statystyki i ujednolicenie `report_mgr` ↔ `Analysis`.
-Przeczytaj `02_ARCHITECTURE.md` §3 oraz `gui.md` §7.6 i §8. Zmieniaj `core/metrics.py`, `core/report_mgr.py`, `gui/views/__init__.py`, `gui/views/analysis.py`, `cli/cli_app.py` i `tests/test_report.py`:
+9.4. Opracowanie typowych planów analizy benchmarkowej, naprawa statystyki i ujednolicenie `report_mgr` ↔ `Analysis`. [wykonane]
+Przeczytaj `02_ARCHITECTURE.md` §3 oraz `gui.md` §7.6 i §8. Zmieniaj `core/metrics.py`, `core/report_mgr.py`, `gui/views/__init__.py`, `gui/views/analysis.py`, `cli/cli_app.py` i `tests/test_report.py` oraz (decyzja użytkownika 2026-11-25) `tests/test_metrics.py`, `gui/app.py` (komendy CLI zakładki Analysis w oknie „Pomoc”) i dokumentację `02_ARCHITECTURE.md` §3–§4 (definicja 95% CI, zestawienie dwóch sesji, komenda `report --compare`) oraz `gui.md` §7.6 i §8 (widok szablonu 5 i kafelek zestawienia):
 * (1) **Równe ważenie na wykresie kompromisu:** popraw `report_mgr._tradeoff_table()` tak, aby średni `BER` po atakach był najpierw agregowany w obrębie kategorii (nazwy ataku), a dopiero potem uśredniany po kategoriach z równą wagą (przeszukiwanie 10 jakości JPEG nie dominuje średniej nad pozostałymi atakami).
 * (2) **Rozdzielenie dyspersji i 95% przedział ufności (CI):** w `metrics.summarize_results()` i `report_mgr.scenario_table()` rozdziel odchylenie standardowe i 95% przedział ufności po obrazach (dla stałego ataku) od rozrzutu po kategoriach ataków; dołącz przedział ufności do tabel scenariuszy i raportu zbiorczego.
 * (3) **Zestaw planów analizy w `Analysis` i CLI:** dopracuj szablony planera w `gui/views/analysis.py` (porównanie algorytmów, wpływ parametru ataku, kompromis parametru wtyczki, analiza FPR oraz zestawienie porównawcze dwóch zapisanych sesji, np. Profil A vs Profil B) i upewnij się, że każdy z nich ma prosty odpowiednik CLI.
@@ -123,13 +123,13 @@ Weryfikacja: `pytest tests/` zielony; `python -m cli.cli_app run src/example.png
 11.1. Utwardzenie kontraktu, skanu AST `test_plugin.py`, eliminacja duplikacji i pakiet dla autora zewnętrznego.
 Przeczytaj `plugin.md` §1–§7 oraz `projekt.md`. Zmieniaj `plugins/base_plugin.py`, `core/engine.py`, `test_plugin.py`, `agents/tool/check_plugins.py`, `plugins/plugin_template.py`, `tests/test_core.py` (oraz ewentualnie doprecyzuj sformułowania w `plugin.md` §7):
 * (1) **Utwardzenie skanu AST w `test_plugin.py`:** zablokuj operacje I/O z `skimage.io`, `scipy.io`, `torchvision.io`, `torch.hub` i `imageio`, a jednocześnie rozpoznawaj obiekt wywołania tak, aby prywatne/instancyjne metody typu `self.load()` lub `self.save()` nie dawały fałszywych odrzuceń.
-* (2) **Kontrola dynamicznej pojemności:** dodaj w `test_plugin.py` sprawdzenie, że `effective_capacity_bits()` (z `9.1`) zwraca dodatnią liczbę całkowitą spójną z `max_capacity_bits` przy domyślnych `params` oraz poprawnie aktualizuje się dla niestandardowych wartości `params`, jeśli wtyczka ją nadpisuje.
-* (3) **Samowystarczalność pakietu wdrożeniowego:** zaktualizuj `plugins/plugin_template.py` zgodnie z najnowszym kontraktem i zweryfikuj, czy zestaw `plugin.md` + `projekt.md` + `plugins/plugin_template.py` zawiera wszystkie informacje potrzebne zewnętrznemu inżynierowi (Cel 12) bez konieczności czytania kodu `core/`.
+* (2) **Kontrola dynamicznej pojemności i zgodności z planem FPR:** dodaj w `test_plugin.py` sprawdzenie, że `effective_capacity_bits()` (z `9.1`) zwraca dodatnią liczbę całkowitą spójną z `max_capacity_bits` przy domyślnych `params` oraz poprawnie aktualizuje się dla niestandardowych wartości `params`, jeśli wtyczka ją nadpisuje; sprawdź również, że `extract()` działa bez błędu na nieznakowanym obrazie naturalnym (a dla `is_blind=False` także dla pary dwóch różnych obrazów nośnych – wymaganie planu FPR z `plugin.md` §3).
+* (3) **Samowystarczalność pakietu wdrożeniowego:** zaktualizuj `plugins/plugin_template.py` zgodnie z najnowszym kontraktem (w tym chronione pomocniki `BasePlugin`) i zweryfikuj, czy zestaw `plugin.md` + `projekt.md` + `plugins/plugin_template.py` zawiera wszystkie aktualne wymagania dla zewnętrznego inżyniera (Cel 12) bez konieczności czytania kodu `core/`.
 * (4) **Eliminacja duplikacji w narzędziach weryfikacji i bazie wtyczek:**
   * Usuń w `test_plugin.py` zduplikowane doklejanie `"requires_gpu"` do `REQUIRED_CONFIG_KEYS` – użyj bezpośrednio `engine.REQUIRED_CONFIG_KEYS` (zaktualizowanego w `9.1`).
   * Wydziel wspólną funkcję `is_builtin_plugin(path)` w `core/engine.py` i zastąp nią powielone sprawdzanie ścieżki `plugins/` w `core/engine.py` oraz `test_plugin.py`.
   * Współdziel domyślne stałe kalibracyjne (`39–41 dB`, domena `Spatial`, profil `A`) między `test_plugin.py` a `agents/tool/check_plugins.py`.
-  * Dodaj w `plugins/base_plugin.py` chronione metody pomocnicze walidacji wejścia i parametrów (`_validate_image`, `_validate_payload`, `_require_in_range`, `_require_choice`) ujednolicające typy wyjątków (`ValueError`) bez naruszania samowystarczalności pliku wtyczki, i zastosuj je w `plugins/plugin_template.py`.
+  * Dodaj w `plugins/base_plugin.py` chronione metody pomocnicze walidacji wejścia i parametrów (`_validate_image`, `_validate_payload`, `_require_in_range` z odrzucaniem `NaN`/`inf` i `bool` jako liczby, `_require_choice`) ujednolicające typy wyjątków (`TypeError` dla braku `np.ndarray`, `ValueError` dla złego `dtype`/kształtu/ładunku/zakresu) bez naruszania samowystarczalności pliku wtyczki, i zastosuj je w `plugins/plugin_template.py` (`plugin.md` §1.2, `projekt.md` §3–§4).
 Weryfikacja: `pytest tests/test_core.py` (testy nowych reguł AST: blokada `skimage.io.imread`, przepuszczenie `self.save()`, kontrola dynamicznej pojemności i pomocników `BasePlugin`); `python test_plugin.py --plugin` dla wszystkich 5 wtyczek klasycznych i kopii `plugin_template.py` kończy się kodem 0; `check_docs.py` bez błędów.
 
 11.2. Poprawki merytoryczne, terminologiczne i ujednolicenie walidacji wtyczek klasycznych.
@@ -196,11 +196,16 @@ Przeczytaj `02_ARCHITECTURE.md` §3 oraz `gui.md` §8. Zmieniaj `core/report_mgr
 * (3) **Spójne wykrywanie wariantów osadzonych (`_embedded_branches`):** odczytuj pary `(plugin_key, params)` z `manifest.json` sesji (z bezpiecznym fallbackiem dla starszych sesji), spójnie z `gui/views/attack.py`, zamiast dzielenia nazw plików z `1_embedded/` po prefiksie (uniknięcie kolizji przy podkreśleniach w nazwach obrazów lub krótkich kluczach typu `dwt` vs `dwt_svd`).
 Weryfikacja: dopisz testy w `tests/test_report.py` dla manifestu ze 100 obrazami (weryfikacja wielostronicowości bez utraty treści), wtyczki użytkownika w izolowanym `workspace` oraz wykrywania gałęzi dla nazwy obrazu z podkreśleniami; uruchom `pytest tests/test_report.py`.
 
-13.3. Weryfikacja regresyjna i równoważność GUI ↔ CLI.
-Przeczytaj `02_ARCHITECTURE.md` §4 i `gui.md` §10.
-* Wykonaj kompleksowy test `streamlit.testing.v1.AppTest` (skrypt jednorazowy w `agents/scratchpad/`, niezatwierdzany w repozytorium) obejmujący wszystkie 7 zakładek: brak wyjątków, zachowanie konfiguracji wspólnej, gotowość przycisków W17, brak zapisu do `workspace/` przy zmianie kontrolek bez kliknięcia, nowy szablon FPR i nowe ataki DL.
-* Zweryfikuj równoważność potoku `embed → attack → extract` wykonanego w GUI i w CLI na tym samym obrazie (identyczne metryki `psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`, `passed`).
-Weryfikacja: `pytest tests/` zielony; `check_docs.py` bez błędów; podsumowanie testów w `logs/dev_journal.md`.
+13.3. Weryfikacja regresyjna i równoważność GUI ↔ CLI (dwa przebiegi).
+Przeczytaj `02_ARCHITECTURE.md` §4 i `gui.md` §10. Etap wykonywany jest **dwukrotnie**:
+* **Przebieg 1 (po `13.2`, przed `11.1`):**
+  * Wykonaj kompleksowy test `streamlit.testing.v1.AppTest` (skrypt jednorazowy w `agents/scratchpad/`, niezatwierdzany w repozytorium) obejmujący wszystkie 7 zakładek po refaktoryzacji `9` + `13.1` + `13.2`: brak wyjątków, zachowanie konfiguracji wspólnej, gotowość przycisków W17, brak zapisu do `workspace/` przy zmianie kontrolek bez kliknięcia, szablony planera (w tym FPR i porównanie dwóch sesji z `9.4`) oraz okno „Pomoc”.
+  * Zweryfikuj równoważność potoku `embed → attack → extract` wykonanego w GUI i w CLI na tym samym obrazie dla metod klasycznych (identyczne metryki `psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`, `passed`).
+  * Po zaliczeniu oznacz przebieg 1 w `logs/dev_journal.md` (punkt `13` w `instrukcje.md` pozostaje otwarty do przebiegu 2).
+* **Przebieg 2 (po `10.2`, przed `E.3`):**
+  * Powtórz pełny test `AppTest` 7 zakładek i weryfikację równoważności GUI ↔ CLI z uwzględnieniem nowej wtyczki z Celu `12` oraz obu ataków DL (`dl_regen` i `dl_adv` z Celu `10` / `D4`), potwierdzając brak regresji dla ataków klasycznych i bezbłędną pracę sesji z atakami DL.
+  * Po zaliczeniu oznacz cały etap `13.3` i Cel `13` jako `[wykonane]` w `audyt_poprawki.md`, `instrukcje.md` i `CLAUDE.md` §5.
+Weryfikacja (każdy przebieg): `pytest tests/` zielony; `check_docs.py` bez błędów; podsumowanie testów w `logs/dev_journal.md`.
 
 ---
 

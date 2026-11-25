@@ -16,7 +16,7 @@ from core import attack_mgr, image_mgr, metrics, payload_mgr, storage_mgr
 from gui import views as ui
 
 THEME_STYLESHEET: Path = Path(__file__).parent / "theme.css"
-CLI_PREFIX: str = "python -m cli.cli_app"
+CLI_PREFIX: str = ui.CLI_PREFIX
 STAGE_ARROW: str = " → "
 STATUS_SEPARATOR: str = " · "
 NO_SESSION: str = "Brak aktywnej sesji"
@@ -100,9 +100,11 @@ TABS: tuple[Tab, ...] = (
         (
             "import <folder>",
             "benchmark <folder> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
-            "--profile A --payload random --seed 42",
+            "--profile A --payload random --seed 42 [--fpr]",
+            "fpr <folder> --plugin <klucz>[:param=wartość,...] --profile A --payload random --seed 42",
             "report [--session <previous|nazwa>]",
             "report [--session <previous|nazwa>] --pdf <plik.pdf>",
+            "report --session <sesja 1> --compare <sesja 2>",
         ),
         shows_attack_syntax=True,
         shows_plugin_syntax=True,

@@ -41,8 +41,6 @@ DOMAIN_CATEGORIES: dict[str, tuple[str, str]] = {
     "DWT-SVD": (CLASSIC_FAMILY, "Hybrydowy"),
     "DL": ("DL", "Koder-dekoder CNN"),
 }
-"""Rodzina i podkategoria algorytmu według ``PLUGIN_CONFIG["domain"]`` (``gui.md`` §7.1)."""
-
 
 @dataclass(frozen=True)
 class Assumption:
