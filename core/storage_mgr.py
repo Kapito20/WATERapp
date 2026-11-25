@@ -73,6 +73,7 @@ STAGE_DIRS: tuple[str, ...] = (COVER_STAGE, EMBEDDED_STAGE, ATTACKED_STAGE, EXTR
 
 MANIFEST_NAME: str = "manifest.json"
 RESULTS_NAME: str = "results.csv"
+FPR_RESULTS_NAME: str = "fpr_results.csv"
 ERRORS_LOG_NAME: str = "app_errors.jsonl"
 
 RESULT_COLUMNS: tuple[str, ...] = (
@@ -95,6 +96,24 @@ RESULT_COLUMNS: tuple[str, ...] = (
     "extract_time_s",
     "passed",
 )
+
+FPR_RESULT_COLUMNS: tuple[str, ...] = (
+    "image",
+    "plugin",
+    "params",
+    "profile",
+    "payload",
+    "reference_image",
+    "capacity_bits",
+    "ber",
+    "ncc",
+    "false_positive",
+    "extract_time_s",
+)
+"""Kolumny ``fpr_results.csv`` (plan analizy FPR, ``02_ARCHITECTURE.md`` §3); ``reference_image`` – nośnik
+referencyjny wtyczki nieślepej (pusty dla ślepej)."""
+
+ANALYSIS_MODES: tuple[str, ...] = ("single", "benchmark", "fpr")
 
 PARAMS_HASH_LENGTH: int = 6
 NAME_SEPARATOR: str = "__"
@@ -478,7 +497,8 @@ def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
     """Przygotowuje pusty katalog etapu i usuwa wyniki etapów następnych.
 
     Ponowne wykonanie etapu nadpisuje jego katalog, a katalogi kolejnych etapów
-    i ``results.csv`` (wynik oceny ostatniego etapu) przestają być aktualne.
+    i ``results.csv`` (wynik oceny ostatniego etapu) przestają być aktualne. ``fpr_results.csv``
+    zależy wyłącznie od ``0_cover/`` i listy algorytmów manifestu, więc znika tylko z nowym ``0_cover/``.
 
     Returns:
         Ścieżka pustego katalogu etapu.
@@ -487,6 +507,8 @@ def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
     for later_stage in STAGE_DIRS[STAGE_DIRS.index(stage) :]:
         _remove_path(stage_dir(later_stage, workspace))
     _remove_path(results_path(current_dir(workspace)))
+    if stage == COVER_STAGE:
+        _remove_path(fpr_results_path(current_dir(workspace)))
     target = stage_dir(stage, workspace)
     target.mkdir(parents=True)
     return target
@@ -577,7 +599,7 @@ def new_manifest(
     """Tworzy manifest nowej analizy w układzie z ``02_ARCHITECTURE.md`` §3.
 
     Args:
-        mode: ``"single"`` albo ``"benchmark"``.
+        mode: ``"single"``, ``"benchmark"`` albo ``"fpr"`` (plan analizy FPR na obrazach nieznakowanych).
         images: Ścieżki obrazów źródłowych.
         profile: Nazwa profilu ładunku.
         payload: ``{"mode": ..., "seed": ..., "logo": ...}``.
@@ -587,8 +609,8 @@ def new_manifest(
     Raises:
         ValueError: Nieznany tryb analizy.
     """
-    if mode not in ("single", "benchmark"):
-        raise ValueError(f"Tryb analizy musi być 'single' albo 'benchmark', otrzymano: {mode!r}.")
+    if mode not in ANALYSIS_MODES:
+        raise ValueError(f"Tryb analizy musi należeć do {list(ANALYSIS_MODES)}, otrzymano: {mode!r}.")
     return {
         "created": datetime.now().isoformat(timespec="seconds"),
         "mode": mode,
@@ -636,6 +658,11 @@ def results_path(session: Path) -> Path:
     return Path(session) / RESULTS_NAME
 
 
+def fpr_results_path(session: Path) -> Path:
+    """Ścieżka ``fpr_results.csv`` (plan analizy FPR) w katalogu sesji (bieżącej lub zapisanej)."""
+    return Path(session) / FPR_RESULTS_NAME
+
+
 def append_result_row(row: Mapping[str, Any], workspace: Path = WORKSPACE_DIR) -> Path:
     """Dopisuje wiersz do ``results.csv`` bieżącej sesji; nagłówek przy pierwszym wierszu.
 
@@ -675,6 +702,48 @@ def read_results(session: Path | None = None) -> pd.DataFrame:
     results = pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str})
     extra = [column for column in results.columns if column not in RESULT_COLUMNS]
     return results.reindex(columns=[*RESULT_COLUMNS, *extra])
+
+
+def write_fpr_results(rows: Sequence[Mapping[str, Any]], workspace: Path = WORKSPACE_DIR) -> Path:
+    """Zapisuje ``fpr_results.csv`` bieżącej sesji w całości (nadpisuje poprzedni plik planu FPR).
+
+    Raises:
+        ValueError: Brak wierszy albo klucze wiersza różne od ``FPR_RESULT_COLUMNS``.
+
+    Returns:
+        Ścieżka pliku ``fpr_results.csv``.
+    """
+    if not rows:
+        raise ValueError("Brak wierszy fpr_results.csv do zapisu.")
+    for row in rows:
+        missing = [column for column in FPR_RESULT_COLUMNS if column not in row]
+        unexpected = sorted(set(row) - set(FPR_RESULT_COLUMNS))
+        if missing or unexpected:
+            raise ValueError(f"Wiersz fpr_results.csv: brak kolumn {missing}, nadmiarowe kolumny {unexpected}.")
+    path = fpr_results_path(current_dir(workspace))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as fpr_file:
+        writer = csv.DictWriter(fpr_file, fieldnames=FPR_RESULT_COLUMNS)
+        writer.writeheader()
+        writer.writerows({column: row[column] for column in FPR_RESULT_COLUMNS} for row in rows)
+    return path
+
+
+def read_fpr_results(session: Path | None = None) -> pd.DataFrame:
+    """Wczytuje ``fpr_results.csv`` sesji ``session`` (domyślnie bieżącej) w kolejności ``FPR_RESULT_COLUMNS``.
+
+    Pusta komórka ``reference_image`` (wtyczka ślepa) jest pustym tekstem, nie ``NaN``.
+
+    Raises:
+        FileNotFoundError: Sesja nie ma pliku planu FPR (sesje bez planu FPR i sesje sprzed celu 9).
+    """
+    path = fpr_results_path(current_dir() if session is None else Path(session))
+    if not path.is_file():
+        raise FileNotFoundError(f"Brak pliku {path}; uruchom plan analizy FPR (CLI fpr albo benchmark --fpr).")
+    results = pd.read_csv(path, dtype={"params": str, "profile": str, "reference_image": str})
+    results["reference_image"] = results["reference_image"].fillna("")
+    extra = [column for column in results.columns if column not in FPR_RESULT_COLUMNS]
+    return results.reindex(columns=[*FPR_RESULT_COLUMNS, *extra])
 
 
 def session_status(session: Path) -> dict[str, Any]:

@@ -22,8 +22,8 @@ CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują j
 | `extract()` | wszystkie pliki z `1_embedded/` (jako `none`) i `2_attacked/` | `3_extracted/` (odzyskane logo) |
 | `evaluate()` | `manifest.json` i katalogi etapów | wiersze w `results.csv` |
 | `run()` | jeden obraz, lista algorytmów, lista ataków | pełny potok (po przeniesieniu sesji) |
-| `benchmark()` | folder obrazów, lista algorytmów, lista ataków | pełny potok dla każdej kombinacji (po przeniesieniu sesji) |
-| `evaluate_fpr()` | folder nieznakowanych obrazów, profil, tryb ładunku, lista algorytmów z `params` | plan analizy FPR (Cel 9, `03_TOOLS_AND_ENV.md` §3.1): ekstrakcja na czystych obrazach z `0_cover/` i zapis `fpr_results.csv` bez zmiany 18 kolumn `results.csv` |
+| `benchmark()` | folder obrazów, lista algorytmów, lista ataków; opcja `fpr=True` | pełny potok dla każdej kombinacji (po przeniesieniu sesji); z `fpr=True` na końcu plan analizy FPR na nośnikach `0_cover/` tej samej sesji (`fpr_results.csv` obok `results.csv` – zestawienie `TPR@FPR`) |
+| `evaluate_fpr()` | folder nieznakowanych obrazów, profil, tryb ładunku, lista algorytmów z `params` | plan analizy FPR (Cel 9, `03_TOOLS_AND_ENV.md` §3.1) jako nowa analiza (po przeniesieniu sesji): `0_cover/`, `manifest.json` w trybie `fpr`, ekstrakcja na czystych obrazach z `0_cover/` i zapis `fpr_results.csv`; bez `1_embedded/` i `results.csv` (18 kolumn `results.csv` bez zmian) |
 | `attack_file()` | plik własny, lista ataków, folder wyjściowy | pliki `<plik>__<atak>-<ha>.png` w folderze wyjściowym; `current/` bez zmian |
 | `extract_file()` | plik własny, wtyczka z `params`, profil, nośnik (dla `is_blind=False`), opcjonalne logo wzorcowe, folder wyjściowy | odzyskany znak `<plik>__<wtyczka>-<hp>.png` w folderze wyjściowym, BER i NCC (puste bez logo wzorcowego); `current/` bez zmian |
 
@@ -81,7 +81,7 @@ workspace/
 ```json
 {
   "created": "2026-11-17T10:00:00",
-  "mode": "single | benchmark",
+  "mode": "single | benchmark | fpr",
   "images": ["workspace/datasets/boss/1.pgm", "..."],
   "profile": "A",
   "payload": {"mode": "random", "seed": 42, "logo": null},
@@ -100,7 +100,8 @@ workspace/
 * `capacity_bits` = `min(długość profilu, plugin.effective_capacity_bits())` dla rzeczywistej instancji wtyczki i jej `params` (domyślnie `PLUGIN_CONFIG["max_capacity_bits"]`, `plugin.md` §1.2); `ber` i `ncc` liczone na tych bitach; `bpp` = `capacity_bits / (512·512)`.
 * Brak ataku: `attack = none`. Kaskada: nazwy połączone `+`. `passed` – spełnienie progów z `03_TOOLS_AND_ENV.md` §3.2 (z warunkiem spójności bazowej wiersza `none`).
 * Czasy mierzone `time.perf_counter()` dla pojedynczego wywołania `embed()` i `extract()`.
-* **`fpr_results.csv`** (opcjonalny, generowany przez plan analizy FPR z celu 9): jeden wiersz na kombinację nieznakowany obraz z `0_cover/` × wtyczka × `params` (kolumny m.in. `image, plugin, params, profile, payload, capacity_bits, ber, ncc, false_positive, extract_time_s`). Brak pliku w starszych sesjach nie powoduje błędu odczytu.
+* **`fpr_results.csv`** (opcjonalny, generowany przez plan analizy FPR z celu 9): jeden wiersz na kombinację nieznakowany obraz z `0_cover/` × wtyczka × `params`; kolumny `image, plugin, params, profile, payload, reference_image, capacity_bits, ber, ncc, false_positive, extract_time_s` (`reference_image` – sąsiedni nośnik referencyjny wtyczki nieślepej, pusty dla ślepej; `false_positive` – `BER ≤ τ`, `03_TOOLS_AND_ENV.md` §3.1). Brak pliku w starszych sesjach nie powoduje błędu odczytu.
+* **Plan FPR w sesji:** sesja z samym planem FPR ma `mode = fpr` i `stages_done = ["fpr"]`; `benchmark --fpr` dopisuje `fpr` po `evaluate`. Etap `fpr` czyta wyłącznie `0_cover/` i listę algorytmów manifestu, więc nie należy do łańcucha `embed → attack → extract → evaluate`: ponowne wykonanie `attack` lub `extract` zachowuje `fpr_results.csv` i wpis `fpr`, a nowy `0_cover/` (nowa analiza) usuwa plik.
 
 **Raport zbiorczy** (`report`, Analysis): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki (`psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`) i czasu średnia, odchylenie standardowe, 95% przedział ufności (CI) oraz liczebność `n`. Tabele scenariuszy analizy (`gui.md` §8) stosują tę samą regułę grupowania i dodają minimum i maksimum (wąsy min–max wykresów). Na wykresie kompromisu niewidoczność–odporność średni `BER` po atakach jest agregowany z **równym ważeniem kategorii ataków** (najpierw średnia po obrazach i wariantach w obrębie nazwy ataku, następnie średnia po kategoriach ataków), rozdzielając dyspersję międzyobrazową od międzyatakowej.
 
@@ -121,7 +122,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 | Attack | `attack.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
 | Extraction | `extraction.py` | `extract`, `extract --file … --output …`, `report --pdf` | `engine.extract()`; `engine.extract_file()`; `report_mgr.export_pdf()` |
 | Lab | `lab.py` | `run` | `engine.run()` – analiza pojedyncza z listą algorytmów |
-| Analysis | `analysis.py` | `benchmark`, `benchmark --fpr` (lub `fpr`), `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna; `engine.evaluate_fpr()` – opcjonalny plan analizy FPR; raport zbiorczy, scenariusze i wykresy z `results.csv`/`fpr_results.csv`; `report_mgr.export_pdf()` |
+| Analysis | `analysis.py` | `benchmark`, `benchmark --fpr`, `fpr`, `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna (z `fpr=True` także plan FPR); `engine.evaluate_fpr()` – opcjonalny plan analizy FPR; raport zbiorczy, scenariusze i wykresy z `results.csv`/`fpr_results.csv`; `report_mgr.export_pdf()` |
 | Session | `session.py` | `session status`, `session save`, `session restore`, `session export`, `session delete`, `session clear`, `session list` | `storage_mgr.session_slots()` (stan slotów), `save_session()`, `restore_session()`, `export_session()`, `delete_saved_session()`, `clear_session()` |
 
 **Komendy CLI celów 8–10** (pozostałe bez zmian):
@@ -131,7 +132,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 * `logo <plik> [--profile A|B] [--threshold 0..254] [--invert]` – logo czarno-białe w rozmiarze profilu (`01_PROJECT_ASSUMPTIONS.md` §3.2) zapisane jako `workspace/payloads/<nazwa>_<profil>.png`, z podglądem znakowym w terminalu; bez `--threshold` próg Otsu;
 * `report [--session <slot>] --pdf <plik>` – raport PDF; `--session` przyjmuje `previous` albo nazwę sesji zapisanej, domyślnie `current`;
 * `attack --file <plik> --attack … --output <folder>` i `extract --file <plik> --plugin … --profile … [--cover …] [--logo …] --output <folder>` – funkcje na pliku własnym (§2);
-* `benchmark <folder> --fpr …` (lub dedykowana komenda `fpr`) – opcjonalny plan analizy FPR na nieznakowanych obrazach (cel 9, zapis `fpr_results.csv` w sesji; odpowiednik szablonu FPR w planerze `Analysis`);
+* `fpr <folder> --plugin … [--profile] [--payload] [--logo] [--seed]` – opcjonalny plan analizy FPR jako nowa analiza na nieznakowanych obrazach (cel 9, `engine.evaluate_fpr()`, zapis `fpr_results.csv`; odpowiednik szablonu 4 planera `Analysis` z wyłączonym przełącznikiem „Dołącz benchmark z listą ataków”); `benchmark <folder> … --fpr` – benchmark i plan FPR na tych samych nośnikach (zestawienie `TPR@FPR`; szablon 4 z włączonym przełącznikiem); `report` pokazuje tabele FPR (i `TPR@FPR`), gdy sesja zawiera `fpr_results.csv`, a dla sesji z samym planem FPR – wyłącznie je;
 * zakres `start..stop..step` w `--plugin` i `--attack` komend `embed`, `attack`, `run`, `benchmark` (§2), w tym ataki DL (`dl_regen`, `dl_adv` z `01_PROJECT_ASSUMPTIONS.md` §4.3).
 
 Podglądy GUI (mapa różnic, podgląd kroku ataku, łańcuch kaskady, podgląd sprowadzenia do 512x512) i okna Eksploratora nie mają odpowiednika w CLI: CLI przyjmuje ścieżki plików.

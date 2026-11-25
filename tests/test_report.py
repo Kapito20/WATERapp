@@ -430,3 +430,123 @@ def test_export_pdf_without_results(tmp_path: Path, caplog: pytest.LogCaptureFix
 
     assert document.startswith(b"%PDF")
     assert _page_count(document) == 4
+
+
+def _synthetic_fpr_results() -> pd.DataFrame:
+    """Syntetyczny ``fpr_results.csv``: te same warianty wtyczek co ``results``, 3 obrazy nieznakowane."""
+    rows = [
+        {
+            "image": f"clean{image_index}.png",
+            "plugin": plugin,
+            "params": storage_mgr.canonical_json(params),
+            "profile": "A",
+            "payload": "random:seed=42",
+            "reference_image": "",
+            "capacity_bits": 1024,
+            "ber": ber,
+            "ncc": 0.0,
+            "false_positive": metrics.is_false_positive(ber),
+            "extract_time_s": 0.005,
+        }
+        for plugin, params, offset in PLUGIN_VARIANTS
+        for image_index, ber in enumerate((0.46 - offset, 0.5, 0.53))
+    ]
+    return pd.DataFrame(rows, columns=list(storage_mgr.FPR_RESULT_COLUMNS))
+
+
+def test_fpr_tables_summary_and_curve_in_registry_order() -> None:
+    fpr_results = _synthetic_fpr_results()
+
+    tables = report_mgr.fpr_tables(fpr_results)
+
+    assert list(tables.summary["plugin"]) == ["dct", "dct", "dct", "lsb"]
+    assert list(tables.summary[report_mgr.PLUGIN_LABEL_COLUMN]) == [
+        "dct (quant_scale=0.5)",
+        "dct (quant_scale=1.0)",
+        "dct (quant_scale=1.5)",
+        "lsb",
+    ]
+    assert len(tables.rows) == len(fpr_results) and report_mgr.PLUGIN_LABEL_COLUMN in tables.rows.columns
+    assert len(tables.curve) == len(PLUGIN_VARIANTS) * len(metrics.FPR_THRESHOLDS)
+    lsb_curve = tables.curve[tables.curve["plugin"] == "lsb"]
+    lsb_ber = fpr_results.loc[fpr_results["plugin"] == "lsb", "ber"]
+    assert list(lsb_curve[report_mgr.FPR_TAU_COLUMN]) == list(metrics.FPR_THRESHOLDS)
+    assert list(lsb_curve[metrics.FPR_COLUMN]) == pytest.approx(list(metrics.detection_curve(lsb_ber)))
+    assert list(lsb_curve[report_mgr.BINOMIAL_FPR_COLUMN]) == pytest.approx([metrics.binomial_fpr(1024, tau) for tau in metrics.FPR_THRESHOLDS])
+    assert tables.tpr.empty
+
+
+def test_fpr_tables_with_results_give_tpr_at_fpr_per_attack_variant(results: pd.DataFrame) -> None:
+    tables = report_mgr.fpr_tables(_synthetic_fpr_results(), results)
+
+    lsb_jpeg_70 = _row(tables.tpr, plugin="lsb", attack="jpeg", attack_params='[{"quality": 70}]')
+    assert len(tables.tpr) == len(PLUGIN_VARIANTS) * len(ATTACK_VARIANTS)
+    assert lsb_jpeg_70[metrics.TAU_AT_TARGET_COLUMN] == pytest.approx(0.45)
+    assert lsb_jpeg_70[metrics.TPR_COLUMN] == pytest.approx(1.0)
+    assert lsb_jpeg_70[metrics.TPR_AT_TARGET_COLUMN] == pytest.approx(1.0)
+    assert lsb_jpeg_70[report_mgr.ATTACK_LABEL_COLUMN] == "jpeg(quality=70)"
+    assert list(dict.fromkeys(tables.tpr["plugin"])) == ["dct", "lsb"]
+
+
+def test_fpr_tables_of_empty_selection_are_empty() -> None:
+    fpr_results = report_mgr.select_results(_synthetic_fpr_results(), [("dwt", "{}")])
+
+    tables = report_mgr.fpr_tables(fpr_results)
+
+    assert tables.rows.empty and tables.summary.empty and tables.curve.empty and tables.tpr.empty
+
+
+def test_format_fpr_and_tpr_summaries_as_text(results: pd.DataFrame) -> None:
+    tables = report_mgr.fpr_tables(_synthetic_fpr_results(), results)
+
+    fpr_text = report_mgr.format_fpr_summary(tables.summary)
+    tpr_text = report_mgr.format_tpr_summary(tables.tpr)
+
+    assert list(fpr_text.columns) == list(report_mgr.FPR_TEXT_COLUMNS)
+    assert list(tpr_text.columns) == list(report_mgr.TPR_TEXT_COLUMNS)
+    lsb = fpr_text[fpr_text["plugin"] == "lsb"].iloc[0]
+    assert lsb[metrics.FPR_COLUMN] == "0.000" and lsb[report_mgr.BER_RANGE_COLUMN] == "0.4600 – 0.5300"
+    assert lsb[report_mgr.BINOMIAL_FPR_COLUMN] == "8.1e-123"
+    assert lsb[metrics.BINOMIAL_TAU_COLUMN] == f"{metrics.binomial_threshold(1024):.4f}"
+    assert set(report_mgr.FPR_COLUMN_WIDTHS) == set(report_mgr.FPR_TEXT_COLUMNS)
+    assert set(report_mgr.TPR_COLUMN_WIDTHS) == set(report_mgr.TPR_TEXT_COLUMNS)
+    assert sum(report_mgr.FPR_COLUMN_WIDTHS.values()) == pytest.approx(1.0)
+    assert sum(report_mgr.TPR_COLUMN_WIDTHS.values()) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("log10_value", "expected"),
+    [(-122.094, "8.1e-123"), (math.log10(0.51), "5.1e-01"), (0.0, "1.0e+00"), (-math.inf, "0"), (math.nan, report_mgr.MISSING_VALUE)],
+)
+def test_format_log10_probability(log10_value: float, expected: str) -> None:
+    assert report_mgr.format_log10_probability(log10_value) == expected
+
+
+def test_export_pdf_of_fpr_only_session_adds_fpr_pages(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    clean = tmp_path / "czyste"
+    clean.mkdir()
+    for index in range(2):
+        shutil.copy(EXAMPLE_IMAGE, clean / f"clean{index}.png")
+    report = engine.evaluate_fpr(clean, ["lsb", "dwt_dct"], workspace=tmp_path)
+    assert report.errors == []
+
+    document = _export_without_glyph_warnings(storage_mgr.current_dir(tmp_path), caplog)
+
+    metadata_thresholds_stages_summary = 4
+    fpr_chart_and_table = 2
+    assert _page_count(document) == metadata_thresholds_stages_summary + fpr_chart_and_table
+
+
+def test_export_pdf_of_benchmark_with_fpr_adds_tpr_page(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    clean = tmp_path / "czyste"
+    clean.mkdir()
+    shutil.copy(EXAMPLE_IMAGE, clean / "clean.png")
+    report = engine.benchmark(clean, ["lsb"], ["jpeg"], workspace=tmp_path, fpr=True)
+    assert report.errors == []
+    session = storage_mgr.current_dir(tmp_path)
+    scenarios = report_mgr.detect_scenarios(storage_mgr.read_results(session))
+
+    document = _export_without_glyph_warnings(session, caplog)
+
+    fpr_chart_table_and_tpr = 3
+    assert _page_count(document) == 4 + len(scenarios) + fpr_chart_table_and_tpr

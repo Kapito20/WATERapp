@@ -4,8 +4,9 @@ Specyfikacja: ``02_ARCHITECTURE.md`` §3 (raport zbiorczy, raport PDF) oraz ``ag
 (scenariusze). ``select_results`` zawęża wyniki do wybranej konfiguracji wykresów (warianty wtyczek
 i ataki), ``detect_scenarios`` wykrywa scenariusze w ``results.csv``, ``scenario_table`` podaje
 wartości wykresu według reguły grupowania raportu zbiorczego (``metrics.summarize_results`` ze
-statystykami min i max), a ``export_pdf`` składa raport PDF dowolnego slotu sesji (``matplotlib``
-bez ``pyplot``). Moduł wyłącznie czyta sesję.
+statystykami min i max), ``fpr_tables`` – wartości kafelka planu analizy FPR z ``fpr_results.csv``
+(cel 9), a ``export_pdf`` składa raport PDF dowolnego slotu sesji (``matplotlib`` bez ``pyplot``).
+Moduł wyłącznie czyta sesję.
 
 Koszt czasowy liczony jest z wierszy ``attack = none``: każde osadzenie występuje w nich
 dokładnie raz, a w wierszach z atakiem ten sam czas ``embed()`` jest powtórzony. Wąsy wykresów
@@ -15,6 +16,7 @@ poza dziedzinę metryki.
 
 import io
 import json
+import math
 import textwrap
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -70,6 +72,9 @@ TITLE_TRADEOFF: str = "Kompromis niewidoczność–odporność"
 TITLE_BER_MATRIX: str = "Średni BER: algorytm × atak"
 TITLE_MARKS: str = "Znaki odzyskane: algorytm × atak"
 TITLE_TIMING: str = "Koszt obliczeniowy wtyczek"
+TITLE_FPR: str = "Fałszywe alarmy (FPR) na obrazach nieznakowanych"
+TITLE_FPR_TABLE: str = "Fałszywe alarmy (FPR): empiryczny FPR i referencja dwumianowa"
+TITLE_TPR_AT_FPR: str = "TPR@FPR: wykrycie znaku przy docelowym FPR"
 
 MIN_SWEEP_VALUES: int = 3
 VALUE_COLUMN: str = "value"
@@ -87,6 +92,50 @@ SERIES_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payload")
 """Kolumny grupujące bez ataku: wariant wtyczki w sesji (profil i ładunek są stałe w sesji)."""
 POOLED_ATTACK: str = "*"
 MISSING_VALUE: str = "—"
+
+FPR_TAU_COLUMN: str = "tau"
+BINOMIAL_FPR_COLUMN: str = "binomial_fpr"
+BER_RANGE_COLUMN: str = "ber_range"
+RATE_DECIMALS: int = 3
+TAU_DECIMALS: int = 2
+BINOMIAL_TAU_DECIMALS: int = 4
+FPR_TEXT_COLUMNS: tuple[str, ...] = (
+    "plugin",
+    "params",
+    SUMMARY_COUNT_COLUMN,
+    "capacity_bits",
+    metrics.FALSE_POSITIVES_COLUMN,
+    metrics.FPR_COLUMN,
+    "ber",
+    BER_RANGE_COLUMN,
+    "ncc",
+    metrics.TAU_AT_TARGET_COLUMN,
+    BINOMIAL_FPR_COLUMN,
+    metrics.BINOMIAL_TAU_COLUMN,
+)
+TPR_TEXT_COLUMNS: tuple[str, ...] = (
+    "plugin",
+    "params",
+    "attack",
+    "attack_params",
+    SUMMARY_COUNT_COLUMN,
+    metrics.NEGATIVE_COUNT_COLUMN,
+    metrics.FPR_COLUMN,
+    metrics.TPR_COLUMN,
+    metrics.TAU_AT_TARGET_COLUMN,
+    metrics.TPR_AT_TARGET_COLUMN,
+)
+FPR_LEGEND: str = (
+    f"fpr – udział obrazów nieznakowanych z BER ≤ τ = {metrics.BER_MAX_ATTACKED}; tau_at_target – największy próg "
+    f"siatki z empirycznym FPR ≤ α = {metrics.FPR_TARGET:.1%}; binomial_fpr – teoretyczny FPR losowej ekstrakcji "
+    "K = capacity_bits bitów przy τ (Macq i in. 2004); binomial_tau – próg τ, przy którym ten FPR nie przekracza α. "
+    "Wtyczka nieślepa: obrazem referencyjnym jest sąsiedni nośnik (kolumna reference_image fpr_results.csv)."
+)
+TPR_LEGEND: str = (
+    f"tpr, fpr – udział obrazów ze znakiem (results.csv) i nieznakowanych (fpr_results.csv) z BER ≤ τ = "
+    f"{metrics.BER_MAX_ATTACKED}; tau_at_target – największy próg siatki z FPR ≤ α = {metrics.FPR_TARGET:.1%} na obrazach "
+    "nieznakowanych wariantu; tpr_at_target – TPR@FPR przy tym progu (0, gdy żaden próg nie spełnia α)."
+)
 
 SeriesKey = tuple[str, str]
 """Wariant wtyczki: klucz i ``params`` w postaci JSON z ``results.csv``."""
@@ -179,6 +228,42 @@ SUMMARY_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
 )
 """Szerokość kolumny tabeli raportu zbiorczego jako ułamek szerokości tabeli (suma 1)."""
 
+FPR_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
+    {
+        "plugin": 0.06,
+        "params": 0.14,
+        SUMMARY_COUNT_COLUMN: 0.03,
+        "capacity_bits": 0.07,
+        metrics.FALSE_POSITIVES_COLUMN: 0.08,
+        metrics.FPR_COLUMN: 0.05,
+        "ber": 0.1,
+        BER_RANGE_COLUMN: 0.1,
+        "ncc": 0.1,
+        metrics.TAU_AT_TARGET_COLUMN: 0.08,
+        BINOMIAL_FPR_COLUMN: 0.09,
+        metrics.BINOMIAL_TAU_COLUMN: 0.1,
+    }
+)
+TPR_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
+    {
+        "plugin": 0.08,
+        "params": 0.2,
+        "attack": 0.1,
+        "attack_params": 0.2,
+        SUMMARY_COUNT_COLUMN: 0.05,
+        metrics.NEGATIVE_COUNT_COLUMN: 0.07,
+        metrics.FPR_COLUMN: 0.07,
+        metrics.TPR_COLUMN: 0.07,
+        metrics.TAU_AT_TARGET_COLUMN: 0.08,
+        metrics.TPR_AT_TARGET_COLUMN: 0.08,
+    }
+)
+"""Szerokości kolumn tabel planu FPR na stronie PDF (ułamek szerokości tabeli, suma 1)."""
+FPR_TEXT_LEFT_COLUMNS: frozenset[str] = frozenset({"plugin", "params", "attack", "attack_params"})
+FPR_JITTER_WIDTH: float = 0.25
+FPR_AXIS_MARGIN: float = 0.05
+TABLE_LEGEND_TOP: float = 0.05
+
 MAX_MARK_ROWS: int = 10
 MAX_MARK_COLUMNS: int = 12
 """Najwięcej wariantów wtyczek (wierszy) i wariantów ataku (kolumn) macierzy znaków na stronie PDF."""
@@ -203,6 +288,21 @@ class Scenario:
     def metrics(self) -> tuple[str, ...]:
         """Metryki prezentowane w scenariuszu."""
         return SCENARIO_METRICS[self.kind]
+
+
+@dataclass(frozen=True)
+class FprTables:
+    """Wartości kafelka planu analizy FPR (``gui.md`` §8) w kolejności rejestru wtyczek.
+
+    ``rows`` – wiersze ``fpr_results.csv`` (rozkład BER bez osadzenia), ``summary`` – ``metrics.summarize_fpr``,
+    ``curve`` – krzywa ``FPR(τ)`` z referencją dwumianową na siatce ``metrics.FPR_THRESHOLDS``, ``tpr`` –
+    ``metrics.summarize_tpr_at_fpr`` (pusta bez ``results.csv``). Każda tabela ma kolumnę ``plugin_label``.
+    """
+
+    rows: pd.DataFrame
+    summary: pd.DataFrame
+    curve: pd.DataFrame
+    tpr: pd.DataFrame
 
 
 def detect_scenarios(results: pd.DataFrame) -> list[Scenario]:
@@ -331,11 +431,89 @@ def recovered_mark_path(session: Path, row: Mapping[str, Any]) -> Path:
     return Path(session) / storage_mgr.EXTRACTED_STAGE / f"{stem}{storage_mgr.IMAGE_SUFFIX}"
 
 
+def fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None = None) -> FprTables:
+    """Wartości kafelka planu FPR z ``fpr_results.csv`` i opcjonalnie ``results.csv`` tej samej sesji.
+
+    Args:
+        fpr_results: Wiersze ``fpr_results.csv`` (obrazy nieznakowane).
+        results: Wiersze ``results.csv`` (obrazy ze znakiem) – zestawienie ``TPR@FPR``; ``None`` albo
+            pusta ramka – tabela ``tpr`` pusta.
+    """
+    labels = _plugin_labels(fpr_results) if not fpr_results.empty else {}
+    rows = _sorted(fpr_results, ("plugin", "params", IMAGE_COLUMN)) if not fpr_results.empty else fpr_results
+    rows = rows.assign(**{PLUGIN_LABEL_COLUMN: [labels[key] for key in zip(rows["plugin"], rows["params"])]})
+    summary = metrics.summarize_fpr(fpr_results)
+    if not summary.empty:
+        summary = _sorted(summary, ("plugin", "params"))
+    summary = summary.assign(**{PLUGIN_LABEL_COLUMN: [labels[key] for key in zip(summary["plugin"], summary["params"])]})
+    tpr = pd.DataFrame(columns=[*metrics.TPR_SUMMARY_COLUMNS, PLUGIN_LABEL_COLUMN, ATTACK_LABEL_COLUMN])
+    if results is not None and not results.empty and not fpr_results.empty:
+        paired = metrics.summarize_tpr_at_fpr(results, fpr_results)
+        if not paired.empty:
+            tpr = _sorted(_with_labels(paired, results), ("plugin", "params", "attack", "attack_params"))
+    return FprTables(rows, summary, _fpr_curve(fpr_results, summary), tpr)
+
+
+def format_fpr_summary(summary: pd.DataFrame) -> pd.DataFrame:
+    """Podsumowanie planu FPR jako tekst (CLI, PDF i GUI): kolumny ``FPR_TEXT_COLUMNS``."""
+    ber_decimals = METRIC_DECIMALS["ber"]
+    text = pd.DataFrame(
+        {
+            "plugin": summary["plugin"].astype(str),
+            "params": summary["params"].astype(str),
+            SUMMARY_COUNT_COLUMN: summary[SUMMARY_COUNT_COLUMN].astype(int).astype(str),
+            "capacity_bits": summary["capacity_bits"].astype(int).astype(str),
+            metrics.FALSE_POSITIVES_COLUMN: summary[metrics.FALSE_POSITIVES_COLUMN].astype(int).astype(str),
+            metrics.FPR_COLUMN: [format_number(value, RATE_DECIMALS) for value in summary[metrics.FPR_COLUMN]],
+            "ber": [format_mean_std("ber", mean, std) for mean, std in zip(summary["ber_mean"], summary["ber_std"])],
+            BER_RANGE_COLUMN: [
+                f"{format_number(low, ber_decimals)} – {format_number(high, ber_decimals)}"
+                for low, high in zip(summary["ber_min"], summary["ber_max"])
+            ],
+            "ncc": [format_mean_std("ncc", mean, std) for mean, std in zip(summary["ncc_mean"], summary["ncc_std"])],
+            metrics.TAU_AT_TARGET_COLUMN: [format_number(value, TAU_DECIMALS) for value in summary[metrics.TAU_AT_TARGET_COLUMN]],
+            BINOMIAL_FPR_COLUMN: [format_log10_probability(value) for value in summary[metrics.BINOMIAL_FPR_LOG10_COLUMN]],
+            metrics.BINOMIAL_TAU_COLUMN: [
+                format_number(value, BINOMIAL_TAU_DECIMALS) for value in summary[metrics.BINOMIAL_TAU_COLUMN]
+            ],
+        },
+        columns=list(FPR_TEXT_COLUMNS),
+    )
+    return text.reset_index(drop=True)
+
+
+def format_tpr_summary(tpr: pd.DataFrame) -> pd.DataFrame:
+    """Zestawienie ``TPR@FPR`` jako tekst (CLI, PDF i GUI): kolumny ``TPR_TEXT_COLUMNS``."""
+    text = tpr[["plugin", "params", "attack", "attack_params"]].astype(str)
+    for column in (SUMMARY_COUNT_COLUMN, metrics.NEGATIVE_COUNT_COLUMN):
+        text[column] = tpr[column].astype(int).astype(str)
+    for column in (metrics.FPR_COLUMN, metrics.TPR_COLUMN, metrics.TPR_AT_TARGET_COLUMN):
+        text[column] = [format_number(value, RATE_DECIMALS) for value in tpr[column]]
+    text[metrics.TAU_AT_TARGET_COLUMN] = [format_number(value, TAU_DECIMALS) for value in tpr[metrics.TAU_AT_TARGET_COLUMN]]
+    return text[list(TPR_TEXT_COLUMNS)].reset_index(drop=True)
+
+
+def format_log10_probability(value: Any) -> str:
+    """Prawdopodobieństwo zapisane logarytmem dziesiętnym jako ``m.me±w`` (np. ``8.1e-123``); ``−∞`` → ``0``."""
+    number = float(value)
+    if math.isnan(number):
+        return MISSING_VALUE
+    if math.isinf(number):
+        return "0" if number < 0 else "∞"
+    exponent = math.floor(number)
+    mantissa = 10.0 ** (number - exponent)
+    if round(mantissa, 1) >= 10.0:
+        mantissa /= 10.0
+        exponent += 1
+    return f"{mantissa:.1f}e{exponent:+03d}"
+
+
 def export_pdf(session: str | Path) -> bytes:
     """Raport PDF sesji (dowolny slot) jako bajty; sesja pozostaje bez zmian.
 
     Strony A4: metadane i środowisko, progi ``passed``, obrazy etapów pierwszego obrazu
-    (do ``MAX_STAGE_BRANCHES`` gałęzi), raport zbiorczy i wykres każdego scenariusza.
+    (do ``MAX_STAGE_BRANCHES`` gałęzi), raport zbiorczy, wykres każdego scenariusza oraz – gdy
+    sesja zawiera ``fpr_results.csv`` – sekcja planu FPR (wykresy, tabela FPR i ``TPR@FPR``).
 
     Raises:
         FileNotFoundError: Sesja nie ma ``manifest.json``.
@@ -343,6 +521,7 @@ def export_pdf(session: str | Path) -> bytes:
     session_dir = Path(session)
     manifest = storage_mgr.read_manifest(session_dir)
     results = _read_optional_results(session_dir)
+    fpr_results = _read_optional_fpr_results(session_dir)
     buffer = io.BytesIO()
     with matplotlib.rc_context(dict(PDF_RC_PARAMS)):
         pages = [
@@ -351,6 +530,7 @@ def export_pdf(session: str | Path) -> bytes:
             *_stage_pages(session_dir, manifest),
             *_summary_pages(results),
             *(_scenario_page(results, scenario, session_dir, manifest) for scenario in detect_scenarios(results)),
+            *_fpr_pages(fpr_results, results),
         ]
         _add_footers(pages, session_dir.name)
         with PdfPages(buffer, metadata={"Title": f"Raport sesji {session_dir.name}", "Creator": "WATERapp"}) as pdf:
@@ -651,6 +831,34 @@ def _read_optional_results(session: Path) -> pd.DataFrame:
     return storage_mgr.read_results(session)
 
 
+def _read_optional_fpr_results(session: Path) -> pd.DataFrame:
+    if not storage_mgr.fpr_results_path(session).is_file():
+        return pd.DataFrame(columns=list(storage_mgr.FPR_RESULT_COLUMNS))
+    return storage_mgr.read_fpr_results(session)
+
+
+def _fpr_curve(fpr_results: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
+    """Krzywa ``FPR(τ)`` wariantu wtyczki i referencja dwumianowa ``P_fa(τ)`` dla ``K = capacity_bits``."""
+    columns = [*SERIES_COLUMNS, PLUGIN_LABEL_COLUMN, FPR_TAU_COLUMN, metrics.FPR_COLUMN, BINOMIAL_FPR_COLUMN]
+    groups = {key: group["ber"] for key, group in fpr_results.groupby(list(SERIES_COLUMNS), sort=False, dropna=False)}
+    records: list[dict[str, Any]] = []
+    for row in summary.to_dict("records"):
+        key = tuple(row[column] for column in SERIES_COLUMNS)
+        rates = metrics.detection_curve(groups[key])
+        capacity = int(row["capacity_bits"])
+        for tau, rate in zip(metrics.FPR_THRESHOLDS, rates):
+            records.append(
+                {
+                    **{column: row[column] for column in SERIES_COLUMNS},
+                    PLUGIN_LABEL_COLUMN: row[PLUGIN_LABEL_COLUMN],
+                    FPR_TAU_COLUMN: tau,
+                    metrics.FPR_COLUMN: float(rate),
+                    BINOMIAL_FPR_COLUMN: metrics.binomial_fpr(capacity, tau),
+                }
+            )
+    return pd.DataFrame(records, columns=columns)
+
+
 def _metadata_page(session: Path, manifest: Mapping[str, Any]) -> Figure:
     profile = payload_mgr.PROFILES.get(str(manifest.get("profile")))
     profile_text = f"{profile.name} ({profile.n_bits} bitów, logo {profile.side}x{profile.side})" if profile else str(manifest.get("profile"))
@@ -707,6 +915,15 @@ def _thresholds_page() -> Figure:
                 f"– progi; linia kropkowana – odczyt losowy BER = {metrics.RANDOM_GUESS_BER}.",
                 "Kompromis niewidoczność–odporność: PSNR osadzenia (none) i średni BER po wszystkich atakach sesji.",
                 "Koszt czasowy liczony z wierszy none (każde osadzenie mierzone raz).",
+            ],
+        ),
+        (
+            "Plan analizy FPR (fpr_results.csv, opcjonalny)",
+            [
+                f"Fałszywy alarm: ekstrakcja z obrazu nieznakowanego daje BER ≤ τ = {metrics.BER_MAX_ATTACKED}; "
+                "FPR – udział takich obrazów, krzywa FPR(τ) na siatce progów 0–0,5.",
+                f"TPR@FPR: próg τ* z empirycznym FPR ≤ α = {metrics.FPR_TARGET:.1%} (WAVES) i udział obrazów ze znakiem "
+                "z BER ≤ τ*; referencja dwumianowa – FPR losowej ekstrakcji K bitów (Macq i in. 2004).",
             ],
         ),
     ]
@@ -808,18 +1025,29 @@ def _summary_pages(results: pd.DataFrame) -> list[Figure]:
     if results.empty:
         return [_text_page("Raport zbiorczy", [("Brak wyników", ["Sesja nie zawiera results.csv (etap extract nie został wykonany)."])])]
     text = format_summary(metrics.summarize_results(results))
+    return _text_table_pages("Raport zbiorczy: średnia ± odchylenie standardowe (n)", text)
+
+
+def _text_table_pages(
+    title: str,
+    text: pd.DataFrame,
+    widths: Mapping[str, float] = SUMMARY_COLUMN_WIDTHS,
+    left_columns: Collection[str] = SUMMARY_GROUP_COLUMNS,
+    subtitle: str = "",
+) -> list[Figure]:
+    """Tabela tekstowa dzielona na strony A4 (raport zbiorczy, tabele planu FPR)."""
     header = list(text.columns)
-    rows = [[_wrap_cell(column, value) for column, value in zip(header, row)] for row in text.itertuples(index=False)]
+    rows = [[_wrap_cell(column, value, widths) for column, value in zip(header, row)] for row in text.itertuples(index=False)]
     chunks = _paginate(rows)
     return [
-        _table_page(f"Raport zbiorczy: średnia ± odchylenie standardowe (n) – część {index + 1}/{len(chunks)}", header, chunk)
+        _table_page(f"{title} – część {index + 1}/{len(chunks)}", header, chunk, widths, left_columns, subtitle)
         for index, chunk in enumerate(chunks)
     ]
 
 
-def _wrap_cell(column: str, value: str) -> list[str]:
+def _wrap_cell(column: str, value: str, widths: Mapping[str, float] = SUMMARY_COLUMN_WIDTHS) -> list[str]:
     table_width_pt = A4_LANDSCAPE[0] * POINTS_PER_INCH * SUMMARY_TABLE_BOX[2]
-    characters = int(SUMMARY_COLUMN_WIDTHS[column] * table_width_pt / SUMMARY_CHAR_WIDTH_PT)
+    characters = int(widths[column] * table_width_pt / SUMMARY_CHAR_WIDTH_PT)
     return textwrap.wrap(value, characters, break_long_words=True) or [""]
 
 
@@ -840,24 +1068,34 @@ def _row_lines(row: Sequence[Sequence[str]]) -> float:
     return max(len(cell) for cell in row) + SUMMARY_ROW_PADDING
 
 
-def _table_page(title: str, header: Sequence[str], rows: Sequence[Sequence[Sequence[str]]]) -> Figure:
+def _table_page(
+    title: str,
+    header: Sequence[str],
+    rows: Sequence[Sequence[Sequence[str]]],
+    widths: Mapping[str, float] = SUMMARY_COLUMN_WIDTHS,
+    left_columns: Collection[str] = SUMMARY_GROUP_COLUMNS,
+    subtitle: str = "",
+) -> Figure:
+    """Strona tabeli: kolumny ``left_columns`` wyrównane do lewej, pozostałe (liczby) do prawej; ``subtitle`` – legenda pod tabelą."""
     figure = Figure(figsize=A4_LANDSCAPE)
     figure.text(0.03, 0.95, title, fontsize=12, weight="bold")
+    if subtitle:
+        figure.text(0.03, TABLE_LEGEND_TOP, textwrap.fill(subtitle, 210), fontsize=6.5, va="top")
     axis = figure.add_axes(SUMMARY_TABLE_BOX)
     axis.set_axis_off()
     axis.set_xlim(0, 1)
     axis.set_ylim(0, 1)
     line_height = 1.0 / (SUMMARY_LINES_PER_PAGE + 2 + SUMMARY_ROW_PADDING)
-    lefts = np.cumsum([0.0, *(SUMMARY_COLUMN_WIDTHS[column] for column in header)])
+    lefts = np.cumsum([0.0, *(widths[column] for column in header)])
     top = 1.0
-    _draw_table_row(axis, header, [[column] for column in header], lefts, top, line_height, weight="bold")
+    _draw_table_row(axis, header, [[column] for column in header], lefts, top, line_height, left_columns, weight="bold")
     top -= (1 + SUMMARY_ROW_PADDING) * line_height
     axis.plot([0, 1], [top, top], color="black", linewidth=0.6)
     for index, row in enumerate(rows):
         height = _row_lines(row) * line_height
         if index % 2:
             axis.fill_between([0, 1], top - height, top, color="#eeeeee", linewidth=0)
-        _draw_table_row(axis, header, row, lefts, top, line_height)
+        _draw_table_row(axis, header, row, lefts, top, line_height, left_columns)
         top -= height
     return figure
 
@@ -869,10 +1107,11 @@ def _draw_table_row(
     lefts: np.ndarray,
     top: float,
     line_height: float,
+    left_columns: Collection[str],
     weight: str = "normal",
 ) -> None:
     for index, (column, lines) in enumerate(zip(header, cells)):
-        numeric = column == SUMMARY_COUNT_COLUMN or column in SUMMARY_VALUE_COLUMNS
+        numeric = column not in left_columns
         x = lefts[index + 1] - 0.004 if numeric else lefts[index] + 0.002
         axis.text(
             x,
@@ -1212,6 +1451,75 @@ def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> Non
         handles=[Patch(facecolor="lightgray", label="embed()"), Patch(facecolor="lightgray", hatch="//", label="extract()")],
         fontsize=7,
     )
+
+
+def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame) -> list[Figure]:
+    """Sekcja planu FPR (``gui.md`` §8): wykresy, tabela FPR z referencją dwumianową i ``TPR@FPR``."""
+    if fpr_results.empty:
+        return []
+    tables = fpr_tables(fpr_results, results)
+    pages = [
+        _fpr_chart_page(tables),
+        *_text_table_pages(
+            TITLE_FPR_TABLE, format_fpr_summary(tables.summary), FPR_COLUMN_WIDTHS, FPR_TEXT_LEFT_COLUMNS, FPR_LEGEND
+        ),
+    ]
+    if not tables.tpr.empty:
+        pages.extend(
+            _text_table_pages(
+                TITLE_TPR_AT_FPR, format_tpr_summary(tables.tpr), TPR_COLUMN_WIDTHS, FPR_TEXT_LEFT_COLUMNS, TPR_LEGEND
+            )
+        )
+    return pages
+
+
+def _fpr_chart_page(tables: FprTables) -> Figure:
+    figure = _chart_figure(A4_LANDSCAPE)
+    counts = tables.summary[SUMMARY_COUNT_COLUMN].astype(int)
+    chips = [
+        "Metryki: BER, FPR",
+        f"Wtyczki: {', '.join(plugin_order(tables.summary['plugin']))}",
+        f"n = {counts.min()}" if counts.min() == counts.max() else f"n = {counts.min()}–{counts.max()}",
+        f"τ = {metrics.BER_MAX_ATTACKED}",
+        f"α = {metrics.FPR_TARGET:.1%}",
+    ]
+    figure.suptitle(f"{TITLE_FPR}\n{' · '.join(chips)}", fontsize=12, x=0.02, ha="left")
+    distribution_axis, curve_axis = figure.subplots(1, 2)
+    _draw_fpr_distribution(distribution_axis, tables)
+    _draw_fpr_curve(curve_axis, tables)
+    return figure
+
+
+def _draw_fpr_distribution(axis: Axes, tables: FprTables) -> None:
+    """Rozkład BER bez osadzenia: pudełko i punkty obrazów na wariant wtyczki, linie progu τ i odczytu losowego."""
+    styles = _series_styles(tables.summary)
+    labels = list(styles)
+    values = [tables.rows.loc[tables.rows[PLUGIN_LABEL_COLUMN] == label, "ber"].to_numpy(dtype=float) for label in labels]
+    axis.boxplot(values, positions=range(len(labels)), widths=0.5, showfliers=False, medianprops={"color": "black"})
+    for position, (label, points) in enumerate(zip(labels, values)):
+        offsets = np.linspace(-FPR_JITTER_WIDTH / 2, FPR_JITTER_WIDTH / 2, len(points)) if len(points) > 1 else np.zeros(1)
+        axis.scatter(position + offsets, points, s=10, color=styles[label]["color"], zorder=3)
+    axis.set_xticks(range(len(labels)), labels, rotation=30, ha="right")
+    _finish_axis(axis, "ber", "Wtyczka", thresholds=(metrics.BER_MAX_ATTACKED,))
+    axis.set_ylabel("BER (obrazy nieznakowane)")
+    highest = max(float(tables.rows["ber"].max()), metrics.RANDOM_GUESS_BER)
+    axis.set_ylim(0.0, highest + FPR_AXIS_MARGIN)
+
+
+def _draw_fpr_curve(axis: Axes, tables: FprTables) -> None:
+    """Empiryczna krzywa ``FPR(τ)`` wariantów i referencja dwumianowa dla każdej pojemności ``K``."""
+    styles = _series_styles(tables.summary)
+    for label, style in styles.items():
+        series = tables.curve[tables.curve[PLUGIN_LABEL_COLUMN] == label]
+        axis.plot(series[FPR_TAU_COLUMN], series[metrics.FPR_COLUMN], color=style["color"], marker=style["marker"], markersize=3, label=label)
+    for capacity in sorted(tables.summary["capacity_bits"].astype(int).unique()):
+        reference = [metrics.binomial_fpr(int(capacity), tau) for tau in metrics.FPR_THRESHOLDS]
+        axis.plot(metrics.FPR_THRESHOLDS, reference, **RANDOM_GUESS_LINE_STYLE, label=f"referencja dwumianowa (K = {capacity})")
+    axis.axvline(metrics.BER_MAX_ATTACKED, **THRESHOLD_LINE_STYLE)
+    axis.set_xlabel("Próg τ (BER)")
+    axis.set_ylabel("FPR")
+    axis.set_ylim(-0.02, 1.02)
+    axis.legend(fontsize=7)
 
 
 def _attack_rank_key(column: pd.Series) -> pd.Series:

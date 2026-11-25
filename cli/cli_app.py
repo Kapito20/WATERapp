@@ -17,6 +17,9 @@ Składnia opcji:
     w rozmiarze profilu do ``workspace/payloads/``.
     ``import --plugin <plik>_plugin.py`` uruchamia ``test_plugin.py`` i po zaliczeniu kopiuje
     wtyczkę do ``workspace/plugins/``; ``plugins --remove <klucz>`` usuwa wtyczkę użytkownika.
+    ``fpr <folder> --plugin …`` to plan analizy FPR na obrazach nieznakowanych (nowa analiza,
+    ``fpr_results.csv``), a ``benchmark <folder> … --fpr`` wykonuje go na nośnikach benchmarku
+    (zestawienie ``TPR@FPR``).
 """
 
 from enum import StrEnum
@@ -96,6 +99,10 @@ PREVIEW_GLYPHS: dict[tuple[bool, bool], str] = {
     (True, True): "█",
 }
 SLOT_HELP = "Slot sesji: current, previous albo nazwa sesji z workspace/saved/."
+FPR_OPTION_HELP: str = (
+    "Po benchmarku plan analizy FPR na nieznakowanych nośnikach 0_cover/ tej samej sesji: fpr_results.csv "
+    "i zestawienie TPR@FPR."
+)
 IMPORT_FILES_HELP: str = (
     "Pliki obrazów z dysku albo jeden folder obrazów (kopia do workspace/uploads/<nazwa>/ jako zbiór analizy "
     "zbiorczej; podfoldery pomijane). Z --plugin: pliki <klucz>_plugin.py."
@@ -275,8 +282,9 @@ def benchmark_command(
     payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_RANDOM),
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+    fpr: Annotated[bool, typer.Option("--fpr", help=FPR_OPTION_HELP)] = False,
 ) -> None:
-    """Analiza statystyczna: folder obrazów × wtyczki × ataki, z raportem zbiorczym."""
+    """Analiza statystyczna: folder obrazów × wtyczki × ataki, z raportem zbiorczym (z --fpr także plan FPR)."""
     with _user_errors(), _progress_bar("benchmark") as on_progress:
         report = engine.benchmark(
             folder,
@@ -287,10 +295,40 @@ def benchmark_command(
             logo=logo,
             seed=seed,
             on_progress=on_progress,
+            fpr=fpr,
         )
     if not report.results.empty:
         _print_summary(metrics.summarize_results(report.results), "Raport zbiorczy (benchmark)")
     _print_results_location()
+    if report.fpr_results is not None:
+        _print_fpr_tables(report.fpr_results, report.results, "Plan FPR (benchmark --fpr)")
+        _print_fpr_location()
+    _finish(report.errors)
+
+
+@app.command("fpr")
+def fpr_command(
+    folder: Annotated[Path, typer.Argument(help="Folder obrazów nieznakowanych.")],
+    plugins: Annotated[list[str], typer.Option("--plugin", "-p", help=PLUGIN_HELP)],
+    profile: Annotated[ProfileName, typer.Option("--profile", help=PROFILE_HELP)] = DEFAULT_PROFILE,
+    payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_RANDOM),
+    logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
+    seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+) -> None:
+    """Plan analizy FPR: odczyt ładunku z nieznakowanych obrazów folderu (nowa analiza, fpr_results.csv)."""
+    with _user_errors(), _progress_bar("fpr") as on_progress:
+        report = engine.evaluate_fpr(
+            folder,
+            _parse_plugin_options(plugins),
+            profile=profile.value,
+            payload_mode=payload.value,
+            logo=logo,
+            seed=seed,
+            on_progress=on_progress,
+        )
+    if report.fpr_results is not None:
+        _print_fpr_tables(report.fpr_results, None, "Plan FPR")
+    _print_fpr_location()
     _finish(report.errors)
 
 
@@ -301,12 +339,22 @@ def report_command(
     ] = None,
     pdf: Annotated[Path | None, typer.Option("--pdf", help="Zapisz raport PDF sesji do pliku (np. raport.pdf).")] = None,
 ) -> None:
-    """Raport zbiorczy z results.csv: średnia, odchylenie standardowe i n w grupach; opcjonalnie raport PDF."""
+    """Raport zbiorczy z results.csv (średnia, odchylenie i n w grupach) i tabele planu FPR; opcjonalnie raport PDF.
+
+    Sesja bez results.csv, ale z fpr_results.csv (plan FPR), pokazuje wyłącznie tabele FPR.
+    """
     slot = session or storage_mgr.CURRENT_DIR_NAME
     with _user_errors():
         session_dir = _existing_slot(slot)
-        summary = metrics.summarize_results(storage_mgr.read_results(session_dir))
-    _print_summary(summary, f"Raport zbiorczy: {slot}")
+        has_fpr = storage_mgr.fpr_results_path(session_dir).is_file()
+        results = None
+        if storage_mgr.results_path(session_dir).is_file() or not has_fpr:
+            results = storage_mgr.read_results(session_dir)
+        fpr_results = storage_mgr.read_fpr_results(session_dir) if has_fpr else None
+    if results is not None:
+        _print_summary(metrics.summarize_results(results), f"Raport zbiorczy: {slot}")
+    if fpr_results is not None:
+        _print_fpr_tables(fpr_results, results, f"Plan FPR: {slot}")
     if pdf is None:
         return
     with _user_errors(), console.status("Raport PDF…"):
@@ -568,6 +616,32 @@ def _print_summary(summary: pd.DataFrame, title: str) -> None:
     for column in text.columns:
         numeric = column == metrics.SUMMARY_COUNT_COLUMN or column in metrics.SUMMARY_VALUE_COLUMNS
         table.add_column(column, justify="right" if numeric else "left")
+    for row in text.itertuples(index=False):
+        table.add_row(*row)
+    console.print(table)
+
+
+def _print_fpr_location() -> None:
+    console.print(f"Wyniki planu FPR: {storage_mgr.fpr_results_path(storage_mgr.current_dir())}")
+
+
+def _print_fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None, title: str) -> None:
+    """Tabela FPR z referencją dwumianową i – przy wynikach ze znakiem – zestawienie TPR@FPR (``report_mgr``)."""
+    if fpr_results.empty:
+        console.print("[yellow]Brak wierszy fpr_results.csv do podsumowania.[/yellow]")
+        return
+    tables = report_mgr.fpr_tables(fpr_results, results)
+    _print_text_table(report_mgr.format_fpr_summary(tables.summary), f"{title}: fałszywe alarmy na obrazach nieznakowanych")
+    console.print(report_mgr.FPR_LEGEND, highlight=False)
+    if not tables.tpr.empty:
+        _print_text_table(report_mgr.format_tpr_summary(tables.tpr), f"{title}: TPR@FPR")
+        console.print(report_mgr.TPR_LEGEND, highlight=False)
+
+
+def _print_text_table(text: pd.DataFrame, title: str) -> None:
+    table = Table(title=title)
+    for column in text.columns:
+        table.add_column(column, justify="left" if column in report_mgr.FPR_TEXT_LEFT_COLUMNS else "right")
     for row in text.itertuples(index=False):
         table.add_row(*row)
     console.print(table)

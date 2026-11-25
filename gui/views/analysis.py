@@ -1,14 +1,16 @@
 """Zakładka Analysis: planer badania, kafelki scenariuszy i raport zbiorczy z ``results.csv`` slotu sesji.
 
-Odpowiedniki CLI: ``benchmark``, ``report`` i ``report --pdf`` (``02_ARCHITECTURE.md`` §4), funkcje
-``engine.benchmark()``, ``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``,
+Odpowiedniki CLI: ``benchmark``, ``benchmark --fpr``, ``fpr``, ``report`` i ``report --pdf``
+(``02_ARCHITECTURE.md`` §4), funkcje ``engine.benchmark()``, ``engine.evaluate_fpr()``,
+``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``, ``report_mgr.fpr_tables()``,
 ``report_mgr.export_pdf()`` i ``metrics.summarize_results()``. Źródłem wyników jest slot
 ``current``, ``previous`` albo sesja zapisana. Układ: ``agents/prompts/gui.md`` §7.6, kafelki
 scenariuszy i wykresy §8. Planer korzysta z konfiguracji wspólnej z Embedding, Attack i Lab
 (W23), a podgląd pokazuje ją obok konfiguracji wybranej sesji. „Konfiguracja wykresów” (W24)
 wybiera widok (porównanie algorytmów albo wpływ parametru), warianty algorytmów i ataki
 (``report_mgr.select_results``). Wykresy prezentują wyłącznie wartości ``scenario_table``
-(średnia, min, max, ``n``) i wąsy ``report_mgr.whiskers``; GUI nie liczy statystyk.
+(średnia, min, max, ``n``) i wąsy ``report_mgr.whiskers``; GUI nie liczy statystyk. Kafelek planu
+analizy FPR (szablon 4 planera) prezentuje ``report_mgr.fpr_tables`` z ``fpr_results.csv``.
 """
 
 import json
@@ -39,7 +41,8 @@ PLAN_OPEN: str = "1"
 TEMPLATE_COMPARE: str = "Porównanie algorytmów"
 TEMPLATE_ATTACK_SWEEP: str = "Odporność w funkcji parametru ataku"
 TEMPLATE_PLUGIN_SWEEP: str = "Kompromis parametr wtyczki – jakość"
-TEMPLATES: tuple[str, ...] = (TEMPLATE_COMPARE, TEMPLATE_ATTACK_SWEEP, TEMPLATE_PLUGIN_SWEEP)
+TEMPLATE_FPR: str = "Analiza FPR (obrazy nieznakowane)"
+TEMPLATES: tuple[str, ...] = (TEMPLATE_COMPARE, TEMPLATE_ATTACK_SWEEP, TEMPLATE_PLUGIN_SWEEP, TEMPLATE_FPR)
 TEMPLATE_DESCRIPTIONS: Mapping[str, str] = {
     TEMPLATE_COMPARE: (
         "Każdy algorytm z listy (także ten sam algorytm z innymi parametrami) przetwarza ten sam folder i tę samą "
@@ -54,7 +57,13 @@ TEMPLATE_DESCRIPTIONS: Mapping[str, str] = {
         "Algorytm z listy z zakresem jednego parametru („Zakres parametru algorytmu”): PSNR i SSIM (wariant none) "
         "oraz BER na liście ataków w funkcji wartości parametru (co najmniej 3 wartości)."
     ),
+    TEMPLATE_FPR: (
+        "Odczyt ładunku każdym algorytmem z listy z nieznakowanych obrazów folderu (bez osadzania i ataków): "
+        "fałszywe alarmy BER ≤ τ, krzywa FPR(τ) i referencja dwumianowa w fpr_results.csv. Przełącznik dołącza "
+        "benchmark z listą ataków na tych samych obrazach – zestawienie TPR@FPR."
+    ),
 }
+FPR_BENCHMARK_KEY: str = "analysis-fpr-benchmark"
 COMPARE_MIN_PLUGINS: int = 2
 PLANNER_GRID_COLUMNS: int = 4
 
@@ -156,6 +165,19 @@ THRESHOLDS: Mapping[str, tuple[tuple[float, str], ...]] = {
 }
 ATTACKED_BER_THRESHOLD: tuple[tuple[float, str], ...] = THRESHOLDS["ber"][:1]
 RANDOM_GUESS_TEXT: str = f"odczyt losowy (BER = {metrics.RANDOM_GUESS_BER})"
+FPR_TAU_TEXT: str = f"τ = {metrics.BER_MAX_ATTACKED}"
+FPR_TARGET_TEXT: str = f"α = {metrics.FPR_TARGET:.1%}"
+FPR_TAU_AXIS_TITLE: str = "Próg τ (BER)"
+FPR_AXIS_TITLE: str = "FPR"
+FPR_COUNT_HELP: str = f"Liczba obrazów nieznakowanych ({storage_mgr.FPR_RESULTS_NAME}) na wariant algorytmu."
+FPR_TAU_HELP: str = "Fałszywy alarm: ekstrakcja z obrazu nieznakowanego daje BER ≤ τ (próg BER po ataku, metrics.BER_MAX_ATTACKED)."
+FPR_TARGET_HELP: str = "Docelowy FPR dla TPR@FPR i progu dwumianowego (WAVES: TPR@0.1%FPR)."
+FPR_NO_TPR_TEXT: str = (
+    f"TPR@FPR wymaga {storage_mgr.RESULTS_NAME} w tej samej sesji: przełącznik „Dołącz benchmark z listą ataków” "
+    "szablonu „Analiza FPR” albo CLI benchmark --fpr."
+)
+FPR_AXIS_MARGIN: float = 0.05
+BINOMIAL_LINE_COLOR: str = "gray"
 
 SeriesStyles = tuple[dict[str, str], dict[str, int]]
 
@@ -183,13 +205,19 @@ class ChartSelection:
 
 @dataclass(frozen=True)
 class Study:
-    """Argumenty ``engine.benchmark()`` z konfiguracji wspólnej po kliknięciu „Uruchom badanie”."""
+    """Argumenty silnika z konfiguracji wspólnej po kliknięciu „Uruchom badanie”.
+
+    ``benchmark`` – ``engine.benchmark()`` (z ``fpr`` – z planem FPR na tych samych nośnikach);
+    bez ``benchmark`` – wyłącznie ``engine.evaluate_fpr()`` (szablon 4 bez przełącznika).
+    """
 
     folder: Path
     plugins: list[ui.PluginRequest]
     attacks: list[ui.AttackCascade]
     payload: ui.PayloadSettings
     logo: Path
+    benchmark: bool = True
+    fpr: bool = False
 
 
 def render() -> None:
@@ -202,7 +230,8 @@ def render() -> None:
     plan_requested = _apply_queries()
     session = _render_source()
     preview = st.container()
-    expanded = plan_requested or not storage_mgr.results_path(session).is_file()
+    has_fpr = storage_mgr.fpr_results_path(session).is_file()
+    expanded = plan_requested or not (storage_mgr.results_path(session).is_file() or has_fpr)
     plugins = engine.discover_plugins()
     with ui.panel("Planer badania", PANEL_KEY, expanded=expanded):
         study = _render_planner(plugins)
@@ -214,15 +243,20 @@ def render() -> None:
             _run_study(study)
 
     results = ui.session_results(session)
-    if results is None:
+    has_fpr = storage_mgr.fpr_results_path(session).is_file()
+    if results is None and has_fpr:
+        _render_fpr(session, None)
+    elif results is None:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-empty"):
             st.info(
-                "Brak results.csv w wybranej sesji – uruchom badanie w planerze powyżej (zakładka Analysis) "
-                "albo analizę pojedynczą w zakładce Lab."
+                f"Brak {storage_mgr.RESULTS_NAME} i {storage_mgr.FPR_RESULTS_NAME} w wybranej sesji – uruchom badanie "
+                "w planerze powyżej (zakładka Analysis) albo analizę pojedynczą w zakładce Lab."
             )
     else:
         _render_kpis(results)
-        _render_scenarios(session, results)
+        selection = _render_scenarios(session, results)
+        if has_fpr and selection.view == VIEW_COMPARE and selection.series:
+            _render_fpr(session, selection.series)
         _render_summary(session, results)
 
     # Przycisk nagłówka powstaje po akcji, więc jego stan odpowiada sesji po badaniu.
@@ -297,6 +331,15 @@ def _render_planner(plugins: Mapping[str, engine.PluginInfo]) -> Study | None:
         "Szablon badania", TEMPLATES, default=TEMPLATE_COMPARE, required=True, key=TEMPLATE_KEY
     )
     st.caption(TEMPLATE_DESCRIPTIONS[template])
+    with_benchmark = template != TEMPLATE_FPR or st.toggle(
+        "Dołącz benchmark z listą ataków (TPR@FPR)",
+        key=FPR_BENCHMARK_KEY,
+        help=(
+            "Wyłączony: wyłącznie odczyt z nieznakowanych obrazów (engine.evaluate_fpr, CLI fpr; lista ataków nieużywana). "
+            "Włączony: osadzenie, lista ataków i ekstrakcja, a potem plan FPR na tych samych nośnikach "
+            "(engine.benchmark z fpr=True, CLI benchmark --fpr)."
+        ),
+    )
     folder_column, payload_column, plugin_column, attack_column = st.columns(PLANNER_GRID_COLUMNS)
     with folder_column:
         st.markdown("**Zbiór obrazów**")
@@ -327,7 +370,15 @@ def _render_planner(plugins: Mapping[str, engine.PluginInfo]) -> Study | None:
     )
     if not clicked or config.folder is None:
         return None
-    return Study(config.folder, config.plugins, config.attacks, config.payload, config.logo)
+    return Study(
+        config.folder,
+        config.plugins,
+        config.attacks,
+        config.payload,
+        config.logo,
+        benchmark=with_benchmark,
+        fpr=template == TEMPLATE_FPR,
+    )
 
 
 def _preview_source(folder: Path | None) -> ui.PreviewSource | None:
@@ -368,6 +419,22 @@ def _show_study_results() -> None:
 
 def _run_study(study: Study) -> None:
     with ui.input_errors(), ui.progress_bar() as on_progress:
+        if not study.benchmark:
+            fpr_report = engine.evaluate_fpr(
+                study.folder,
+                study.plugins,
+                profile=study.payload.profile,
+                payload_mode=study.payload.mode,
+                logo=study.logo,
+                seed=study.payload.seed,
+                on_progress=on_progress,
+            )
+            st.success(
+                f"Plan FPR zakończony: {_row_count(fpr_report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME} "
+                f"bieżącej sesji (źródło wyników: {ui.CURRENT_SESSION_LABEL})."
+            )
+            ui.stage_errors(fpr_report.errors)
+            return
         report = engine.benchmark(
             study.folder,
             study.plugins,
@@ -377,12 +444,18 @@ def _run_study(study: Study) -> None:
             logo=study.logo,
             seed=study.payload.seed,
             on_progress=on_progress,
+            fpr=study.fpr,
         )
+        fpr_text = f" i {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME}" if study.fpr else ""
         st.success(
-            f"Badanie zakończone: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME} bieżącej sesji "
+            f"Badanie zakończone: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}{fpr_text} bieżącej sesji "
             f"(źródło wyników: {ui.CURRENT_SESSION_LABEL})."
         )
         ui.stage_errors(report.errors)
+
+
+def _row_count(frame: pd.DataFrame | None) -> int:
+    return 0 if frame is None else len(frame)
 
 
 def _render_kpis(results: pd.DataFrame) -> None:
@@ -467,14 +540,18 @@ def _options_key(prefix: str, options: Sequence[Any]) -> str:
     return f"{prefix}-{storage_mgr.params_hash([list(option) if isinstance(option, tuple) else option for option in options])}"
 
 
-def _render_scenarios(session: Path, results: pd.DataFrame) -> None:
-    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności tabeli ``gui.md`` §8."""
+def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:
+    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności tabeli ``gui.md`` §8.
+
+    Returns:
+        Wybór „Konfiguracji wykresów” (widok i warianty algorytmów obowiązują też kafelek planu FPR).
+    """
     labels = _display_labels(results)
     selection = _render_chart_configuration(results, labels)
     if not selection.series:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-no-series"):
             st.info("Brak wybranych algorytmów – zaznacz co najmniej jeden w „Konfiguracji wykresów” (pole „Algorytmy”).")
-        return
+        return selection
     scenarios = [
         (scenario, table)
         for scenario, table in _session_scenarios(session, selection)
@@ -490,6 +567,7 @@ def _render_scenarios(session: Path, results: pd.DataFrame) -> None:
     for index, (scenario, table) in enumerate(scenarios):
         context = ChartContext(session, selection.metric, selection.image, f"analysis-scenario-{index}")
         _render_scenario(scenario, table, labels, context)
+    return selection
 
 
 def _display_labels(results: pd.DataFrame) -> dict[report_mgr.SeriesKey, str]:
@@ -1005,6 +1083,147 @@ def _metric_of(column: str) -> str:
         if column.endswith(suffix):
             return column.removesuffix(suffix)
     return column
+
+
+def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) -> None:
+    """Kafelek planu analizy FPR (``gui.md`` §8): rozkład BER bez osadzenia, krzywa FPR(τ), tabele FPR i TPR@FPR.
+
+    ``series`` – warianty algorytmów z „Konfiguracji wykresów”; ``None`` (sesja bez ``results.csv``) – wszystkie.
+    """
+    tables = _session_fpr_tables(session, series)
+    with ui.tile(ui.TILE_NEUTRAL, "analysis-fpr"):
+        st.markdown(f"**{report_mgr.TITLE_FPR}**")
+        ui.badge_row(_fpr_badges(tables))
+        if tables.rows.empty:
+            st.caption(f"Brak wierszy {storage_mgr.FPR_RESULTS_NAME} dla wybranych algorytmów.")
+            return
+        rows = _with_display_series(tables.rows)
+        curve = _with_display_series(tables.curve)
+        distribution_column, curve_column = st.columns(2)
+        with distribution_column:
+            _fpr_distribution_chart(rows)
+        with curve_column:
+            _fpr_curve_chart(curve, tables.summary)
+        with st.expander("Tabela scenariusza"):
+            _fpr_dataframe(report_mgr.format_fpr_summary(tables.summary))
+            st.caption(report_mgr.FPR_LEGEND)
+            if tables.tpr.empty:
+                st.caption(FPR_NO_TPR_TEXT)
+            else:
+                st.markdown("**TPR@FPR**")
+                _fpr_dataframe(report_mgr.format_tpr_summary(tables.tpr))
+                st.caption(report_mgr.TPR_LEGEND)
+        with st.expander(f"Surowe dane pomiarowe ({storage_mgr.FPR_RESULTS_NAME})"):
+            st.dataframe(
+                rows.drop(columns=[report_mgr.PLUGIN_LABEL_COLUMN, SERIES_COLUMN]).assign(
+                    **{ui.PLUGIN_COLUMN: ui.plugin_labels(rows[ui.PLUGIN_COLUMN])}
+                ),
+                hide_index=True,
+                column_config={
+                    column: st.column_config.NumberColumn(column, format=f"%.{decimals}f")
+                    for column, decimals in metrics.METRIC_DECIMALS.items()
+                },
+            )
+
+
+def _session_fpr_tables(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) -> report_mgr.FprTables:
+    results_path = storage_mgr.results_path(session)
+    results_mtime_ns = results_path.stat().st_mtime_ns if results_path.is_file() else 0
+    fpr_mtime_ns = storage_mgr.fpr_results_path(session).stat().st_mtime_ns
+    return _fpr_tables(str(session), fpr_mtime_ns, results_mtime_ns, series)
+
+
+@st.cache_data(show_spinner=False, max_entries=SCENARIO_CACHE_ENTRIES)
+def _fpr_tables(
+    session: str, fpr_mtime_ns: int, results_mtime_ns: int, series: tuple[report_mgr.SeriesKey, ...] | None
+) -> report_mgr.FprTables:
+    """``report_mgr.fpr_tables`` wybranych wariantów, buforowane po czasach modyfikacji obu plików wyników."""
+    fpr_results = storage_mgr.read_fpr_results(Path(session))
+    results = storage_mgr.read_results(Path(session)) if results_mtime_ns else None
+    if series is not None:
+        fpr_results = report_mgr.select_results(fpr_results, series)
+        results = report_mgr.select_results(results, series) if results is not None else None
+    return report_mgr.fpr_tables(fpr_results, results)
+
+
+def _fpr_badges(tables: report_mgr.FprTables) -> list[ui.Badge]:
+    badges: list[ui.Badge] = [(report_mgr.METRIC_AXIS_TITLES[BER_METRIC], "gray"), (FPR_AXIS_TITLE, "gray")]
+    badges.extend(ui.plugin_chip(plugin) for plugin in dict.fromkeys(tables.summary[ui.PLUGIN_COLUMN]))
+    counts = tables.summary[metrics.SUMMARY_COUNT_COLUMN]
+    if not counts.empty:
+        low, high = int(counts.min()), int(counts.max())
+        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {low if low == high else f'{low}–{high}'}", "gray", FPR_COUNT_HELP))
+    badges.append((FPR_TAU_TEXT, "gray", FPR_TAU_HELP))
+    badges.append((FPR_TARGET_TEXT, "gray", FPR_TARGET_HELP))
+    return badges
+
+
+def _with_display_series(table: pd.DataFrame) -> pd.DataFrame:
+    """Etykieta wariantu do wyświetlenia (``gui.md`` §4): nazwa algorytmu i parametry różniące warianty."""
+    return table.assign(
+        **{
+            SERIES_COLUMN: [
+                ui.plugin_label(plugin) + str(label).removeprefix(plugin)
+                for plugin, label in zip(table[ui.PLUGIN_COLUMN], table[report_mgr.PLUGIN_LABEL_COLUMN])
+            ]
+        }
+    )
+
+
+def _fpr_distribution_chart(rows: pd.DataFrame) -> None:
+    """Rozkład BER bez osadzenia: pudełko i punkty obrazów na wariant algorytmu, próg τ i odczyt losowy."""
+    colors, _ = _series_styles(rows)
+    figure = px.box(
+        rows,
+        x=SERIES_COLUMN,
+        y=BER_METRIC,
+        color=SERIES_COLUMN,
+        color_discrete_map=colors,
+        points="all",
+        category_orders={SERIES_COLUMN: list(colors)},
+        hover_data={report_mgr.IMAGE_COLUMN: True, "reference_image": True, "ncc": ":.4f"},
+    )
+    figure.update_layout(showlegend=False)
+    figure.update_yaxes(range=[0.0, max(float(rows[BER_METRIC].max()), metrics.RANDOM_GUESS_BER) + FPR_AXIS_MARGIN])
+    _show_chart(figure, SERIES_AXIS_TITLE, BER_METRIC, "analysis-fpr-distribution", thresholds=ATTACKED_BER_THRESHOLD)
+
+
+def _fpr_curve_chart(curve: pd.DataFrame, summary: pd.DataFrame) -> None:
+    """Empiryczna krzywa FPR(τ) wariantów i referencja dwumianowa dla każdej pojemności ``K`` (linia kropkowana)."""
+    colors, _ = _series_styles(curve)
+    figure = px.line(
+        curve,
+        x=report_mgr.FPR_TAU_COLUMN,
+        y=metrics.FPR_COLUMN,
+        color=SERIES_COLUMN,
+        color_discrete_map=colors,
+        markers=True,
+        category_orders={SERIES_COLUMN: list(colors)},
+    )
+    for capacity in sorted(summary["capacity_bits"].astype(int).unique()):
+        figure.add_trace(
+            go.Scatter(
+                x=metrics.FPR_THRESHOLDS,
+                y=[metrics.binomial_fpr(int(capacity), tau) for tau in metrics.FPR_THRESHOLDS],
+                mode="lines",
+                line={"dash": RANDOM_GUESS_LINE_DASH, "color": BINOMIAL_LINE_COLOR},
+                name=f"referencja dwumianowa (K = {capacity})",
+            )
+        )
+    figure.add_vline(
+        x=metrics.BER_MAX_ATTACKED,
+        line_dash=THRESHOLD_LINE_DASH,
+        line_color=THRESHOLD_LINE_COLOR,
+        annotation_text=FPR_TAU_TEXT,
+        annotation_position="top left",
+    )
+    figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
+    _show_chart(figure, FPR_TAU_AXIS_TITLE, None, "analysis-fpr-curve", y_title=FPR_AXIS_TITLE)
+
+
+def _fpr_dataframe(text: pd.DataFrame) -> None:
+    """Tabela tekstowa planu FPR (te same liczby co CLI i PDF) z nazwami algorytmów zamiast kluczy."""
+    st.dataframe(text.assign(**{ui.PLUGIN_COLUMN: ui.plugin_labels(text[ui.PLUGIN_COLUMN])}), hide_index=True)
 
 
 def _render_summary(session: Path, results: pd.DataFrame) -> None:

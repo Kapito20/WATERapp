@@ -1,15 +1,21 @@
-"""Metryki niewidoczności i odporności, progi robocze, raport zbiorczy i mapa różnic.
+"""Metryki niewidoczności i odporności, progi robocze, raport zbiorczy, FPR i mapa różnic.
 
 Specyfikacja: ``03_TOOLS_AND_ENV.md`` §3.1 (definicje), §3.2 (progi) oraz
 ``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``). PSNR i SSIM liczone
 są na obrazach RGB ``uint8`` – dla pary nośnik → obraz ze znakiem (``psnr``, ``ssim``)
 i dla pary obraz ze znakiem → obraz po ataku (``attack_psnr``, ``attack_ssim``); BER i NCC
-na wektorach bitów ``{0, 1}``. Mapa różnic jest podglądem GUI (``agents/prompts/gui.md`` §6)
-i nie trafia do ``results.csv``.
+na wektorach bitów ``{0, 1}``. Plan analizy FPR (cel 9) ocenia BER ekstrakcji z obrazów
+nieznakowanych (``fpr_results.csv``): empiryczny ``FPR(τ)``, referencję dwumianową losowej
+ekstrakcji (Macq i in. 2004) i ``TPR@FPR`` (WAVES, An i in. 2024). Mapa różnic jest podglądem GUI
+(``agents/prompts/gui.md`` §6) i nie trafia do ``results.csv``.
 """
 
+import bisect
+import functools
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from types import MappingProxyType
 
 import numpy as np
@@ -56,6 +62,49 @@ METRIC_DECIMALS: Mapping[str, int] = MappingProxyType(
         "embed_time_s": 4,
         "extract_time_s": 4,
     }
+)
+
+FPR_TARGET: float = 0.001
+"""Docelowy FPR ``α`` dla ``TPR@FPR`` i progu dwumianowego odniesienia (WAVES: TPR@0.1%FPR)."""
+FPR_THRESHOLD_STEP: float = 0.01
+FPR_THRESHOLDS: tuple[float, ...] = tuple(
+    round(step * FPR_THRESHOLD_STEP, 2) for step in range(round(RANDOM_GUESS_BER / FPR_THRESHOLD_STEP) + 1)
+)
+"""Siatka progów ``τ`` krzywej ``FPR(τ)``: od 0 do odczytu losowego co ``FPR_THRESHOLD_STEP``."""
+
+FPR_GROUP_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payload")
+FPR_COLUMN: str = "fpr"
+TPR_COLUMN: str = "tpr"
+FALSE_POSITIVES_COLUMN: str = "false_positives"
+NEGATIVE_COUNT_COLUMN: str = "n_negative"
+TAU_AT_TARGET_COLUMN: str = "tau_at_target"
+TPR_AT_TARGET_COLUMN: str = "tpr_at_target"
+BINOMIAL_FPR_LOG10_COLUMN: str = "binomial_fpr_log10"
+BINOMIAL_TAU_COLUMN: str = "binomial_tau"
+FPR_SUMMARY_COLUMNS: tuple[str, ...] = (
+    *FPR_GROUP_COLUMNS,
+    "capacity_bits",
+    SUMMARY_COUNT_COLUMN,
+    FALSE_POSITIVES_COLUMN,
+    FPR_COLUMN,
+    "ber_mean",
+    "ber_std",
+    "ber_min",
+    "ber_max",
+    "ncc_mean",
+    "ncc_std",
+    TAU_AT_TARGET_COLUMN,
+    BINOMIAL_FPR_LOG10_COLUMN,
+    BINOMIAL_TAU_COLUMN,
+)
+TPR_SUMMARY_COLUMNS: tuple[str, ...] = (
+    *SUMMARY_GROUP_COLUMNS,
+    SUMMARY_COUNT_COLUMN,
+    NEGATIVE_COUNT_COLUMN,
+    FPR_COLUMN,
+    TPR_COLUMN,
+    TAU_AT_TARGET_COLUMN,
+    TPR_AT_TARGET_COLUMN,
 )
 
 
@@ -215,15 +264,194 @@ def summarize_results(results: pd.DataFrame, statistics: Sequence[str] = SUMMARY
     """
     group_columns = list(SUMMARY_GROUP_COLUMNS)
     value_columns = list(SUMMARY_VALUE_COLUMNS)
-    missing = [column for column in group_columns + value_columns if column not in results.columns]
-    if missing:
-        raise ValueError(f"Brak kolumn w wynikach: {', '.join(missing)}.")
+    _require_columns(results, (*group_columns, *value_columns))
 
     grouped = results.groupby(group_columns, sort=True, dropna=False)
     summary = grouped[value_columns].agg(list(statistics))
     summary.columns = [f"{metric}_{statistic}" for metric, statistic in summary.columns]
     summary[SUMMARY_COUNT_COLUMN] = grouped.size()
     return summary.reset_index()
+
+
+def is_false_positive(ber_value: float, tau: float = BER_MAX_ATTACKED) -> bool:
+    """Fałszywy alarm: ekstrakcja z obrazu nieznakowanego daje ``BER ≤ τ`` (znak „wykryty”)."""
+    return bool(ber_value <= tau)
+
+
+def detection_rate(ber_values: Sequence[float] | np.ndarray, tau: float = BER_MAX_ATTACKED) -> float:
+    """Udział wektorów z ``BER ≤ τ``: ``FPR(τ)`` dla obrazów nieznakowanych, ``TPR(τ)`` dla obrazów ze znakiem.
+
+    Raises:
+        ValueError: Pusta lista BER albo wartość spoza ``[0, 1]`` (także ``NaN``).
+    """
+    return float(np.mean(_require_ber_values(ber_values) <= tau))
+
+
+def detection_curve(
+    ber_values: Sequence[float] | np.ndarray, thresholds: Sequence[float] = FPR_THRESHOLDS
+) -> np.ndarray:
+    """``detection_rate`` dla każdego progu siatki: krzywa ``FPR(τ)`` albo ``TPR(τ)``.
+
+    Raises:
+        ValueError: Pusta lista BER albo wartość spoza ``[0, 1]``.
+    """
+    values = _require_ber_values(ber_values)
+    return (values[np.newaxis, :] <= np.asarray(thresholds, dtype=np.float64)[:, np.newaxis]).mean(axis=1)
+
+
+def binomial_fpr_log10(n_bits: int, tau: float = BER_MAX_ATTACKED) -> float:
+    """``log10`` teoretycznego FPR losowej ekstrakcji ``K`` bitów przy progu ``τ`` (Macq i in. 2004).
+
+    Bez znaku każdy bit zgadza się z ładunkiem z prawdopodobieństwem 1/2, więc liczba błędów
+    ``E ~ Bin(K, 1/2)`` i ``P_fa(τ) = P(E ≤ ⌊τK⌋) = Σ_{e ≤ ⌊τK⌋} C(K, e) / 2^K``. Suma liczona
+    na liczbach całkowitych, a wynik zwracany jako logarytm, bo przy ``τ = 0,15`` prawdopodobieństwo
+    ma rząd ``10^-122`` dla ``K = 1024`` i ``10^-483`` dla ``K = 4096`` (poniżej zakresu ``float``).
+
+    Raises:
+        ValueError: ``K < 1`` albo ``τ`` spoza ``[0, 1]``.
+    """
+    counts = _binomial_cumulative_counts(_require_bit_count(n_bits))
+    return math.log10(counts[_max_errors(n_bits, tau)]) - n_bits * math.log10(2)
+
+
+def binomial_fpr(n_bits: int, tau: float = BER_MAX_ATTACKED) -> float:
+    """Teoretyczny FPR losowej ekstrakcji ``K`` bitów przy progu ``τ``; poniżej zakresu ``float`` – ``0.0``."""
+    return 10.0 ** binomial_fpr_log10(n_bits, tau)
+
+
+def binomial_threshold(n_bits: int, target: float = FPR_TARGET) -> float:
+    """Teoretyczny próg dwumianowy odniesienia: największy ``τ = e/K`` z ``P_fa(τ) ≤ α``.
+
+    Returns:
+        Próg BER albo ``NaN``, gdy już ``P_fa(0) = 2^-K`` przekracza ``α`` (bardzo krótki ładunek).
+
+    Raises:
+        ValueError: ``K < 1`` albo ``α`` spoza ``(0, 1)``.
+    """
+    if not 0.0 < target < 1.0:
+        raise ValueError(f"Docelowy FPR musi należeć do (0, 1), otrzymano: {target}.")
+    counts = _binomial_cumulative_counts(_require_bit_count(n_bits))
+    limit = math.floor(Fraction(target) * 2**n_bits)
+    max_errors = bisect.bisect_right(counts, limit) - 1
+    return float("nan") if max_errors < 0 else max_errors / n_bits
+
+
+def threshold_at_target(
+    negative_ber: Sequence[float] | np.ndarray,
+    target: float = FPR_TARGET,
+    thresholds: Sequence[float] = FPR_THRESHOLDS,
+) -> float:
+    """Empiryczny próg ``τ*``: największy próg siatki z ``FPR(τ) ≤ α`` na obrazach nieznakowanych.
+
+    Returns:
+        Próg siatki albo ``NaN``, gdy już ``FPR`` najmniejszego progu przekracza ``α``.
+
+    Raises:
+        ValueError: Pusta lista BER albo wartość spoza ``[0, 1]``.
+    """
+    rates = detection_curve(negative_ber, thresholds)
+    allowed = [tau for tau, rate in zip(thresholds, rates) if rate <= target]
+    return max(allowed) if allowed else float("nan")
+
+
+def tpr_at_fpr(
+    positive_ber: Sequence[float] | np.ndarray,
+    negative_ber: Sequence[float] | np.ndarray,
+    target: float = FPR_TARGET,
+    thresholds: Sequence[float] = FPR_THRESHOLDS,
+) -> tuple[float, float]:
+    """``TPR@FPR``: udział obrazów ze znakiem z ``BER ≤ τ*`` przy progu ``τ*`` z ``threshold_at_target``.
+
+    Returns:
+        Para ``(τ*, TPR)``; bez progu spełniającego ``α`` – ``(NaN, 0.0)`` (detektor nie może niczego zgłosić).
+
+    Raises:
+        ValueError: Pusta lista BER albo wartość spoza ``[0, 1]``.
+    """
+    tau = threshold_at_target(negative_ber, target, thresholds)
+    if math.isnan(tau):
+        _require_ber_values(positive_ber)
+        return tau, 0.0
+    return tau, detection_rate(positive_ber, tau)
+
+
+def summarize_fpr(
+    fpr_results: pd.DataFrame, tau: float = BER_MAX_ATTACKED, target: float = FPR_TARGET
+) -> pd.DataFrame:
+    """Podsumowanie planu FPR: jeden wiersz na wariant wtyczki (``plugin, params, profile, payload``).
+
+    Kolumny: ``capacity_bits``, liczba obrazów nieznakowanych ``n``, liczba fałszywych alarmów i ``fpr``
+    przy progu ``τ``, statystyki BER i NCC (odchylenie próbkowe, ``NaN`` dla ``n = 1``), empiryczny próg
+    ``tau_at_target`` przy ``α``, ``binomial_fpr_log10`` (referencja dwumianowa przy ``τ`` dla ``K =
+    capacity_bits``) oraz ``binomial_tau`` (teoretyczny próg dwumianowy przy ``α``).
+
+    Raises:
+        ValueError: Brak wymaganej kolumny ``fpr_results.csv``.
+    """
+    _require_columns(fpr_results, (*FPR_GROUP_COLUMNS, "capacity_bits", "ber", "ncc"))
+    rows: list[dict[str, object]] = []
+    for key, group in fpr_results.groupby(list(FPR_GROUP_COLUMNS), sort=True, dropna=False):
+        ber_values = group["ber"].to_numpy(dtype=np.float64)
+        capacity = int(group["capacity_bits"].iloc[0])
+        rows.append(
+            {
+                **dict(zip(FPR_GROUP_COLUMNS, key)),
+                "capacity_bits": capacity,
+                SUMMARY_COUNT_COLUMN: len(group),
+                FALSE_POSITIVES_COLUMN: int(np.sum(ber_values <= tau)),
+                FPR_COLUMN: detection_rate(ber_values, tau),
+                "ber_mean": float(group["ber"].mean()),
+                "ber_std": float(group["ber"].std()),
+                "ber_min": float(group["ber"].min()),
+                "ber_max": float(group["ber"].max()),
+                "ncc_mean": float(group["ncc"].mean()),
+                "ncc_std": float(group["ncc"].std()),
+                TAU_AT_TARGET_COLUMN: threshold_at_target(ber_values, target),
+                BINOMIAL_FPR_LOG10_COLUMN: binomial_fpr_log10(capacity, tau),
+                BINOMIAL_TAU_COLUMN: binomial_threshold(capacity, target),
+            }
+        )
+    return pd.DataFrame(rows, columns=list(FPR_SUMMARY_COLUMNS))
+
+
+def summarize_tpr_at_fpr(
+    results: pd.DataFrame, fpr_results: pd.DataFrame, tau: float = BER_MAX_ATTACKED, target: float = FPR_TARGET
+) -> pd.DataFrame:
+    """Zestawienie ``TPR@FPR``: wiersze ``results.csv`` (obrazy ze znakiem) z obrazami nieznakowanymi wariantu.
+
+    Grupowanie jak w raporcie zbiorczym (``SUMMARY_GROUP_COLUMNS``); obrazami negatywnymi grupy są wiersze
+    ``fpr_results.csv`` tego samego wariantu wtyczki (``plugin, params, profile, payload``). Kolumny:
+    ``n`` i ``n_negative``, ``fpr`` i ``tpr`` przy progu ``τ`` oraz ``tau_at_target`` i ``tpr_at_target``
+    przy docelowym ``α``. Grupy bez obrazów nieznakowanych wariantu są pomijane.
+
+    Raises:
+        ValueError: Brak wymaganej kolumny.
+    """
+    _require_columns(results, (*SUMMARY_GROUP_COLUMNS, "ber"))
+    _require_columns(fpr_results, (*FPR_GROUP_COLUMNS, "ber"))
+    negatives = {
+        tuple(key): group["ber"].to_numpy(dtype=np.float64)
+        for key, group in fpr_results.groupby(list(FPR_GROUP_COLUMNS), sort=False, dropna=False)
+    }
+    rows: list[dict[str, object]] = []
+    for key, group in results.groupby(list(SUMMARY_GROUP_COLUMNS), sort=True, dropna=False):
+        negative = negatives.get(tuple(key[: len(FPR_GROUP_COLUMNS)]))
+        if negative is None:
+            continue
+        positive = group["ber"].to_numpy(dtype=np.float64)
+        tau_star, tpr_star = tpr_at_fpr(positive, negative, target)
+        rows.append(
+            {
+                **dict(zip(SUMMARY_GROUP_COLUMNS, key)),
+                SUMMARY_COUNT_COLUMN: len(positive),
+                NEGATIVE_COUNT_COLUMN: len(negative),
+                FPR_COLUMN: detection_rate(negative, tau),
+                TPR_COLUMN: detection_rate(positive, tau),
+                TAU_AT_TARGET_COLUMN: tau_star,
+                TPR_AT_TARGET_COLUMN: tpr_star,
+            }
+        )
+    return pd.DataFrame(rows, columns=list(TPR_SUMMARY_COLUMNS))
 
 
 def _require_rgb_pair(cover: np.ndarray, watermarked: np.ndarray) -> None:
@@ -234,6 +462,48 @@ def _require_rgb_pair(cover: np.ndarray, watermarked: np.ndarray) -> None:
             raise ValueError(f"Oczekiwano obrazu RGB (H, W, 3), otrzymano: {image.shape}.")
     if cover.shape != watermarked.shape:
         raise ValueError(f"Różne kształty obrazów: {cover.shape} i {watermarked.shape}.")
+
+
+def _require_columns(frame: pd.DataFrame, columns: Sequence[str]) -> None:
+    missing = [column for column in columns if column not in frame.columns]
+    if missing:
+        raise ValueError(f"Brak kolumn w wynikach: {', '.join(missing)}.")
+
+
+def _require_ber_values(ber_values: Sequence[float] | np.ndarray) -> np.ndarray:
+    values = np.asarray(ber_values, dtype=np.float64).ravel()
+    if values.size == 0:
+        raise ValueError("Lista wartości BER nie może być pusta.")
+    if not np.all((values >= 0.0) & (values <= 1.0)):
+        raise ValueError("Wartości BER muszą należeć do [0, 1] (bez NaN).")
+    return values
+
+
+def _require_bit_count(n_bits: int) -> int:
+    if isinstance(n_bits, bool) or int(n_bits) != n_bits or n_bits < 1:
+        raise ValueError(f"Liczba bitów K musi być dodatnią liczbą całkowitą, otrzymano: {n_bits!r}.")
+    return int(n_bits)
+
+
+def _max_errors(n_bits: int, tau: float) -> int:
+    if not 0.0 <= tau <= 1.0:
+        raise ValueError(f"Próg BER τ musi należeć do [0, 1], otrzymano: {tau}.")
+    # τ·K w arytmetyce zmiennoprzecinkowej bywa o ulp poniżej liczby całkowitej (0.29 · 100 = 28.999…),
+    # a BER = e/K równe τ musi spełniać BER ≤ τ, więc przed zaokrągleniem w dół dodawana jest tolerancja.
+    return min(n_bits, math.floor(tau * n_bits + 1e-9))
+
+
+@functools.lru_cache(maxsize=8)
+def _binomial_cumulative_counts(n_bits: int) -> tuple[int, ...]:
+    """Skumulowane ``Σ_{e ≤ m} C(K, e)`` dla ``m = 0..K`` na liczbach całkowitych (bez zaokrągleń)."""
+    counts: list[int] = []
+    total = 0
+    term = 1
+    for errors in range(n_bits + 1):
+        total += term
+        counts.append(total)
+        term = term * (n_bits - errors) // (errors + 1)
+    return tuple(counts)
 
 
 def _require_bit_pair(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

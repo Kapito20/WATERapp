@@ -1,10 +1,11 @@
-"""Testy poprawności metryk PSNR, SSIM, BER i NCC."""
+"""Testy poprawności metryk PSNR, SSIM, BER i NCC oraz planu analizy FPR."""
 
 import math
 
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import binom
 
 from core import metrics
 
@@ -279,3 +280,155 @@ def test_summary_rejects_missing_columns() -> None:
 
     with pytest.raises(ValueError, match="ncc"):
         metrics.summarize_results(results)
+
+
+def test_detection_rate_counts_ber_at_most_tau_inclusive() -> None:
+    ber_values = [0.0, 0.15, 0.1501, 0.5]
+
+    assert metrics.detection_rate(ber_values) == pytest.approx(0.5)
+    assert metrics.detection_rate(ber_values, tau=0.0) == pytest.approx(0.25)
+    assert metrics.is_false_positive(metrics.BER_MAX_ATTACKED)
+    assert not metrics.is_false_positive(0.1501)
+
+
+def test_detection_curve_is_monotonic_and_matches_rate_on_grid() -> None:
+    ber_values = np.random.default_rng(3).uniform(0.3, 0.7, 40)
+
+    curve = metrics.detection_curve(ber_values)
+
+    assert metrics.FPR_THRESHOLDS[0] == 0.0 and metrics.FPR_THRESHOLDS[-1] == metrics.RANDOM_GUESS_BER
+    assert len(curve) == len(metrics.FPR_THRESHOLDS) == 51
+    assert np.all(np.diff(curve) >= 0)
+    assert curve == pytest.approx([metrics.detection_rate(ber_values, tau) for tau in metrics.FPR_THRESHOLDS])
+
+
+@pytest.mark.parametrize("ber_values", [[], [0.2, math.nan], [0.2, 1.5], [-0.1]])
+def test_detection_rate_rejects_empty_and_invalid_ber(ber_values: list[float]) -> None:
+    with pytest.raises(ValueError):
+        metrics.detection_rate(ber_values)
+
+
+def test_binomial_fpr_equals_exact_sum_for_small_k() -> None:
+    assert metrics.binomial_fpr(10, 0.1) == pytest.approx((1 + 10) / 2**10)
+    assert metrics.binomial_fpr(10, 0.0) == pytest.approx(1 / 2**10)
+    assert metrics.binomial_fpr(10, 1.0) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("n_bits", [832, PROFILE_A_BITS])
+@pytest.mark.parametrize("tau", [0.15, 0.29, 0.45, 0.5])
+def test_binomial_fpr_matches_binomial_cdf(n_bits: int, tau: float) -> None:
+    errors = round(tau * n_bits) if math.isclose(tau * n_bits, round(tau * n_bits)) else math.floor(tau * n_bits)
+
+    expected_log10 = binom.logcdf(errors, n_bits, 0.5) / math.log(10)
+
+    assert metrics.binomial_fpr_log10(n_bits, tau) == pytest.approx(expected_log10, rel=1e-9)
+
+
+def test_binomial_fpr_log10_stays_finite_below_float_range() -> None:
+    log10_value = metrics.binomial_fpr_log10(PROFILE_B_BITS, metrics.BER_MAX_ATTACKED)
+
+    assert math.isfinite(log10_value) and log10_value < -300
+    assert metrics.binomial_fpr(PROFILE_B_BITS, metrics.BER_MAX_ATTACKED) == 0.0
+
+
+def test_ber_equal_to_tau_counts_as_error_budget_despite_float_product() -> None:
+    assert 0.29 * 100 < 29
+    assert metrics.binomial_fpr(100, 0.29) == pytest.approx(binom.cdf(29, 100, 0.5))
+
+
+@pytest.mark.parametrize("n_bits", [832, PROFILE_A_BITS, PROFILE_B_BITS])
+def test_binomial_threshold_is_largest_ber_with_fpr_within_target(n_bits: int) -> None:
+    tau = metrics.binomial_threshold(n_bits)
+
+    assert tau * n_bits == pytest.approx(round(tau * n_bits))
+    assert metrics.binomial_fpr(n_bits, tau) <= metrics.FPR_TARGET
+    assert metrics.binomial_fpr(n_bits, tau + 1 / n_bits) > metrics.FPR_TARGET
+    assert metrics.BER_MAX_ATTACKED < tau < metrics.RANDOM_GUESS_BER
+
+
+def test_binomial_threshold_without_admissible_threshold_is_nan() -> None:
+    assert math.isnan(metrics.binomial_threshold(8))
+    with pytest.raises(ValueError):
+        metrics.binomial_threshold(PROFILE_A_BITS, target=0.0)
+    with pytest.raises(ValueError):
+        metrics.binomial_fpr_log10(0, 0.1)
+
+
+def test_threshold_at_target_and_tpr_at_fpr() -> None:
+    negative = [0.3, 0.48, 0.5, 0.52]
+    positive = [0.0, 0.01, 0.2, 0.35]
+
+    assert metrics.threshold_at_target(negative) == pytest.approx(0.29)
+    assert metrics.tpr_at_fpr(positive, negative) == (pytest.approx(0.29), pytest.approx(0.75))
+    assert metrics.tpr_at_fpr(positive, negative, target=0.25) == (pytest.approx(0.47), pytest.approx(1.0))
+
+
+def test_tpr_at_fpr_without_admissible_threshold_detects_nothing() -> None:
+    tau, tpr = metrics.tpr_at_fpr([0.0, 0.1], [0.0, 0.5])
+
+    assert math.isnan(tau)
+    assert tpr == 0.0
+
+
+def _fpr_row(image: str, plugin: str, ber_value: float, capacity: int = PROFILE_A_BITS) -> dict[str, object]:
+    return {
+        "image": image,
+        "plugin": plugin,
+        "params": "{}",
+        "profile": "A",
+        "payload": "random:seed=42",
+        "reference_image": "",
+        "capacity_bits": capacity,
+        "ber": ber_value,
+        "ncc": 0.5 - ber_value,
+        "false_positive": metrics.is_false_positive(ber_value),
+        "extract_time_s": 0.01,
+    }
+
+
+def test_summarize_fpr_reports_rates_statistics_and_binomial_reference() -> None:
+    fpr_results = pd.DataFrame(
+        [
+            _fpr_row("1.png", "dct", 0.1),
+            _fpr_row("2.png", "dct", 0.5),
+            _fpr_row("3.png", "dct", 0.48),
+            _fpr_row("1.png", "lsb", 0.5, capacity=832),
+        ]
+    )
+
+    summary = metrics.summarize_fpr(fpr_results).set_index("plugin")
+
+    assert list(summary.reset_index().columns) == list(metrics.FPR_SUMMARY_COLUMNS)
+    assert summary.loc["dct", "n"] == 3
+    assert summary.loc["dct", metrics.FALSE_POSITIVES_COLUMN] == 1
+    assert summary.loc["dct", metrics.FPR_COLUMN] == pytest.approx(1 / 3)
+    assert summary.loc["dct", "ber_min"] == pytest.approx(0.1)
+    assert summary.loc["dct", "ber_max"] == pytest.approx(0.5)
+    assert summary.loc["dct", metrics.TAU_AT_TARGET_COLUMN] == pytest.approx(0.09)
+    assert summary.loc["lsb", metrics.TAU_AT_TARGET_COLUMN] == pytest.approx(0.49)
+    assert math.isnan(summary.loc["lsb", "ber_std"])
+    assert summary.loc["lsb", metrics.BINOMIAL_FPR_LOG10_COLUMN] == pytest.approx(metrics.binomial_fpr_log10(832))
+    assert summary.loc["dct", metrics.BINOMIAL_TAU_COLUMN] == pytest.approx(metrics.binomial_threshold(PROFILE_A_BITS))
+
+
+def test_summarize_tpr_at_fpr_pairs_marked_rows_with_unmarked_images_of_variant() -> None:
+    results = pd.DataFrame(
+        [
+            {**_results_row(image, attack, 50.0, ber_value), "plugin": plugin, "payload": "random:seed=42"}
+            for plugin in ("dct", "dwt")
+            for image, attack, ber_value in (("1.png", "none", 0.0), ("2.png", "none", 0.01), ("1.png", "jpeg", 0.4), ("2.png", "jpeg", 0.1))
+        ]
+    )
+    fpr_results = pd.DataFrame([_fpr_row("1.png", "dct", 0.47), _fpr_row("2.png", "dct", 0.52)])
+
+    paired = metrics.summarize_tpr_at_fpr(results, fpr_results)
+    tpr = paired.set_index("attack")
+
+    assert list(paired.columns) == list(metrics.TPR_SUMMARY_COLUMNS)
+    assert set(tpr["plugin"]) == {"dct"}
+    assert tpr.loc["jpeg", "n"] == 2 and tpr.loc["jpeg", metrics.NEGATIVE_COUNT_COLUMN] == 2
+    assert tpr.loc["jpeg", metrics.TPR_COLUMN] == pytest.approx(0.5)
+    assert tpr.loc["jpeg", metrics.FPR_COLUMN] == 0.0
+    assert tpr.loc["jpeg", metrics.TAU_AT_TARGET_COLUMN] == pytest.approx(0.46)
+    assert tpr.loc["jpeg", metrics.TPR_AT_TARGET_COLUMN] == pytest.approx(1.0)
+    assert tpr.loc["none", metrics.TPR_AT_TARGET_COLUMN] == pytest.approx(1.0)

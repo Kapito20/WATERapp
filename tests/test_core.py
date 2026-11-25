@@ -1485,3 +1485,149 @@ def test_contract_test_param_overrides_use_engine_validation() -> None:
         contract_test.parse_param_overrides(["quant_scale"], info)
     with pytest.raises(KeyError):
         contract_test.parse_param_overrides(["unknown=1"], info)
+
+
+def _clean_folder(tmp_path: Path) -> Path:
+    """Folder trzech obrazów nieznakowanych (dwa losowe i ``src/example.png``) do planu FPR."""
+    return _image_folder(
+        tmp_path / "czyste",
+        {"a.png": _random_image((512, 512, 3), seed=1), "b.png": _random_image((512, 512, 3), seed=2), "c.png": cv2.imread(str(EXAMPLE_IMAGE))},
+    )
+
+
+def test_evaluate_fpr_is_new_analysis_with_fpr_results_only(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace)
+
+    report = engine.evaluate_fpr(_clean_folder(tmp_path), ["lsb", "dwt_dct"], workspace=workspace)
+
+    session = storage_mgr.current_dir(workspace)
+    manifest = storage_mgr.read_manifest(session)
+    fpr_results = storage_mgr.read_fpr_results(session)
+    assert report.errors == []
+    assert storage_mgr.read_manifest(storage_mgr.previous_dir(workspace))["mode"] == engine.MODE_SINGLE
+    assert manifest["mode"] == engine.MODE_FPR and manifest["stages_done"] == [engine.STAGE_FPR] and manifest["attacks"] == []
+    assert sorted(path.name for path in session.iterdir()) == [storage_mgr.COVER_STAGE, storage_mgr.FPR_RESULTS_NAME, storage_mgr.MANIFEST_NAME]
+    assert list(fpr_results.columns) == list(storage_mgr.FPR_RESULT_COLUMNS)
+    assert len(fpr_results) == 3 * 2
+    assert (fpr_results["false_positive"] == (fpr_results["ber"] <= metrics.BER_MAX_ATTACKED)).all()
+    assert fpr_results["ber"].between(0.4, 0.6).all()
+    pd.testing.assert_frame_equal(report.fpr_results, fpr_results)
+
+
+def test_fpr_non_blind_plugin_uses_neighbouring_cover_and_its_owner_payload(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    engine.evaluate_fpr(_clean_folder(tmp_path), ["dwt_dct"], workspace=workspace)
+    session = storage_mgr.current_dir(workspace)
+    fpr_results = storage_mgr.read_fpr_results(session)
+    profile = payload_mgr.get_profile(engine.DEFAULT_PROFILE)
+    entry = engine.resolve_plugins(["dwt_dct"], profile, workspace)[0]
+    luminance = {
+        name: image_mgr.split_luminance(image_mgr.load_image(session / storage_mgr.COVER_STAGE / name))[0] for name in ("a.png", "b.png")
+    }
+
+    bits = entry.create().extract(luminance["a.png"], expected_length=profile.n_bits, reference_image=luminance["b.png"])
+
+    assert fpr_results["image"].tolist() == ["a.png", "b.png", "c.png"]
+    assert fpr_results["reference_image"].tolist() == ["b.png", "c.png", "a.png"]
+    assert fpr_results.loc[0, "ber"] == pytest.approx(metrics.ber(payload_mgr.random_bits("b.png", profile), bits))
+    assert (fpr_results["ncc"] != 0.0).all()
+
+
+def test_fpr_non_blind_plugin_with_single_image_records_error(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+
+    report = engine.evaluate_fpr(EXAMPLE_IMAGE, ["lsb", "dwt_dct"], workspace=workspace)
+
+    assert len(report.errors) == 1 and "dwt_dct" in report.errors[0] and "sąsiedni" in report.errors[0]
+    assert storage_mgr.read_fpr_results(storage_mgr.current_dir(workspace))["plugin"].tolist() == ["lsb"]
+
+
+def test_benchmark_with_fpr_adds_fpr_results_next_to_unchanged_results(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    calls: list[tuple[int, int]] = []
+
+    report = engine.benchmark(
+        _clean_folder(tmp_path),
+        ["lsb", "dct"],
+        ["jpeg"],
+        workspace=workspace,
+        on_progress=lambda done, total: calls.append((done, total)),
+        fpr=True,
+    )
+
+    session = storage_mgr.current_dir(workspace)
+    results = storage_mgr.read_results(session)
+    fpr_results = storage_mgr.read_fpr_results(session)
+    branches = 3 * 2
+    expected_total = branches + branches + 2 * branches + branches
+    assert report.errors == []
+    assert list(results.columns) == list(storage_mgr.RESULT_COLUMNS) and len(results) == 2 * branches
+    pd.testing.assert_frame_equal(report.results, results)
+    pd.testing.assert_frame_equal(report.fpr_results, fpr_results)
+    assert len(fpr_results) == branches
+    assert storage_mgr.read_manifest(session)["stages_done"] == [*engine.STAGE_ORDER, engine.STAGE_FPR]
+    assert calls[-1] == (expected_total, expected_total)
+    assert all(done <= total == expected_total for done, total in calls)
+
+
+def test_fpr_results_survive_attack_rerun_and_disappear_with_new_cover(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    without_fpr = engine.benchmark(_clean_folder(tmp_path), ["lsb"], ["jpeg"], workspace=workspace)
+    session = storage_mgr.current_dir(workspace)
+    assert without_fpr.fpr_results is None and not storage_mgr.fpr_results_path(session).is_file()
+    engine.benchmark(_clean_folder(tmp_path), ["lsb"], ["jpeg"], workspace=workspace, fpr=True)
+
+    engine.attack(["gaussian_noise"], workspace=workspace)
+    after_attack = storage_mgr.read_manifest(session)["stages_done"]
+    engine.extract(workspace=workspace)
+    after_extract = storage_mgr.read_manifest(session)["stages_done"]
+    fpr_kept = storage_mgr.fpr_results_path(session).is_file()
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace)
+
+    assert after_attack == [engine.STAGE_EMBED, engine.STAGE_FPR, engine.STAGE_ATTACK]
+    assert after_extract == [engine.STAGE_EMBED, engine.STAGE_FPR, engine.STAGE_ATTACK, engine.STAGE_EXTRACT, engine.STAGE_EVALUATE]
+    assert fpr_kept
+    assert not storage_mgr.fpr_results_path(session).is_file()
+    assert storage_mgr.fpr_results_path(storage_mgr.previous_dir(workspace)).is_file()
+
+
+def test_session_without_fpr_results_reads_as_before(run_workspace: Path) -> None:
+    session = storage_mgr.current_dir(run_workspace)
+
+    with pytest.raises(FileNotFoundError, match=storage_mgr.FPR_RESULTS_NAME):
+        storage_mgr.read_fpr_results(session)
+    assert len(storage_mgr.read_results(session)) > 0
+    assert storage_mgr.session_status(session)["result_rows"] > 0
+
+
+def test_write_fpr_results_rejects_rows_with_wrong_columns(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="fpr_results.csv"):
+        storage_mgr.write_fpr_results([{"image": "a.png"}], workspace=tmp_path)
+    with pytest.raises(ValueError, match="Brak wierszy"):
+        storage_mgr.write_fpr_results([], workspace=tmp_path)
+
+
+def test_cli_fpr_benchmark_fpr_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    folder = _clean_folder(tmp_path)
+    monkeypatch.setattr(engine, "evaluate_fpr", functools.partial(engine.evaluate_fpr, workspace=workspace))
+    monkeypatch.setattr(engine, "benchmark", functools.partial(engine.benchmark, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=workspace))
+    runner = CliRunner()
+    pdf = tmp_path / "fpr.pdf"
+
+    fpr_run = runner.invoke(cli_app.app, ["fpr", str(folder), "-p", "lsb", "-p", "dwt_dct"])
+    fpr_report = runner.invoke(cli_app.app, ["report", "--pdf", str(pdf)])
+    benchmark_run = runner.invoke(cli_app.app, ["benchmark", str(folder), "-p", "lsb", "-a", "jpeg", "--fpr"])
+    previous_report = runner.invoke(cli_app.app, ["report", "--session", "previous"])
+
+    assert fpr_run.exit_code == 0, fpr_run.output
+    assert "Plan FPR: fałszywe alarmy" in fpr_run.output and "TPR@FPR" not in fpr_run.output
+    assert fpr_report.exit_code == 0, fpr_report.output
+    assert "Raport zbiorczy" not in fpr_report.output and "fałszywe alarmy" in fpr_report.output
+    assert pdf.read_bytes().startswith(b"%PDF")
+    assert benchmark_run.exit_code == 0, benchmark_run.output
+    assert "Raport zbiorczy (benchmark)" in benchmark_run.output and "Plan FPR (benchmark --fpr): TPR@FPR" in benchmark_run.output
+    assert previous_report.exit_code == 0 and "fałszywe alarmy" in previous_report.output
+    assert storage_mgr.read_manifest(storage_mgr.previous_dir(workspace))["mode"] == engine.MODE_FPR

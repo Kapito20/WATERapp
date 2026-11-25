@@ -5,6 +5,9 @@ Każdy etap czyta cały katalog etapu poprzedniego w ``workspace/current/`` i za
 wynik do własnego katalogu; ``run()`` i ``benchmark()`` są wyłącznie złożeniem tych
 etapów, a nowa analiza zaczyna się od przeniesienia ``current/`` do ``previous/``.
 ``attack_file()`` i ``extract_file()`` przetwarzają plik własny bez zmiany sesji.
+``evaluate_fpr()`` (opcjonalny plan analizy FPR, cel 9) odczytuje znak z nieznakowanych obrazów
+``0_cover/`` i zapisuje ``fpr_results.csv`` obok niezmienionego ``results.csv``; ``benchmark(fpr=True)``
+wykonuje ten plan na nośnikach benchmarku, co daje zestawienie ``TPR@FPR``.
 Wtyczki użytkownika z ``workspace/plugins/`` są wykrywane obok wtyczek bazowych z ``plugins/``;
 ``install_plugin()`` przyjmuje plik dopiero po zaliczeniu ``test_plugin.py`` (``plugin.md`` §7).
 Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
@@ -80,12 +83,15 @@ LOGO_BIT_THRESHOLD: int = 128
 
 MODE_SINGLE: str = "single"
 MODE_BENCHMARK: str = "benchmark"
+MODE_FPR: str = "fpr"
 
 STAGE_EMBED: str = "embed"
 STAGE_ATTACK: str = "attack"
 STAGE_EXTRACT: str = "extract"
 STAGE_EVALUATE: str = "evaluate"
 STAGE_ORDER: tuple[str, ...] = (STAGE_EMBED, STAGE_ATTACK, STAGE_EXTRACT, STAGE_EVALUATE)
+STAGE_FPR: str = "fpr"
+"""Plan analizy FPR: etap niezależny od łańcucha ``STAGE_ORDER`` (czyta wyłącznie ``0_cover/`` i manifest)."""
 
 TIMINGS_KEY: str = "timings"
 EMBED_TIMES_KEY: str = "embed_time_s"
@@ -237,12 +243,16 @@ class PayloadSpec:
 
 @dataclass
 class StageReport:
-    """Wynik etapu: zapisane pliki, opisy błędów kombinacji i (po ocenie) wiersze ``results.csv``."""
+    """Wynik etapu: zapisane pliki, opisy błędów kombinacji i (po ocenie) wiersze ``results.csv``.
+
+    ``fpr_results`` – wiersze ``fpr_results.csv`` po planie analizy FPR (``evaluate_fpr``).
+    """
 
     stage: str
     outputs: list[Path] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     results: pd.DataFrame | None = None
+    fpr_results: pd.DataFrame | None = None
 
 
 @dataclass
@@ -263,6 +273,14 @@ class PipelineReport:
     def errors(self) -> list[str]:
         """Błędy wszystkich etapów w kolejności wystąpienia."""
         return [error for report in self.stages for error in report.errors]
+
+    @property
+    def fpr_results(self) -> pd.DataFrame | None:
+        """Wiersze ``fpr_results.csv`` planu FPR (``benchmark(fpr=True)``); bez planu FPR – ``None``."""
+        for report in reversed(self.stages):
+            if report.fpr_results is not None:
+                return report.fpr_results
+        return None
 
 
 @dataclass(frozen=True)
@@ -927,22 +945,28 @@ def benchmark(
     seed: int = DEFAULT_RANDOM_SEED,
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
+    fpr: bool = False,
 ) -> PipelineReport:
     """Analiza statystyczna: folder obrazów × lista algorytmów × lista ataków.
 
-    Składa się z wywołań ``embed``, ``attack`` (gdy podano ataki) i ``extract`` (z ``evaluate``).
+    Składa się z wywołań ``embed``, ``attack`` (gdy podano ataki) i ``extract`` (z ``evaluate``),
+    a z ``fpr=True`` także planu analizy FPR na nieznakowanych nośnikach ``0_cover/`` tej samej
+    sesji (``fpr_results.csv`` obok ``results.csv`` – zestawienie ``TPR@FPR``, CLI ``benchmark --fpr``).
     Błąd kombinacji jest zapisywany w ``app_errors.jsonl``, a potok przechodzi do następnej.
 
     Args:
         on_progress: Funkcja ``(done, total)`` dla paska postępu; ``total`` obejmuje
-            osadzenia, ataki i ekstrakcje wszystkich kombinacji (gałęzie po rozwinięciu zakresów).
+            osadzenia, ataki i ekstrakcje wszystkich kombinacji (gałęzie po rozwinięciu zakresów)
+            oraz ekstrakcje planu FPR.
+        fpr: Czy po ocenie wykonać plan analizy FPR.
     """
     cascade_count = len(resolve_cascades(attacks))
     branch_count = len(resolve_plugins(plugins, payload_mgr.get_profile(profile), workspace))
     embed_units = len(resolve_images(folder)) * branch_count
     attack_units = embed_units * cascade_count
     extract_units = embed_units * (cascade_count + 1)
-    total = embed_units + attack_units + extract_units
+    fpr_units = embed_units if fpr else 0
+    total = embed_units + attack_units + extract_units + fpr_units
 
     stages = [
         embed(
@@ -967,7 +991,70 @@ def benchmark(
             on_progress=_progress_span(on_progress, embed_units + attack_units, extract_units, total),
         )
     )
+    if fpr:
+        fpr_start = embed_units + attack_units + extract_units
+        stages.append(_fpr_stage(workspace, _progress_span(on_progress, fpr_start, fpr_units, total)))
     return PipelineReport(stages)
+
+
+def evaluate_fpr(
+    source: PathLike | Sequence[PathLike],
+    plugins: Sequence[PluginRequest],
+    profile: str = DEFAULT_PROFILE,
+    payload_mode: str = PAYLOAD_RANDOM,
+    logo: PathLike | None = None,
+    seed: int = DEFAULT_RANDOM_SEED,
+    workspace: Path = WORKSPACE_DIR,
+    on_progress: ProgressCallback | None = None,
+) -> StageReport:
+    """Plan analizy FPR: nowa analiza na nieznakowanych obrazach (``03_TOOLS_AND_ENV.md`` §3.1).
+
+    Przenosi bieżącą sesję do ``previous/`` (``02_ARCHITECTURE.md`` §3, reguła 1), zapisuje nośniki
+    512x512 w ``0_cover/`` i manifest w trybie ``fpr`` (bez osadzania i ataków), a następnie odczytuje
+    ładunek każdą wtyczką z listy algorytmów z każdego czystego nośnika i zapisuje ``fpr_results.csv``
+    (``results.csv`` nie powstaje). Wtyczka nieślepa dostaje jako obraz referencyjny sąsiedni nośnik
+    (``_fpr_stage``). Plan FPR na nośnikach benchmarku wykonuje ``benchmark(fpr=True)``.
+
+    Args:
+        source: Folder obrazów nieznakowanych, obraz lub lista obrazów.
+        plugins: Lista algorytmów: klucz/ścieżka wtyczki albo ``(klucz, {param: wartość})``.
+        profile: Profil ładunku ``"A"`` lub ``"B"``.
+        payload_mode: ``"logo"`` albo ``"random"`` – ładunek, którego fałszywe wykrycie jest oceniane.
+        logo: Plik logo dla trybu ``logo`` (domyślnie ``src/logo.png``).
+        seed: Ziarno trybu ``random``.
+        workspace: Katalog ``workspace/``.
+        on_progress: Funkcja ``(done, total)`` wywoływana po każdej ekstrakcji obraz × wtyczka.
+
+    Raises:
+        ValueError: Błędne dane wejściowe (profil, tryb, wtyczka, parametry, obrazy).
+    """
+    images = resolve_images(source)
+    payload_profile = payload_mgr.get_profile(profile)
+    entries = resolve_plugins(plugins, payload_profile, workspace)
+    payload = make_payload(payload_mode, logo, seed)
+
+    storage_mgr.move_current_to_previous(workspace)
+    storage_mgr.clear_current(workspace)
+    storage_mgr.reset_stage(COVER_STAGE, workspace)
+    manifest = storage_mgr.new_manifest(
+        MODE_FPR,
+        [_display_path(image) for image in images],
+        payload_profile.name,
+        payload.manifest_entry(),
+        [entry.manifest_entry() for entry in entries],
+        [],
+    )
+    cover_report = StageReport(STAGE_FPR)
+    for image in images:
+        try:
+            storage_mgr.write_stage_image(load_image(image), COVER_STAGE, storage_mgr.cover_stem(image.name), workspace)
+        except Exception as error:
+            _record_error(cover_report, error, {"stage": STAGE_FPR, "image": image.name}, workspace)
+    storage_mgr.write_manifest(manifest, workspace)
+
+    report = _fpr_stage(workspace, on_progress)
+    report.errors[:0] = cover_report.errors
+    return report
 
 
 def extract_file(
@@ -1179,6 +1266,122 @@ def _result_row(
     }
 
 
+def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageReport:
+    """Ekstrakcja ładunku manifestu z każdego nieznakowanego nośnika ``0_cover/`` każdą wtyczką → ``fpr_results.csv``.
+
+    Nośniki bez pliku w ``0_cover/`` (błąd zapisu zgłoszony wcześniej) są pomijane. Wtyczka nieślepa
+    dostaje jako obraz referencyjny sąsiedni nośnik (``_fpr_reference_name``): własny czysty nośnik
+    dałby zerową różnicę, czyli sztuczny wektor stały zamiast odczytu z obrazu bez znaku. Oczekiwany
+    ładunek to ładunek obrazu, którego oryginał służy detektorowi (dla wtyczki nieślepej – nośnika
+    referencyjnego), więc fałszywy alarm oznacza „wykrycie” znaku właściciela w cudzym obrazie.
+    """
+    manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace))
+    payload_profile = payload_mgr.get_profile(manifest["profile"])
+    payload = PayloadSpec(**manifest["payload"])
+    entries = [_manifest_plugin_entry(plugin, workspace) for plugin in manifest["plugins"]]
+    cover_dir = storage_mgr.stage_dir(COVER_STAGE, workspace)
+    image_names = sorted(
+        name
+        for name in (Path(image).name for image in manifest["images"])
+        if (cover_dir / f"{storage_mgr.cover_stem(name)}{storage_mgr.IMAGE_SUFFIX}").is_file()
+    )
+    storage_mgr.fpr_results_path(storage_mgr.current_dir(workspace)).unlink(missing_ok=True)
+
+    report = StageReport(STAGE_FPR)
+    rows: list[dict[str, Any]] = []
+    payload_bits: dict[str, np.ndarray] = {}
+    pool = _PluginPool()
+    progress = _Progress(len(image_names) * len(entries), on_progress)
+    for index, image_name in enumerate(image_names):
+        try:
+            cover = _stage_image(COVER_STAGE, storage_mgr.cover_stem(image_name), workspace)
+        except Exception as error:
+            _record_error(report, error, {"stage": STAGE_FPR, "image": image_name}, workspace)
+            progress.step(len(entries))
+            continue
+        for entry in entries:
+            context = {"stage": STAGE_FPR, "image": image_name, "plugin": entry.info.key, "params": entry.params_json}
+            try:
+                reference_name = None if entry.info.is_blind else _fpr_reference_name(image_names, index, entry.info)
+                reference = None
+                if reference_name is not None:
+                    reference_rgb = _stage_image(COVER_STAGE, storage_mgr.cover_stem(reference_name), workspace)
+                    reference = _to_plugin_space(reference_rgb, entry.info)[0]
+                owner = reference_name or image_name
+                if owner not in payload_bits:
+                    payload_bits[owner] = payload.bits(owner, payload_profile)
+                plugin = pool.get(entry)
+                bits, seconds = _extract_one(plugin, entry.info, cover, payload_profile, reference)
+                rows.append(
+                    _fpr_row(
+                        image_name,
+                        reference_name,
+                        entry,
+                        payload_profile,
+                        payload,
+                        _capacity_bits(plugin, payload_profile),
+                        payload_bits[owner],
+                        bits,
+                        seconds,
+                    )
+                )
+            except Exception as error:
+                _record_error(report, error, context, workspace)
+            progress.step()
+
+    if rows:
+        report.outputs.append(storage_mgr.write_fpr_results(rows, workspace))
+        report.fpr_results = storage_mgr.read_fpr_results(storage_mgr.current_dir(workspace))
+    else:
+        report.fpr_results = pd.DataFrame(columns=list(storage_mgr.FPR_RESULT_COLUMNS))
+        if not image_names:
+            report.errors.append(f"Katalog {COVER_STAGE}/ jest pusty; brak obrazów nieznakowanych do planu FPR.")
+    _mark_stage_done(manifest, STAGE_FPR)
+    storage_mgr.write_manifest(manifest, workspace)
+    return report
+
+
+def _fpr_reference_name(image_names: Sequence[str], index: int, info: PluginInfo) -> str:
+    """Sąsiedni nośnik (następny w kolejności nazw, cyklicznie) jako obraz referencyjny wtyczki nieślepej.
+
+    Raises:
+        ValueError: Mniej niż dwa nośniki – brak innego nieznakowanego obrazu referencyjnego.
+    """
+    if len(image_names) < 2:
+        raise ValueError(
+            f"Wtyczka nieślepa {info.key!r} w planie FPR wymaga co najmniej 2 obrazów nieznakowanych "
+            "(obrazem referencyjnym jest sąsiedni nośnik, a nie własny)."
+        )
+    return image_names[(index + 1) % len(image_names)]
+
+
+def _fpr_row(
+    image_name: str,
+    reference_name: str | None,
+    entry: PluginEntry,
+    profile: PayloadProfile,
+    payload: PayloadSpec,
+    capacity: int,
+    expected_bits: np.ndarray,
+    extracted_bits: np.ndarray,
+    seconds: float,
+) -> dict[str, Any]:
+    ber_value = metrics.ber(expected_bits[:capacity], extracted_bits[:capacity])
+    return {
+        "image": image_name,
+        "plugin": entry.info.key,
+        "params": entry.params_json,
+        "profile": profile.name,
+        "payload": payload.label,
+        "reference_image": reference_name or "",
+        "capacity_bits": capacity,
+        "ber": ber_value,
+        "ncc": metrics.ncc(expected_bits[:capacity], extracted_bits[:capacity]),
+        "false_positive": metrics.is_false_positive(ber_value),
+        "extract_time_s": seconds,
+    }
+
+
 def _capacity_bits(plugin: BasePlugin, profile: PayloadProfile) -> int:
     """Bity oceniane w BER i NCC: długość profilu ograniczona pojemnością instancji przy jej ``params``."""
     return min(profile.n_bits, int(plugin.effective_capacity_bits()))
@@ -1213,9 +1416,12 @@ def _cascade_manifest_entry(cascade: attack_mgr.Cascade) -> list[dict[str, Any]]
 
 
 def _mark_stage_done(manifest: dict[str, Any], stage: str) -> None:
-    position = STAGE_ORDER.index(stage)
-    earlier = [done for done in manifest.get("stages_done", []) if STAGE_ORDER.index(done) < position]
-    manifest["stages_done"] = [*earlier, stage]
+    """Dopisuje etap do ``stages_done``; etap łańcucha usuwa etapy łańcucha następne, plan FPR pozostaje."""
+    done = [item for item in manifest.get("stages_done", []) if item != stage]
+    if stage in STAGE_ORDER:
+        position = STAGE_ORDER.index(stage)
+        done = [item for item in done if item not in STAGE_ORDER or STAGE_ORDER.index(item) < position]
+    manifest["stages_done"] = [*done, stage]
 
 
 def _analysis_mode(mode: str | None, images: Sequence[Path]) -> str:
