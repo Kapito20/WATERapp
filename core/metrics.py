@@ -61,17 +61,23 @@ METRIC_DECIMALS: Mapping[str, int] = MappingProxyType(
 
 @dataclass(frozen=True)
 class ThresholdResult:
-    """Wynik oceny progów roboczych dla jednego wiersza ``results.csv``."""
+    """Wynik oceny progów roboczych dla jednego wiersza ``results.csv``.
+
+    ``baseline_ok`` to warunek spójności bazowej (``03_TOOLS_AND_ENV.md`` §3.2): dla wiersza
+    z atakiem – ``passed`` wiersza ``none`` tej samej kombinacji obraz × wtyczka × ``params``,
+    dla wiersza ``none`` zawsze ``True``.
+    """
 
     psnr_ok: bool
     ssim_ok: bool
     ber_ok: bool
     ncc_ok: bool
+    baseline_ok: bool
 
     @property
     def passed(self) -> bool:
-        """Wartość kolumny ``passed``: spełnienie wszystkich progów naraz."""
-        return self.psnr_ok and self.ssim_ok and self.ber_ok and self.ncc_ok
+        """Wartość kolumny ``passed``: spełnienie wszystkich progów naraz i warunku spójności bazowej."""
+        return self.psnr_ok and self.ssim_ok and self.ber_ok and self.ncc_ok and self.baseline_ok
 
 
 def psnr(cover: np.ndarray, watermarked: np.ndarray) -> float:
@@ -133,32 +139,57 @@ def ber(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> float:
 
 
 def ncc(reference_bits: np.ndarray, extracted_bits: np.ndarray) -> float:
-    """Znormalizowana korelacja ``Σ w_i·w'_i / sqrt(Σ w_i² · Σ w'_i²)`` na bitach ``{0, 1}``.
+    """Wycentrowana korelacja znormalizowana (Pearsona) na bitach ``{0, 1}``.
 
-    Gdy jeden z wektorów składa się z samych zer, mianownik jest zerowy, a NCC = 0.
+    ``Σ (w_i − w̄)(w'_i − w̄') / sqrt(Σ (w_i − w̄)² · Σ (w'_i − w̄')²)`` według Verma i Jha (2015,
+    równ. 3) oraz Islam i Laskar (2018, równ. 11). Wynik należy do ``[−1, 1]``: ``1`` dla idealnego
+    odtworzenia, ``−1`` dla odwrócenia wszystkich bitów, wartość oczekiwana ``0`` dla odczytu losowego
+    niezależnie od udziału jedynek w ładunku. Wektor stały (same zera albo same jedynki) daje zerowy
+    mianownik i NCC = 0.
 
     Raises:
         ValueError: Wektory puste, o różnej długości lub z wartościami spoza ``{0, 1}``.
     """
     w, w_prime = (bits.astype(np.float64) for bits in _require_bit_pair(reference_bits, extracted_bits))
-    denominator = float(np.sqrt(np.sum(w * w) * np.sum(w_prime * w_prime)))
+    w_centered = w - w.mean()
+    w_prime_centered = w_prime - w_prime.mean()
+    denominator = float(np.sqrt(np.sum(w_centered * w_centered) * np.sum(w_prime_centered * w_prime_centered)))
     if denominator == 0.0:
         return 0.0
-    return float(np.sum(w * w_prime) / denominator)
+    return float(np.sum(w_centered * w_prime_centered) / denominator)
 
 
-def evaluate_thresholds(psnr_db: float, ssim_value: float, ber_value: float, ncc_value: float, attack: str) -> ThresholdResult:
+def evaluate_thresholds(
+    psnr_db: float,
+    ssim_value: float,
+    ber_value: float,
+    ncc_value: float,
+    attack: str,
+    baseline_passed: bool | None = None,
+) -> ThresholdResult:
     """Ocenia progi robocze z ``03_TOOLS_AND_ENV.md`` §3.2.
 
     Dla ``attack == "none"`` próg BER zaostrza się do 0.01 (wymóg poprawności metody
-    bez ataku), dla pozostałych wariantów wynosi 0.15.
+    bez ataku), dla pozostałych wariantów wynosi 0.15. Wiersz z atakiem może zostać
+    zaliczony wyłącznie wtedy, gdy zaliczony został jego wiersz bazowy ``none``, więc stan
+    ``none = False``, ``atak = True`` jest wykluczony.
+
+    Args:
+        baseline_passed: ``passed`` wiersza ``none`` tej samej kombinacji obraz × wtyczka × ``params``;
+            wymagany dla wariantu z atakiem, ignorowany dla ``none``.
+
+    Raises:
+        ValueError: Wariant z atakiem bez ``baseline_passed``.
     """
-    ber_limit = BER_MAX_UNATTACKED if attack == NO_ATTACK else BER_MAX_ATTACKED
+    unattacked = attack == NO_ATTACK
+    if not unattacked and baseline_passed is None:
+        raise ValueError(f"Wariant z atakiem {attack!r} wymaga statusu passed wiersza bazowego {NO_ATTACK!r}.")
     return ThresholdResult(
         psnr_ok=bool(psnr_db >= PSNR_MIN_DB),
         ssim_ok=bool(ssim_value >= SSIM_MIN),
-        ber_ok=bool(ber_value <= ber_limit),
+        ber_ok=bool(ber_value <= (BER_MAX_UNATTACKED if unattacked else BER_MAX_ATTACKED)),
         ncc_ok=bool(ncc_value >= NCC_MIN),
+        baseline_ok=unattacked or bool(baseline_passed),
     )
 
 

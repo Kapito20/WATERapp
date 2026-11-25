@@ -33,7 +33,7 @@ Wynikiem badawczym są wyłącznie dane z silnika (`results.csv`). `test.py` to 
 | `logo` | analiza pojedyncza, prezentacja wizualna | plik logo binaryzowany progiem Otsu w pełnej rozdzielczości, dopełniony do kwadratu kolorem tła (bez zmiany proporcji), skalowany do boku profilu (udział bieli ≥ 0,5 → bit `1`), spłaszczony wierszami |
 | `random` | analiza statystyczna (domyślny w `benchmark`) | bity z `np.random.default_rng([seed, crc32(nazwa_obrazu)])`, `seed` domyślnie 42 |
 
-Logo wielotonowe, którego próg Otsu nie oddziela rysunku, przygotowuje się wcześniej jako plik czarno-biały w rozmiarze profilu ze stałym progiem i opcjonalnym odwróceniem (komenda `logo`, `02_ARCHITECTURE.md` §4); taki plik daje te same bity bez strat.
+Logo wielotonowe, którego próg Otsu nie oddziela rysunku, przygotowuje się wcześniej jako plik czarno-biały w rozmiarze profilu ze stałym progiem i opcjonalnym odwróceniem (komenda `logo`, `02_ARCHITECTURE.md` §4); taki plik daje te same bity bez strat. Plik logo z kanałem przezroczystości (RGBA) jest przed konwersją do skali szarości kompozytowany na białym tle, aby przezroczyste tło nie stawało się czarne; uszkodzony lub nieczytelny plik logo zgłasza `ValueError`.
 
 W trybie `random` każdy obraz ma inny ładunek, ale ten sam dla wszystkich algorytmów, więc porównanie metod pozostaje sprawiedliwe, a wynik nie zależy od struktury jednego logo. Tryb i ziarno trafiają do `manifest.json` i do kolumny `payload` w `results.csv`. Scrambling ładunku (Arnold / PRNG) to Dodatek D2.
 
@@ -51,11 +51,12 @@ Reguły wejścia i wyjścia etapów oraz sesji roboczej: `02_ARCHITECTURE.md` §
 
 ### 4.2. Tryby analizy
 - **Pojedyncza:** jeden obraz, jeden lub kilka algorytmów, zero lub więcej ataków. Wynik: obrazy etapów obok siebie i tabela metryk.
-- **Statystyczna:** folder obrazów × lista algorytmów × lista ataków. Wynik: `results.csv` oraz tabela średnia ± odchylenie standardowe i liczebność `n` dla każdej kombinacji wtyczka × parametry × atak × parametry ataku.
+- **Statystyczna:** folder obrazów × lista algorytmów × lista ataków. Wynik: `results.csv` oraz tabela średnia ± odchylenie standardowe, 95% przedział ufności i liczebność `n` dla każdej kombinacji wtyczka × parametry × atak × parametry ataku.
+- **Analiza FPR (opcjonalny plan oceny fałszywych alarmów, cel 9):** folder nieznakowanych obrazów (`0_cover/`) × lista algorytmów; wywołuje `extract()` bez osadzania znaku i zapisuje `fpr_results.csv` (empiryczny wskaźnik `FPR(τ)` oraz opcjonalnie `TPR@FPR`, `03_TOOLS_AND_ENV.md` §3.1) bez modyfikowania schematu `results.csv`.
 
-Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ataku (`none`) jest raportowany zawsze.
+Oba główne tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ataku (`none`) jest raportowany zawsze.
 
-### 4.3. Zamknięta lista ataków
+### 4.3. Lista ataków (klasyczne i DL)
 | Nazwa (`attack`) | Parametry: typ i zakres (`PARAM_RANGES`) | Domyślnie | Uwagi |
 |---|---|---|---|
 | `jpeg` | `quality`: int 1–100 | 75 | |
@@ -89,14 +90,20 @@ Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ata
 | `cropping` | `oracle_resync` | Fragment w pierwotnym położeniu | Zostawia fragment w pierwotnym położeniu na wyzerowanym tle zamiast sprowadzać go do 512x512. |
 | `cropping` | `fraction` | Udział wyzerowanego brzegu | Ułamek powierzchni obrazu wyzerowany na brzegu w wariancie bez obszaru. |
 
-- Kaskada to lista ataków z tej tabeli wykonywana po kolei. Atak zawsze zwraca obraz `512 x 512` `uint8` i jest deterministyczny.
+- Kaskada to lista ataków z niniejszej sekcji wykonywana po kolei. Atak zawsze zwraca obraz `512 x 512` `uint8` i jest deterministyczny (dla modeli DL determinizm weryfikowany na CPU).
+- Walidacja parametrów (`PARAM_RANGES`, nieparzystość `kernel`, skończoność liczb zmiennoprzecinkowych `math.isfinite` – odrzucenie `NaN`/`inf` przez `ValueError`) obowiązuje zarówno w `resolve_params`, jak i przy bezpośrednim wywołaniu funkcji ataku w `core/attack_mgr.py`.
 - Parametry każdego ataku zapisywane są w `manifest.json` i w kolumnie `attack_params` („manifest ataków”).
 - **`cropping` – fragment jako obiekt analizy:** atak naśladuje kradzież podpisanego obrazu przez zrzut ekranu jego fragmentu. Obszar `x`, `y`, `width`, `height` (piksele siatki 512, w GUI zaznaczany myszą) staje się nowym obrazem: fragment `obraz[y : y + height, x : x + width]` jest sprowadzany do 512x512 regułą z §2, jak zrzut ekranu wczytany do aplikacji.
   - `oracle_resync = true` zostawia fragment w pierwotnym położeniu na wyzerowanym tle (bez powiększenia), co oddziela utratę treści od utraty synchronizacji – ta sama metodologia co w `rotation`.
   - Obszar pusty (`width = height = 0`, domyślnie) oznacza dotychczasowy wariant `fraction`: wyzerowany brzeg obejmujący ułamek `fraction` powierzchni, rozmiar i położenie treści zachowane (zgodność z zapisanymi wynikami). Przy niepustym obszarze `fraction` jest pomijany, a przy pustym – `oracle_resync`.
   - `width` i `height` są oba zerowe albo oba dodatnie, a obszar mieści się w obrazie (`x + width ≤ 512`, `y + height ≤ 512`); w przeciwnym razie `ValueError`.
 - **Synchronizacja geometryczna:** żadna metoda bazowa nie ma mechanizmu resynchronizacji. Synchronizację niszczą `rotation` oraz `cropping` z obszarem (fragment przesunięty i powiększony); ich wyniki raportowane są jako test obciążeniowy bez synchronizacji. Z `oracle_resync = true` `rotation` wykonuje po obrocie obrót odwrotny o znany kąt, a `cropping` zostawia fragment w pierwotnym położeniu; różnica wyników obu wariantów oddziela straty z utraty synchronizacji od strat interpolacji i utraty treści (geometria zwykle niszczy synchronizację, a nie sam znak: Macq, Dittmann, Delp, Proc. IEEE 2004).
-- Dodanie ataku spoza tabeli wymaga zmiany tego pliku i zgody użytkownika.
+- **Ataki oparte na uczeniu głębokim (DL – cel 10 / D4, wg taksonomii WAVES, An i in. 2024):**
+  Oprócz 8 ataków klasycznych (domyślny zestaw startowy niewymagający `torch`) rejestr `core/attack_mgr.py` udostępnia kategorię ataków DL z leniwym importem `torch` i inferencją w `torch.no_grad()`:
+  - **`dl_regen` (atak regeneracyjny DL, etap 10.1):** lokalny model rekonstrukcji obrazu (lekki autoenkoder/VAE lub denoiser CNN działający na `512x512` bez wymagania ciężkiego modelu dyfuzyjnego), z parametrem siły/poziomu rekonstrukcji zadeklarowanym w `PARAM_RANGES` i `PARAM_INFO`.
+  - **`dl_adv` (atak adwersarialny DL, podpunkty D4.1–D4.4):** generator perturbacji wyuczony w `training/adversarial_env.py` przeciw wyroczni (`aplikacja.md` §D4), z parametrem limitu perturbacji (`epsilon` / `strength`) w `PARAM_RANGES` i `PARAM_INFO`.
+  - Brak pobranych wag ataku DL zgłasza czytelny `FileNotFoundError` dopiero przy jego wywołaniu i nie blokuje działania 8 ataków klasycznych.
+- Dodanie ataku spoza listy klasycznej i DL z niniejszej sekcji wymaga zmiany tego pliku i zgody użytkownika.
 
 ### 4.4. Sprawiedliwość porównania
 - Wszystkie metody korzystają z tego samego zbioru obrazów, profilu, trybu ładunku, listy ataków z parametrami i zestawu metryk.
@@ -105,12 +112,13 @@ Oba tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Wariant bez ata
 
 ### 4.5. Zbiór testowy
 - **Prezentacja jakościowa:** kilka klasycznych obrazów testowych (np. z bazy USC-SIPI) w `workspace/datasets/classic/`.
-- **Analiza statystyczna:** co najmniej 100 obrazów z publicznego zbioru (zalecany BOSSbase 1.01: obrazy szare 512x512) w `workspace/datasets/<nazwa>/`. Lista plików trafia do `manifest.json`.
+- **Analiza statystyczna:** deterministyczny podzbiór co najmniej **100 obrazów** z publicznego zbioru (np. pierwsze 100 obrazów `BOWS2` lub `BOSSbase 1.01`, 512x512) w `workspace/datasets/<nazwa>/`. Dokładna lista plików trafia do `manifest.json`.
+- **Rozłączność treningu i testu (brak przecieku danych):** przy trenowaniu modeli DL (D3, atak adwersarialny D4) zbiór treningowy i walidacyjny (np. `coco9k` albo wydzielona część `BOWS2` spoza zbioru testowego) musi być ściśle rozłączny ze 100-obrazowym zbiorem benchmarkowym (`E.3`).
 - Obrazu Lena nie używać w wynikach pracy: część wydawców (m.in. IEEE) nie przyjmuje go od 2024 roku. Pliki `src/lena_*.png` służą wyłącznie testom deweloperskim.
 
-### 4.6. Zakres bazowy i dodatki
-- **Zakres bazowy:** wtyczki LSB (punkt odniesienia), DCT, DWT, DWT-DCT, DWT-SVD; profile A i B; tryby ładunku `logo` i `random`; 8 ataków; GUI (zakładki: `02_ARCHITECTURE.md` §4); CLI.
-- **Dodatki (opcjonalne, wyłącznie na wyraźne polecenie użytkownika):** D1 Profil C i tekst, D2 scrambling, D3 HiDDeN, D4 trening adwersarialny. Metoda DL i atak uczony są raportowane osobno od porównania metod klasycznych. Specyfikacja: `aplikacja.md` §2.
+### 4.6. Zakres projektu i dodatki
+- **Zakres zasadniczy (cele 1–14, E):** wtyczki klasyczne LSB (punkt odniesienia), DCT (RDH Chang 2007), DWT, DWT-DCT, DWT-SVD oraz nowa odporna wtyczka z celu 12 (implementacja na bazie `plugin.md`); wtyczki użytkownika (`workspace/plugins/`); profile A i B; tryby ładunku `logo` i `random`; 8 ataków klasycznych + 2 ataki DL (cel 10: `dl_regen` i `dl_adv` z D4); opcjonalny plan analizy FPR (cel 9); GUI (7 zakładek: `02_ARCHITECTURE.md` §4); CLI; raporty PDF i pełny benchmark statystyczny na 100 obrazach (`E.3`).
+- **Dodatki:** D1 (Profil C i tekst) oraz D2 (scrambling) pozostają opcjonalne (wyłącznie na wyraźne polecenie użytkownika); D3 (`HiDDeN`) został zrealizowany i jest raportowany osobno od metod klasycznych; D4 (atak adwersarialny) został włączony do celu 10. Specyfikacja: `aplikacja.md` §2.
 
 ### 4.7. Ograniczenia opisywane w pracy
-Poza zakresem: synchronizacja geometryczna, ataki kryptograficzne i protokołowe (copy attack, kolizja, niejednoznaczność), druk–skan, pełny kanał zrzutu ekranu (skalowanie ekranu, profil barw, kompresja – `cropping` z obszarem modeluje wyłącznie wycięcie fragmentu i jego sprowadzenie do 512x512), subiektywna ocena jakości. Payload 1024 bitów jest znacznie większy niż typowe 64 bity w zastosowaniach DRM (Macq i in. 2004), co obniża odporność wszystkich metod w jednakowym stopniu.
+Poza zakresem: **znakowanie widoczne** (literatura z katalogu `Visible/`, np. Huang i Wu 2004, Braudaway 1997 – wykluczone z implementacji, ponieważ cel pracy i progi PSNR ≥ 38 dB / SSIM ≥ 0,95 dotyczą wyłącznie znakowania niewidocznego; prace te służą wyłącznie jako kontekst taksonomiczny w dokumentacji), synchronizacja geometryczna, ataki kryptograficzne i protokołowe (copy attack, kolizja, niejednoznaczność), druk–skan, pełny kanał zrzutu ekranu (skalowanie ekranu, profil barw, kompresja – `cropping` z obszarem modeluje wyłącznie wycięcie fragmentu i jego sprowadzenie do 512x512), subiektywna ocena jakości. Payload 1024 bitów jest znacznie większy niż typowe 64 bity w zastosowaniach DRM (Macq i in. 2004), co obniża odporność wszystkich metod w jednakowym stopniu.

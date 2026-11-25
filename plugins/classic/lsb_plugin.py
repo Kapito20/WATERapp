@@ -109,15 +109,14 @@ class WatermarkPlugin(BasePlugin):
         self.upper_bit_plane = lower_bit_plane + 1
         self._rows, self._cols = self._carrier_pixels()
 
-    @property
-    def capacity_bits(self) -> int:
-        """Pojemność siatki przy bieżących parametrach."""
+    def effective_capacity_bits(self) -> int:
+        """Pojemność siatki przy bieżących parametrach (``plugin.md`` §1.2)."""
         return self._rows.size * BITS_PER_PIXEL
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
         """Osadza bity ładunku w 4. i 3. LSB kolejnych pikseli siatki.
 
-        Ładunek dłuższy niż ``capacity_bits`` jest osadzany w pierwszych ``capacity_bits`` bitach.
+        Ładunek dłuższy niż pojemność siatki jest osadzany w pierwszych ``effective_capacity_bits()`` bitach.
 
         Args:
             image: Kanał Y ``(512, 512)``, ``uint8``.
@@ -127,7 +126,7 @@ class WatermarkPlugin(BasePlugin):
             Kanał Y ze znakiem wodnym ``(512, 512)``, ``uint8``.
         """
         self._validate_image(image)
-        bits = self._validate_payload(payload_bits)[: self.capacity_bits]
+        bits = self._validate_payload(payload_bits)[: self.effective_capacity_bits()]
         watermarked = image.copy()
         upper_bits, lower_bits = bits[0::2], bits[1::2]
         self._write_bit_plane(watermarked, upper_bits, self.upper_bit_plane)
@@ -142,7 +141,7 @@ class WatermarkPlugin(BasePlugin):
     ) -> np.ndarray:
         """Odczytuje 4. i 3. LSB pikseli siatki i przeplata je w wektor bitów.
 
-        Bity powyżej ``capacity_bits`` są dopełniane zerami.
+        Bity powyżej ``effective_capacity_bits()`` są dopełniane zerami.
 
         Args:
             watermarked_image: Kanał Y ``(512, 512)``, ``uint8``, potencjalnie po ataku.
@@ -155,7 +154,7 @@ class WatermarkPlugin(BasePlugin):
         self._validate_image(watermarked_image)
         if expected_length < 0:
             raise ValueError(f"expected_length musi być nieujemne, otrzymano: {expected_length}.")
-        readable = min(expected_length, self.capacity_bits)
+        readable = min(expected_length, self.effective_capacity_bits())
         extracted = np.zeros(expected_length, dtype=np.uint8)
         extracted[0:readable:2] = self._read_bit_plane(watermarked_image, self.upper_bit_plane, (readable + 1) // 2)
         extracted[1:readable:2] = self._read_bit_plane(watermarked_image, self.lower_bit_plane, readable // 2)

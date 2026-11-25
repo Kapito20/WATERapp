@@ -27,8 +27,9 @@ WATERapp/
 ├── agents/
 │   ├── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md
 │   ├── prompts/
-│   │   ├── instrukcje.md        # Cele wymierne i zamknięta lista zadań z promptami
-│   │   └── gui.md               # Przewodnik stylu GUI uzupełniany przez użytkownika (zadania 7.1–7.2)
+│   │   ├── instrukcje.md        # Cele wymierne i nadrzędna lista zadań z promptami (cele 1–14, D1–D4, E)
+│   │   ├── audyt_poprawki.md    # Szczegółowe etapy realizacji poprawek poaudytowych (cele 9–14, D4, E.1–E.3)
+│   │   └── gui.md               # Przewodnik stylu GUI (7 zakładek, komponenty, scenariusze analizy)
 │   ├── tool/                    # Narzędzia agenta ograniczające zużycie tokenów (CLAUDE.md §2)
 │   │   ├── doc_section.py       # Wybrane sekcje dokumentu zamiast całego pliku
 │   │   ├── check_plugins.py     # test.py dla wszystkich wtyczek, jeden wiersz na przebieg
@@ -37,13 +38,13 @@ WATERapp/
 │   └── scratchpad/              # Pliki robocze agenta (ignorowane przez Git)
 │
 ├── core/                        # SILNIK
-│   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), wykrywanie, wczytanie i usuwanie wtyczek
+│   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), evaluate_fpr(), wykrywanie i zarządzanie wtyczkami
 │   ├── image_mgr.py             # Wczytanie, reguła 512x512 (kadr / powiększenie), pomost RGB <-> YCbCr, zapis PNG
 │   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
-│   ├── attack_mgr.py            # 8 ataków i kaskada
-│   ├── metrics.py               # PSNR, SSIM, BER, NCC, progi robocze, raport zbiorczy
+│   ├── attack_mgr.py            # 8 ataków klasycznych, 2 ataki DL (cel 10 / D4) i kaskada
+│   ├── metrics.py               # PSNR, SSIM, BER, NCC, FPR (cel 9), progi robocze, raport zbiorczy
 │   ├── report_mgr.py            # Scenariusze analizy wyników (gui.md §8) i raport PDF sesji
-│   └── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, app_errors.jsonl
+│   └── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
@@ -96,7 +97,7 @@ WATERapp/
 │
 ├── docs/
 │   ├── d3_HiDDeN.md             # Dodatek D3: proces dostosowania HiDDeN do aplikacji i wyniki
-│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie E.1), materiał do pracy inżynierskiej
+│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie E.2), materiał do pracy inżynierskiej
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika, wtyczki użytkownika

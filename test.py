@@ -5,11 +5,13 @@ Uruchomienie:
 
 Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (reguła 512x512
 z core.image_mgr, pomost YCbCr dla wtyczek "Grayscale"), ładunek z logo według
-profilu, embed() i extract().
+profilu (core.payload_mgr – ten sam wektor bitów co silnik), embed() i extract().
 Wtyczkom nieślepym (is_blind=False) przekazuje reference_image. Sprawdza zgodność
-z kontraktem z agents/project_rules/plugin.md, determinizm i BER oraz raportuje PSNR
-i SSIM. Z --psnr-range (kalibracja siły na profilu A) PSNR i SSIM >= 0.95 stają się
-kontrolami. Kod wyjścia 0 oznacza zaliczenie wszystkich kontroli.
+z kontraktem z agents/project_rules/plugin.md, determinizm i BER oraz raportuje PSNR,
+SSIM i NCC (wycentrowane, Pearsona) liczone funkcjami core.metrics na
+effective_capacity_bits() bitach. Z --psnr-range (kalibracja siły na profilu A) PSNR
+i SSIM >= core.metrics.SSIM_MIN stają się kontrolami. Kod wyjścia 0 oznacza zaliczenie
+wszystkich kontroli.
 """
 
 from __future__ import annotations
@@ -27,34 +29,20 @@ from typing import Any, Callable
 
 import cv2
 import numpy as np
-from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 
-from core.image_mgr import load_image
+from core import engine, metrics, payload_mgr
+from core.image_mgr import load_image, merge_luminance, split_luminance
+from plugins.base_plugin import BasePlugin
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_COVER = PROJECT_ROOT / "src" / "example.png"
 DEFAULT_LOGO = PROJECT_ROOT / "src" / "logo.png"
-MIN_SSIM = 0.95
 ALLOWED_DOMAINS = ("Spatial", "DCT", "DWT", "DWT-DCT", "DWT-SVD", "DL")
 ALLOWED_COLORSPACES = ("Grayscale", "RGB")
 SOURCE_TEXT_KEYS = ("title", "venue", "identifier")
-
-
-def parse_bool(raw: str) -> bool:
-    normalized = raw.strip().lower()
-    if normalized in {"1", "true", "tak", "yes"}:
-        return True
-    if normalized in {"0", "false", "nie", "no"}:
-        return False
-    raise ValueError(f"Nieprawidłowa wartość logiczna: {raw!r}")
-
-
-PARAM_TYPES: dict[str, Callable[[str], Any]] = {
-    "int": int,
-    "float": float,
-    "str": str,
-    "bool": parse_bool,
-}
+PARAM_TYPE_NAMES = ("bool", "float", "int", "str")
+PARAM_ASSIGNMENT = "="
+GRAY_PROFILE_BITS_PER_PIXEL = 8
 
 
 @dataclass(frozen=True)
@@ -75,9 +63,8 @@ class PayloadProfile:
 
 
 PROFILES: dict[str, PayloadProfile] = {
-    "A": PayloadProfile("A", 32, 1),
-    "B": PayloadProfile("B", 64, 1),
-    "C": PayloadProfile("C", 64, 8),
+    **{key: PayloadProfile(key, profile.side, 1) for key, profile in payload_mgr.PROFILES.items()},
+    "C": PayloadProfile("C", 64, GRAY_PROFILE_BITS_PER_PIXEL),
 }
 PROFILES_BY_CONFIG_NAME: dict[str, PayloadProfile] = {p.config_name: p for p in PROFILES.values()}
 
@@ -161,56 +148,35 @@ def load_plugin_module(plugin_path: Path) -> ModuleType:
         return module
 
 
-def read_image(path: Path, flags: int) -> np.ndarray:
-    image = cv2.imread(str(path), flags)
-    if image is None:
-        raise FileNotFoundError(f"Nie można wczytać obrazu: {path}")
-    return image
-
-
 def build_payload_bits(logo_path: Path, profile: PayloadProfile) -> np.ndarray:
-    """Rzutuje logo na jednowymiarowy wektor bitów zgodny z profilem."""
-    gray = read_image(logo_path, cv2.IMREAD_GRAYSCALE)
-    logo = cv2.resize(gray, (profile.side, profile.side), interpolation=cv2.INTER_AREA)
-    if profile.bits_per_pixel == 8:
-        return np.unpackbits(logo.flatten()).astype(np.uint8)
-    _, binary = cv2.threshold(logo, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return binary.flatten().astype(np.uint8)
+    """Ładunek z logo wczytanego przez ``payload_mgr.load_logo`` (ścieżki Unicode, RGBA na białym tle).
+
+    Profile A i B: ``payload_mgr.logo_to_bits`` – ten sam wektor bitów co silnik. Pomocniczy
+    profil C (Dodatek D1, poza ``payload_mgr.PROFILES``): logo szare 8 bitów na piksel.
+    """
+    logo = payload_mgr.load_logo(logo_path)
+    if profile.key in payload_mgr.PROFILES:
+        return payload_mgr.logo_to_bits(logo, payload_mgr.PROFILES[profile.key])
+    gray_logo = cv2.resize(logo, (profile.side, profile.side), interpolation=cv2.INTER_AREA)
+    return np.unpackbits(gray_logo.flatten()).astype(np.uint8)
 
 
 def uses_luminance_bridge(config: dict[str, Any]) -> bool:
     return config.get("supported_colorspaces", ["RGB"])[0] == "Grayscale"
 
 
-def split_luminance(cover_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    ycrcb = cv2.cvtColor(cover_rgb, cv2.COLOR_RGB2YCrCb)
-    return np.ascontiguousarray(ycrcb[..., 0]), ycrcb
+def luminance_psnr(y_channel: np.ndarray, marked_y_channel: np.ndarray) -> float:
+    """PSNR kanału Y funkcją ``metrics.psnr`` (``inf`` dla ``MSE = 0``).
 
-
-def merge_luminance(y_channel: np.ndarray, ycrcb: np.ndarray) -> np.ndarray:
-    merged = ycrcb.copy()
-    merged[..., 0] = y_channel
-    return cv2.cvtColor(merged, cv2.COLOR_YCrCb2RGB)
+    Trzy identyczne kanały mają ten sam MSE co kanał Y, więc PSNR obrazu z powielonym Y równa się PSNR(Y).
+    """
+    return metrics.psnr(np.dstack([y_channel] * 3), np.dstack([marked_y_channel] * 3))
 
 
 def timed(call: Callable[[], np.ndarray]) -> tuple[np.ndarray, float]:
     start = time.perf_counter()
     result = call()
     return result, (time.perf_counter() - start) * 1000.0
-
-
-def bit_error_rate(reference: np.ndarray, extracted: np.ndarray) -> float:
-    return float(np.mean(reference != extracted))
-
-
-def normalized_cross_correlation(reference: np.ndarray, extracted: np.ndarray) -> float:
-    """NCC na bitach {0,1} według 03_TOOLS_AND_ENV.md §3.1; zero przy zerowym mianowniku."""
-    w = reference.astype(np.float64)
-    w_prime = extracted.astype(np.float64)
-    denominator = float(np.sqrt(np.sum(w * w) * np.sum(w_prime * w_prime)))
-    if denominator == 0.0:
-        return 0.0
-    return float(np.sum(w * w_prime) / denominator)
 
 
 def describe_array(array: Any) -> str:
@@ -223,8 +189,8 @@ def params_schema_problems(schema: dict[str, Any]) -> list[str]:
     """Zwraca listę naruszeń schematu PLUGIN_CONFIG['params'] według tabeli wpisu parametru (plugin.md §1.3)."""
     problems: list[str] = []
     for name, spec in schema.items():
-        if not isinstance(spec, dict) or "default" not in spec or spec.get("type") not in PARAM_TYPES:
-            problems.append(f"{name}: wymagane 'default' i 'type' z {sorted(PARAM_TYPES)}")
+        if not isinstance(spec, dict) or "default" not in spec or spec.get("type") not in PARAM_TYPE_NAMES:
+            problems.append(f"{name}: wymagane 'default' i 'type' z {list(PARAM_TYPE_NAMES)}")
             continue
         problems.extend(f"{name}: {problem}" for problem in param_entry_problems(spec))
     if schema and not any(isinstance(spec, dict) and spec.get("tunable") is True for spec in schema.values()):
@@ -322,23 +288,30 @@ def accepts_reference_image(plugin_class: type) -> bool:
     return parameter is not None and parameter.default is None
 
 
-def parse_param_overrides(raw_overrides: list[str], schema: dict[str, Any]) -> dict[str, Any]:
-    """Zamienia argumenty NAZWA=WARTOSC na słownik zgodny z typami i zakresami ze schematu."""
-    overrides: dict[str, Any] = {}
+def parse_param_overrides(raw_overrides: list[str], plugin_info: engine.PluginInfo) -> dict[str, Any]:
+    """Zamienia argumenty NAZWA=WARTOSC na nadpisania rzutowane i walidowane przez ``engine.resolve_plugin_params``.
+
+    Typy, flagi logiczne (``true``/``false``), skończoność liczb, ``min``/``max`` i ``choices``
+    sprawdza ta sama logika co w GUI i CLI.
+
+    Raises:
+        KeyError: Parametr nieobecny w ``PLUGIN_CONFIG["params"]``.
+        ValueError: Argument bez ``=`` albo wartość niezgodna z deklaracją parametru.
+    """
+    raw_values: dict[str, str] = {}
     for raw in raw_overrides:
-        name, separator, value = raw.partition("=")
+        name, separator, value = raw.partition(PARAM_ASSIGNMENT)
         if not separator:
             raise ValueError(f"Oczekiwano NAZWA=WARTOSC, otrzymano: {raw!r}")
-        if name not in schema:
-            raise ValueError(f"Nieznany parametr {name!r}; dostępne: {sorted(schema)}")
-        spec = schema[name]
-        converted = PARAM_TYPES[spec["type"]](value)
-        if "min" in spec and converted < spec["min"] or "max" in spec and converted > spec["max"]:
-            raise ValueError(f"{name}={converted} poza zakresem [{spec.get('min')}, {spec.get('max')}]")
-        if "choices" in spec and converted not in spec["choices"]:
-            raise ValueError(f"{name}={converted!r} spoza {spec['choices']}")
-        overrides[name] = converted
-    return overrides
+        raw_values[name] = value
+    resolved = engine.resolve_plugin_params(plugin_info, raw_values)
+    return {name: resolved[name] for name in raw_values}
+
+
+def plugin_info_for(plugin_path: Path, config: dict[str, Any], plugin_class: type[BasePlugin]) -> engine.PluginInfo:
+    """Opis wtyczki w postaci silnika (klucz z nazwy pliku) dla wspólnej walidacji ``params``."""
+    key = plugin_path.name.removesuffix(engine.PLUGIN_FILE_SUFFIX)
+    return engine.PluginInfo(key=key, path=str(plugin_path), config=config, plugin_class=plugin_class)
 
 
 def check_declarations(
@@ -387,21 +360,24 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     config: dict[str, Any] = getattr(module, "PLUGIN_CONFIG", None) or {}
     plugin_class = getattr(module, "WatermarkPlugin", None)
     report.check("PLUGIN_CONFIG zdefiniowany", bool(config))
-    if not report.check("Klasa WatermarkPlugin zdefiniowana", plugin_class is not None):
+    if not report.check(
+        "Klasa WatermarkPlugin dziedziczy po BasePlugin",
+        isinstance(plugin_class, type) and issubclass(plugin_class, BasePlugin),
+    ):
         return report
     if not check_declarations(report, config, plugin_class, profile):
         return report
 
-    overrides = parse_param_overrides(args.param, config.get("params", {}))
+    overrides = parse_param_overrides(args.param, plugin_info_for(args.plugin, config, plugin_class))
     is_blind = bool(config.get("is_blind", True))
 
     cover_rgb = load_image(args.image)
     payload_bits = build_payload_bits(args.logo, profile)
     bridge = uses_luminance_bridge(config)
     if bridge:
-        plugin_input, ycrcb = split_luminance(cover_rgb)
+        plugin_input, chroma = split_luminance(cover_rgb)
     else:
-        plugin_input, ycrcb = cover_rgb, None
+        plugin_input, chroma = cover_rgb, None
     pristine_input = plugin_input.copy()
     reference_image = None if is_blind else pristine_input.copy()
 
@@ -455,12 +431,12 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
             raised, detail = raises_value_error_without_reference(fresh_plugin, watermarked, profile.length)
             report.check("Wtyczka nieślepa zgłasza ValueError przy reference_image=None", raised, detail)
 
-    watermarked_rgb = merge_luminance(watermarked, ycrcb) if bridge else watermarked
-    psnr_rgb = peak_signal_noise_ratio(cover_rgb, watermarked_rgb, data_range=255)
-    ssim_rgb = structural_similarity(cover_rgb, watermarked_rgb, channel_axis=2, data_range=255)
+    watermarked_rgb = merge_luminance(watermarked, chroma) if bridge else watermarked
+    psnr_rgb = metrics.psnr(cover_rgb, watermarked_rgb)
+    ssim_rgb = metrics.ssim(cover_rgb, watermarked_rgb)
     if args.psnr_range is not None:
         psnr_min, psnr_max = args.psnr_range
-        report.check(f"SSIM (RGB) >= {MIN_SSIM}", ssim_rgb >= MIN_SSIM, f"SSIM={ssim_rgb:.4f}")
+        report.check(f"SSIM (RGB) >= {metrics.SSIM_MIN}", ssim_rgb >= metrics.SSIM_MIN, f"SSIM={ssim_rgb:.4f}")
         report.check(
             f"PSNR (RGB) w [{psnr_min:g}, {psnr_max:g}] dB",
             psnr_min <= psnr_rgb <= psnr_max,
@@ -474,17 +450,16 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     report.metric("PSNR (RGB) [dB]", f"{psnr_rgb:.2f}")
     report.metric("SSIM (RGB)", f"{ssim_rgb:.4f}")
     if bridge:
-        report.metric("PSNR (Y) [dB]", f"{peak_signal_noise_ratio(plugin_input, watermarked, data_range=255):.2f}")
+        report.metric("PSNR (Y) [dB]", f"{luminance_psnr(plugin_input, watermarked):.2f}")
     report.metric("Czas embed() [ms]", f"{embed_ms:.1f}")
     report.metric("Czas extract() [ms]", f"{extract_ms:.1f}")
 
     if extract_contract_ok:
-        capacity = int(config.get("max_capacity_bits", profile.length))
-        evaluated_bits = min(profile.length, capacity)
-        ber = bit_error_rate(payload_bits[:evaluated_bits], extracted[:evaluated_bits])
+        evaluated_bits = min(profile.length, int(plugin.effective_capacity_bits()))
+        ber = metrics.ber(payload_bits[:evaluated_bits], extracted[:evaluated_bits])
         report.metric("BER (bez ataku)", f"{ber:.6f} na {evaluated_bits} bitach")
         report.check(f"BER <= {args.max_ber}", ber <= args.max_ber, f"BER={ber:.6f}")
-        ncc = normalized_cross_correlation(payload_bits[:evaluated_bits], extracted[:evaluated_bits])
+        ncc = metrics.ncc(payload_bits[:evaluated_bits], extracted[:evaluated_bits])
         report.metric("NCC (bez ataku)", f"{ncc:.6f}")
         report.metric(
             "BER po RGB (Y' -> RGB -> Y)",
@@ -520,7 +495,7 @@ def rgb_path_ber(
     """BER po ścieżce aplikacji: scalenie Y' do RGB uint8, ponowne rozdzielenie Y i ekstrakcja."""
     y_after_rgb, _ = split_luminance(watermarked_rgb)
     extracted = plugin.extract(y_after_rgb, expected_length=expected_length, reference_image=reference_image)
-    ber = bit_error_rate(payload_bits[:evaluated_bits], np.asarray(extracted)[:evaluated_bits])
+    ber = metrics.ber(payload_bits[:evaluated_bits], np.asarray(extracted)[:evaluated_bits])
     return f"{ber:.6f} na {evaluated_bits} bitach"
 
 

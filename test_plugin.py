@@ -436,8 +436,8 @@ def _warn_uncalibrated(report: PluginTestReport, values: dict[str, str]) -> None
             f"PSNR (RGB) profilu A = {psnr:.2f} dB poza zakresem kalibracji {low:g}–{high:g} dB (plugin.md §5): "
             "porównanie z wtyczkami bazowymi nie odbywa się przy równej niewidoczności."
         )
-    if ssim is not None and ssim < contract_test.MIN_SSIM:
-        report.warn(f"SSIM (RGB) profilu A = {ssim:.4f} < {contract_test.MIN_SSIM} (plugin.md §5).")
+    if ssim is not None and ssim < metrics.SSIM_MIN:
+        report.warn(f"SSIM (RGB) profilu A = {ssim:.4f} < {metrics.SSIM_MIN} (plugin.md §5).")
 
 
 def _check_param_validation(

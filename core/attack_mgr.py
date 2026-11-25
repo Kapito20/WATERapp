@@ -6,10 +6,15 @@ Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §4.3. Każdy atak to funkcja
 i typie. Ataki losowe są deterministyczne dzięki jawnemu parametrowi ``seed``.
 Kaskada to lista kroków ``(nazwa, parametry)`` wykonywanych po kolei;
 ``cascade_steps`` zwraca obraz po każdym kroku (łańcuch kaskady w GUI).
-Parametry liczbowe są walidowane w ``resolve_params`` według ``PARAM_RANGES``;
-``PARAM_INFO`` niesie etykietę i opis każdego parametru dla kontrolek GUI.
+Parametry są walidowane (``PARAM_RANGES``, nieparzystość ``kernel``, liczby skończone, typ)
+w ``resolve_params`` oraz przy każdym bezpośrednim wywołaniu funkcji ataku (dekorator
+``_validated_attack``); ``PARAM_INFO`` niesie etykietę i opis każdego parametru dla kontrolek GUI.
 """
 
+import functools
+import inspect
+import math
+import numbers
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -162,10 +167,29 @@ PARAM_INFO: Mapping[str, Mapping[str, ParamInfo]] = MappingProxyType(
 """Etykieta i opis każdego parametru każdego ataku – jedyne źródło: ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
 
 
+def _validated_attack(function: Callable[..., np.ndarray]) -> Callable[..., np.ndarray]:
+    """Waliduje obraz i parametry ataku przy każdym wywołaniu, także z pominięciem ``resolve_params``.
+
+    Nazwa funkcji jest nazwą ataku w ``ATTACKS``; parametry pominięte w wywołaniu przyjmują
+    wartości domyślne sygnatury i również przechodzą walidację.
+    """
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def validated(*args: Any, **kwargs: Any) -> np.ndarray:
+        arguments = signature.bind(*args, **kwargs)
+        arguments.apply_defaults()
+        params = dict(arguments.arguments)
+        _require_attack_input(params.pop("image"))
+        _validate_params(function.__name__, params)
+        return function(*args, **kwargs)
+
+    return validated
+
+
+@_validated_attack
 def jpeg(image: np.ndarray, quality: int = 75) -> np.ndarray:
     """Kompresja JPEG o jakości ``quality`` (1–100) i dekompresja w pamięci."""
-    _require_attack_input(image)
-    _require_int_in_range("quality", quality, *PARAM_RANGES["jpeg"]["quality"])
     is_rgb = image.ndim == 3
     encoder_input = cv2.cvtColor(image, cv2.COLOR_RGB2BGR) if is_rgb else image
     encoded_ok, buffer = cv2.imencode(".jpg", encoder_input, [cv2.IMWRITE_JPEG_QUALITY, quality])
@@ -176,22 +200,19 @@ def jpeg(image: np.ndarray, quality: int = 75) -> np.ndarray:
     return cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB) if is_rgb else decoded
 
 
+@_validated_attack
 def gaussian_noise(image: np.ndarray, sigma: float = 5.0, seed: int = 42) -> np.ndarray:
     """Addytywny szum gaussowski N(0, ``sigma``²), niezależny dla każdego kanału."""
-    _require_attack_input(image)
-    if sigma < 0:
-        raise ValueError(f"Parametr sigma musi być nieujemny, otrzymano: {sigma}.")
     noise = np.random.default_rng(seed).normal(0.0, sigma, image.shape)
     return _to_uint8(image.astype(np.float64) + noise)
 
 
+@_validated_attack
 def salt_pepper(image: np.ndarray, amount: float = 0.01, seed: int = 42) -> np.ndarray:
     """Szum impulsowy: ułamek ``amount`` pikseli ustawiony na 0 lub 255 z równym prawdopodobieństwem.
 
     Na obrazie RGB zakłócony piksel zmienia wszystkie kanały naraz (czarny lub biały).
     """
-    _require_attack_input(image)
-    _require_float_in_range("amount", amount, *PARAM_RANGES["salt_pepper"]["amount"])
     rng = np.random.default_rng(seed)
     corrupted = rng.random(COVER_SHAPE_Y) < amount
     salt = rng.random(COVER_SHAPE_Y) < 0.5
@@ -201,46 +222,41 @@ def salt_pepper(image: np.ndarray, amount: float = 0.01, seed: int = 42) -> np.n
     return attacked
 
 
+@_validated_attack
 def gaussian_blur(image: np.ndarray, kernel: int = 3) -> np.ndarray:
     """Rozmycie gaussowskie jądrem ``kernel x kernel``; sigma wyznaczana przez OpenCV z rozmiaru jądra."""
-    _require_attack_input(image)
-    _require_odd_kernel(kernel)
     return cv2.GaussianBlur(image, (kernel, kernel), 0)
 
 
+@_validated_attack
 def median(image: np.ndarray, kernel: int = 3) -> np.ndarray:
     """Filtr medianowy o oknie ``kernel x kernel``."""
-    _require_attack_input(image)
-    _require_odd_kernel(kernel)
     return cv2.medianBlur(image, kernel)
 
 
+@_validated_attack
 def rotation(image: np.ndarray, angle: float = 5.0, oracle_resync: bool = False) -> np.ndarray:
     """Obrót o ``angle`` stopni wokół środka z zachowaniem rozmiaru; narożniki wypełnia czerń.
 
     Przy ``oracle_resync=True`` po obrocie wykonywany jest obrót odwrotny o znany kąt,
     więc pozostają straty interpolacji i utraconych narożników bez rozsynchronizowania.
     """
-    _require_attack_input(image)
-    if not isinstance(oracle_resync, bool):
-        raise TypeError(f"Parametr oracle_resync musi być typu bool, otrzymano: {oracle_resync!r}.")
     rotated = _rotate(image, angle)
     return _rotate(rotated, -angle) if oracle_resync else rotated
 
 
+@_validated_attack
 def scaling(image: np.ndarray, factor: float = 0.5) -> np.ndarray:
     """Skalowanie o współczynnik ``factor`` i powrót do 512x512 (siatka zachowana).
 
     Zmniejszanie interpolacją ``INTER_AREA``, powiększanie ``INTER_LINEAR``.
     """
-    _require_attack_input(image)
-    if factor <= 0:
-        raise ValueError(f"Parametr factor musi być dodatni, otrzymano: {factor}.")
     scaled_size = max(1, round(COVER_SIZE * factor))
     scaled = cv2.resize(image, (scaled_size, scaled_size), interpolation=_resize_interpolation(COVER_SIZE, scaled_size))
     return cv2.resize(scaled, (COVER_SIZE, COVER_SIZE), interpolation=_resize_interpolation(scaled_size, COVER_SIZE))
 
 
+@_validated_attack
 def cropping(
     image: np.ndarray,
     x: int = 0,
@@ -257,12 +273,7 @@ def cropping(
     Pusty obszar (``width = height = 0``) oznacza wariant ``fraction``: wyzerowany brzeg
     obejmujący ułamek ``fraction`` powierzchni, rozmiar i położenie treści zachowane.
     """
-    _require_attack_input(image)
-    if not isinstance(oracle_resync, bool):
-        raise TypeError(f"Parametr oracle_resync musi być typu bool, otrzymano: {oracle_resync!r}.")
-    _require_crop_region(x, y, width, height)
     if width == 0:
-        _require_float_in_range("fraction", fraction, *PARAM_RANGES["cropping"]["fraction"])
         return _zero_border(image, fraction)
     region = (slice(y, y + height), slice(x, x + width))
     if oracle_resync:
@@ -300,13 +311,13 @@ def resolve_params(name: str, overrides: AttackParams | None = None) -> dict[str
     """Zwraca komplet parametrów ataku: domyślne nadpisane przez ``overrides``.
 
     Wartości tekstowe (np. z CLI) są rzutowane na typ wartości domyślnej;
-    ``"true"`` i ``"false"`` dla parametrów logicznych. Wartości liczbowe muszą należeć
-    do ``PARAM_RANGES``. Wynik trafia do manifestu ataków.
+    ``"true"`` i ``"false"`` dla parametrów logicznych. Wartości liczbowe muszą być skończone
+    i należeć do ``PARAM_RANGES``. Wynik trafia do manifestu ataków.
 
     Raises:
         KeyError: Nieznana nazwa ataku lub parametru.
-        ValueError: Wartości nie da się rzutować na typ parametru, wartość spoza zakresu,
-            parzyste ``kernel`` albo obszar ``cropping`` poza obrazem.
+        ValueError: Wartości nie da się rzutować na typ parametru, ``NaN`` lub ``inf``, wartość
+            spoza zakresu, parzyste ``kernel`` albo obszar ``cropping`` poza obrazem.
     """
     defaults = _get_spec(name).defaults
     unknown = set(overrides or {}) - set(defaults)
@@ -404,12 +415,19 @@ def _coerce_int(param_name: str, value: Any) -> int:
 
 
 def _validate_params(name: str, params: Mapping[str, Any]) -> None:
-    for param_name, (low, high) in PARAM_RANGES.get(name, {}).items():
+    """Typ, skończoność, zakres ``PARAM_RANGES`` i nieparzystość każdego parametru oraz obszar ``cropping``.
+
+    Raises:
+        ValueError: Wartość liczbowa niebędąca liczbą, ``NaN`` lub ``inf``, niecałkowita dla parametru
+            całkowitego, spoza zakresu, parzyste ``kernel`` albo obszar ``cropping`` poza obrazem.
+        TypeError: Parametr logiczny innego typu niż ``bool``.
+    """
+    for param_name, default in _get_spec(name).defaults.items():
         value = params[param_name]
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}.{param_name} musi należeć do [{low}, {high}], otrzymano: {value!r}.")
-        if param_name in ODD_PARAMS and value % 2 == 0:
-            raise ValueError(f"Parametr {name}.{param_name} musi być liczbą nieparzystą, otrzymano: {value!r}.")
+        if isinstance(default, bool):
+            _require_bool(name, param_name, value)
+        else:
+            _require_number_in_range(name, param_name, value, integral=isinstance(default, int))
     if name == "cropping":
         _require_crop_region(params["x"], params["y"], params["width"], params["height"])
 
@@ -471,16 +489,21 @@ def _require_attack_input(image: np.ndarray) -> None:
         raise ValueError(f"Atak przyjmuje obraz {COVER_SHAPE_Y} lub {COVER_SHAPE_RGB}, otrzymano: {image.shape}.")
 
 
-def _require_int_in_range(name: str, value: int, low: float, high: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or not low <= value <= high:
-        raise ValueError(f"Parametr {name} musi być liczbą całkowitą z [{low}, {high}], otrzymano: {value!r}.")
+def _require_bool(name: str, param_name: str, value: Any) -> None:
+    if not isinstance(value, bool):
+        raise TypeError(f"Parametr {name}.{param_name} musi być typu bool, otrzymano: {value!r}.")
 
 
-def _require_float_in_range(name: str, value: float, low: float, high: float) -> None:
+def _require_number_in_range(name: str, param_name: str, value: Any, integral: bool) -> None:
+    label = f"Parametr {name}.{param_name}"
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{label} musi być liczbą, otrzymano: {value!r}.")
+    if not math.isfinite(value):
+        raise ValueError(f"{label} musi być liczbą skończoną, otrzymano: {value!r}.")
+    if integral and not isinstance(value, numbers.Integral):
+        raise ValueError(f"{label} musi być liczbą całkowitą, otrzymano: {value!r}.")
+    low, high = PARAM_RANGES[name][param_name]
     if not low <= value <= high:
-        raise ValueError(f"Parametr {name} musi należeć do [{low}, {high}], otrzymano: {value}.")
-
-
-def _require_odd_kernel(kernel: int) -> None:
-    if isinstance(kernel, bool) or not isinstance(kernel, (int, np.integer)) or kernel < 1 or kernel % 2 == 0:
-        raise ValueError(f"Parametr kernel musi być dodatnią liczbą nieparzystą, otrzymano: {kernel!r}.")
+        raise ValueError(f"{label} musi należeć do [{low}, {high}], otrzymano: {value!r}.")
+    if param_name in ODD_PARAMS and value % 2 == 0:
+        raise ValueError(f"{label} musi być liczbą nieparzystą, otrzymano: {value!r}.")

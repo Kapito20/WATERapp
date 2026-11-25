@@ -145,9 +145,8 @@ class WatermarkPlugin(BasePlugin):
         self.q = q
         self.extraction_levels = extraction_levels
 
-    @property
-    def max_capacity_bits(self) -> int:
-        """Pojemność przy bieżących parametrach: liczba pozycji najgrubszego poziomu."""
+    def effective_capacity_bits(self) -> int:
+        """Pojemność przy bieżących parametrach: liczba pozycji najgrubszego poziomu (``plugin.md`` §1.2)."""
         return _coarsest_position_count(self.level)
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
@@ -161,7 +160,7 @@ class WatermarkPlugin(BasePlugin):
             Kanał Y ze znakiem wodnym ``(512, 512)``, ``uint8``.
         """
         self._validate_image(image)
-        bits = self._validate_payload(payload_bits)[: self.max_capacity_bits]
+        bits = self._validate_payload(payload_bits)[: self.effective_capacity_bits()]
         if bits.size == 0:
             return image.copy()
         coefficients = self._decompose(image)
@@ -197,7 +196,7 @@ class WatermarkPlugin(BasePlugin):
         if expected_length < 0:
             raise ValueError(f"expected_length musi być nieujemne, otrzymano: {expected_length}.")
         extracted = np.zeros(expected_length, dtype=np.uint8)
-        embedded_length = min(expected_length, self.max_capacity_bits)
+        embedded_length = min(expected_length, self.effective_capacity_bits())
         if embedded_length == 0:
             return extracted
         detail_levels = self._decompose(watermarked_image)[1:]

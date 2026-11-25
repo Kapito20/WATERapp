@@ -41,7 +41,7 @@ from core.image_mgr import (
     to_cover,
 )
 from core.metrics import NO_ATTACK
-from core.payload_mgr import BinaryLogo, PayloadProfile, binarize_logo
+from core.payload_mgr import BinaryLogo, PayloadProfile, binarize_logo, load_logo_rgb
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
@@ -339,7 +339,8 @@ def import_files(
     Obraz jest sprowadzany do 512x512 (``image_mgr.to_cover``) i zapisywany jako
     ``uploads/<nazwa>.png``; ``regions`` (jeden element na plik, ``None`` – cały obraz)
     wskazuje obszar obrazu pierwotnego, do którego stosowana jest reguła 512x512. Logo
-    (``logo=True``) trafia do ``payloads/<nazwa>.png`` bez zmiany rozmiaru i bez obszaru.
+    (``logo=True``) trafia do ``payloads/<nazwa>.png`` bez zmiany rozmiaru i bez obszaru,
+    z kanałem przezroczystości kompozytowanym na białym tle (``payload_mgr.load_logo_rgb``).
     Wszystkie pliki są weryfikowane przed zapisem, więc błąd jednego pliku przerywa import
     bez zapisu. Plik o tej samej nazwie w katalogu docelowym jest nadpisywany.
 
@@ -456,16 +457,17 @@ def prepare_logo(
     """Zapisuje logo czarno-białe w rozmiarze profilu jako ``payloads/<nazwa>_<profil>.png``.
 
     Obraz jest binaryzowany przez ``payload_mgr.binarize_logo``, więc ``logo_to_bits`` odczytuje
-    z zapisanego pliku dokładnie te same bity. Plik o tej samej nazwie jest nadpisywany.
+    z zapisanego pliku dokładnie te same bity. Logo z kanałem przezroczystości jest najpierw
+    kompozytowane na białym tle (``payload_mgr.load_logo_rgb``). Plik o tej samej nazwie jest nadpisywany.
 
     Raises:
-        ValueError: Nieobsługiwane rozszerzenie, plik nie jest obrazem lub próg spoza ``0..254``.
+        ValueError: Nieobsługiwane rozszerzenie, plik uszkodzony lub niebędący obrazem albo próg spoza ``0..254``.
         FileNotFoundError: Plik nie istnieje.
     """
     path = Path(source)
     if path.suffix.lower() not in IMAGE_EXTENSIONS:
         raise ValueError(f"Plik {path.name} ma nieobsługiwane rozszerzenie; dozwolone: {sorted(IMAGE_EXTENSIONS)}.")
-    original = load_original_rgb(path)
+    original = load_logo_rgb(path)
     height, width = original.shape[:2]
     logo = binarize_logo(original, profile, threshold=threshold, invert=invert)
     target = save_png(logo.image, payloads_dir(workspace) / f"{path.stem}_{profile.name}{IMAGE_SUFFIX}")
@@ -878,7 +880,7 @@ def _prepare_import(
 ) -> tuple[np.ndarray, int, int, CoverOperation | None]:
     if source.suffix.lower() not in IMAGE_EXTENSIONS:
         raise ValueError(f"Plik {source.name} ma nieobsługiwane rozszerzenie; dozwolone: {sorted(IMAGE_EXTENSIONS)}.")
-    original = load_original_rgb(source)
+    original = load_logo_rgb(source) if logo else load_original_rgb(source)
     height, width = original.shape[:2]
     if logo:
         return original, height, width, None

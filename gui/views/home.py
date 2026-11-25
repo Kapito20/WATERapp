@@ -89,8 +89,9 @@ METRIC_CARDS: tuple[MetricCard, ...] = (
     MetricCard(
         "ncc",
         "NCC",
-        r"\mathrm{NCC} = \frac{\sum_i w_i \, w'_i}{\sqrt{\sum_i w_i^2 \cdot \sum_i {w'_i}^2}}",
-        "[0, 1] – bity {0, 1}; 0 przy zerowym mianowniku",
+        r"\mathrm{NCC} = \frac{\sum_i (w_i - \bar{w})(w'_i - \bar{w}')}"
+        r"{\sqrt{\sum_i (w_i - \bar{w})^2 \cdot \sum_i (w'_i - \bar{w}')^2}}",
+        "[−1, 1] – 1 dla bezbłędnej ekstrakcji, ≈ 0 dla odczytu losowego, 0 dla wektora stałego",
         (f"≥ {metrics.NCC_MIN}",),
     ),
 )

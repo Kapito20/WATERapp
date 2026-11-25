@@ -11,8 +11,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from core.image_mgr import load_original_rgb
+
 DEFAULT_RANDOM_SEED: int = 42
 GRAY_LEVEL_MAX: int = 255
+ALPHA_IMAGE_CHANNELS: int = 4
 SCALED_MASK_THRESHOLD: float = 0.5
 
 
@@ -55,17 +58,40 @@ def get_profile(name: str) -> PayloadProfile:
 def load_logo(path: str | Path) -> np.ndarray:
     """Wczytuje plik logo jako obraz szary ``uint8`` w oryginalnym rozmiarze.
 
+    Logo z kanałem przezroczystości (RGBA) jest kompozytowane na białym tle przed konwersją
+    do skali szarości, więc przezroczyste tło nie staje się czarne (``01_PROJECT_ASSUMPTIONS.md`` §3.2).
+
     Raises:
-        FileNotFoundError: Plik nie istnieje lub nie jest obsługiwanym obrazem.
+        FileNotFoundError: Plik nie istnieje.
+        ValueError: Plik jest uszkodzony albo nie jest obsługiwanym obrazem.
     """
     source = Path(path)
-    if not source.is_file():
-        raise FileNotFoundError(f"Nie znaleziono pliku logo: {source}")
-    # cv2.imread nie obsługuje na Windows ścieżek spoza ASCII, stąd dekodowanie z bufora.
-    gray = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-    if gray is None:
-        raise FileNotFoundError(f"Nie można zdekodować pliku logo: {source}")
-    return gray
+    raw = _read_logo_file(source)
+    decoded = _decode_logo(raw, cv2.IMREAD_UNCHANGED, source)
+    if _has_alpha(decoded):
+        return cv2.cvtColor(_composite_on_white(decoded), cv2.COLOR_RGB2GRAY)
+    if decoded.ndim == 2 and decoded.dtype == np.uint8:
+        return decoded
+    return _decode_logo(raw, cv2.IMREAD_GRAYSCALE, source)
+
+
+def load_logo_rgb(path: str | Path) -> np.ndarray:
+    """Wczytuje plik logo jako RGB ``uint8`` w oryginalnym rozmiarze (import i przygotowanie logo).
+
+    Kanał przezroczystości jest kompozytowany na białym tle jak w ``load_logo``; obraz bez niego
+    jest wczytywany przez ``image_mgr.load_original_rgb``.
+
+    Raises:
+        FileNotFoundError: Plik nie istnieje.
+        ValueError: Plik jest uszkodzony, nie jest obsługiwanym obrazem albo jego zawartość
+            nie jest dostępna lokalnie.
+    """
+    source = Path(path)
+    if source.is_file():
+        decoded = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        if decoded is not None and _has_alpha(decoded):
+            return _composite_on_white(decoded)
+    return load_original_rgb(source)
 
 
 @dataclass(frozen=True)
@@ -157,6 +183,33 @@ def random_bits(image_name: str, profile: PayloadProfile, seed: int = DEFAULT_RA
         raise ValueError("Nazwa obrazu dla ładunku random nie może być pusta.")
     rng = np.random.default_rng([seed, zlib.crc32(name_stem.encode("utf-8"))])
     return rng.integers(0, 2, size=profile.n_bits, dtype=np.uint8)
+
+
+def _read_logo_file(source: Path) -> np.ndarray:
+    if not source.is_file():
+        raise FileNotFoundError(f"Nie znaleziono pliku logo: {source}")
+    # cv2.imread nie obsługuje na Windows ścieżek spoza ASCII, stąd dekodowanie z bufora.
+    return np.fromfile(source, dtype=np.uint8)
+
+
+def _decode_logo(raw: np.ndarray, flags: int, source: Path) -> np.ndarray:
+    decoded = cv2.imdecode(raw, flags)
+    if decoded is None:
+        raise ValueError(f"Plik logo jest uszkodzony albo nie jest obsługiwanym obrazem: {source}")
+    return decoded
+
+
+def _has_alpha(decoded: np.ndarray) -> bool:
+    return decoded.ndim == 3 and decoded.shape[2] == ALPHA_IMAGE_CHANNELS
+
+
+def _composite_on_white(bgra: np.ndarray) -> np.ndarray:
+    # Kompozycja „over” na białym tle: C = α·C_obraz + (1 − α)·1 w skali [0, 1] głębi pliku (8 lub 16 bitów).
+    full_scale = float(np.iinfo(bgra.dtype).max) if np.issubdtype(bgra.dtype, np.integer) else 1.0
+    color_rgb = bgra[..., 2::-1].astype(np.float64) / full_scale
+    alpha = bgra[..., 3:].astype(np.float64) / full_scale
+    composite = color_rgb * alpha + (1.0 - alpha)
+    return np.clip(np.round(composite * GRAY_LEVEL_MAX), 0, GRAY_LEVEL_MAX).astype(np.uint8)
 
 
 def _as_grayscale(logo: np.ndarray) -> np.ndarray:

@@ -3,7 +3,9 @@
 import ctypes
 import functools
 import json
+import math
 import sys
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from typer.testing import CliRunner
 
 from cli import cli_app
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
+import test as contract_test
 import test_plugin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -334,6 +337,49 @@ def test_cli_logo_command_writes_payload(tmp_path: Path, monkeypatch: pytest.Mon
     assert rejected.exit_code == 1
 
 
+def _transparent_logo(path: Path) -> tuple[Path, np.ndarray]:
+    """Logo RGBA: czarny kwadrat na przezroczystym tle o kolorze czarnym; zwraca też wzorzec RGB na białym tle."""
+    side, glyph = 96, slice(32, 64)
+    bgra = np.zeros((side, side, 4), dtype=np.uint8)
+    bgra[glyph, glyph, 3] = 255
+    reference = np.full((side, side, 3), 255, dtype=np.uint8)
+    reference[glyph, glyph] = 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assert cv2.imwrite(str(path), bgra)
+    return path, reference
+
+
+@pytest.mark.parametrize("profile_name", ["A", "B"])
+def test_rgba_logo_with_transparent_background_is_composited_on_white(profile_name: str, tmp_path: Path) -> None:
+    profile = payload_mgr.get_profile(profile_name)
+    logo_path, reference = _transparent_logo(tmp_path / "przezroczyste.png")
+
+    gray = payload_mgr.load_logo(logo_path)
+    rgb = payload_mgr.load_logo_rgb(logo_path)
+    prepared = storage_mgr.prepare_logo(logo_path, profile, workspace=tmp_path / "workspace")
+    imported = storage_mgr.import_files([logo_path], logo=True, workspace=tmp_path / "workspace")[0]
+
+    np.testing.assert_array_equal(gray, reference[:, :, 0])
+    np.testing.assert_array_equal(rgb, reference)
+    expected_bits = payload_mgr.logo_to_bits(reference, profile)
+    assert expected_bits.mean() > 0.5
+    np.testing.assert_array_equal(payload_mgr.logo_to_bits(gray, profile), expected_bits)
+    np.testing.assert_array_equal(payload_mgr.logo_to_bits(payload_mgr.load_logo(prepared.target), profile), expected_bits)
+    np.testing.assert_array_equal(image_mgr.load_original_rgb(imported.target), reference)
+
+
+def test_corrupted_logo_raises_value_error(tmp_path: Path) -> None:
+    corrupted = tmp_path / "uszkodzone.png"
+    corrupted.write_bytes(b"\x89PNG\r\n\x1a\n to nie jest obraz")
+
+    with pytest.raises(ValueError):
+        payload_mgr.load_logo(corrupted)
+    with pytest.raises(ValueError):
+        storage_mgr.prepare_logo(corrupted, payload_mgr.get_profile("A"), workspace=tmp_path / "workspace")
+    with pytest.raises(FileNotFoundError):
+        payload_mgr.load_logo(tmp_path / "brak.png")
+
+
 def test_random_payload_is_deterministic_per_image_name() -> None:
     profile = payload_mgr.get_profile("A")
 
@@ -423,6 +469,46 @@ def test_param_ranges_cover_every_numeric_attack_param() -> None:
 def test_attack_param_outside_range_raises(request_text: str) -> None:
     with pytest.raises(ValueError):
         engine.resolve_cascades([request_text])
+
+
+INVALID_DIRECT_ATTACK_CALLS: dict[str, tuple[str, dict[str, object]]] = {
+    "sigma-nan": ("gaussian_noise", {"sigma": float("nan")}),
+    "sigma-inf": ("gaussian_noise", {"sigma": float("inf")}),
+    "angle-nan": ("rotation", {"angle": float("nan")}),
+    "angle-minus-inf": ("rotation", {"angle": float("-inf")}),
+    "factor-inf": ("scaling", {"factor": float("inf")}),
+    "fraction-nan": ("cropping", {"fraction": float("nan")}),
+    "sigma-above-range": ("gaussian_noise", {"sigma": 50.5}),
+    "factor-above-range": ("scaling", {"factor": 2.5}),
+    "amount-below-range": ("salt_pepper", {"amount": -0.1}),
+    "seed-below-range": ("salt_pepper", {"seed": -1}),
+    "kernel-above-range": ("gaussian_blur", {"kernel": 33}),
+    "kernel-even": ("median", {"kernel": 4}),
+    "quality-not-integer": ("jpeg", {"quality": 50.5}),
+    "quality-text": ("jpeg", {"quality": "50"}),
+    "region-outside": ("cropping", {"x": 500, "width": 20, "height": 20}),
+}
+
+
+@pytest.mark.parametrize(
+    ("attack_name", "params"), INVALID_DIRECT_ATTACK_CALLS.values(), ids=list(INVALID_DIRECT_ATTACK_CALLS)
+)
+def test_direct_attack_call_validates_params(example_cover: np.ndarray, attack_name: str, params: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        attack_mgr.ATTACKS[attack_name].function(example_cover, **params)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_apply_attack_and_resolve_params_reject_non_finite_values(example_cover: np.ndarray, value: str) -> None:
+    with pytest.raises(ValueError):
+        attack_mgr.apply_attack(example_cover, "gaussian_noise", {"sigma": float(value)})
+    with pytest.raises(ValueError):
+        engine.resolve_cascades([f"rotation:angle={value}"])
+
+
+def test_direct_attack_call_rejects_non_bool_flag(example_cover: np.ndarray) -> None:
+    with pytest.raises(TypeError):
+        attack_mgr.rotation(example_cover, angle=5.0, oracle_resync=1)
 
 
 CROP_REGION: dict[str, int] = {"x": 100, "y": 60, "width": 200, "height": 120}
@@ -597,6 +683,48 @@ def test_plugin_description_is_config_summary(plugin_key: str) -> None:
     assert info.description == info.config["summary"]
 
 
+@pytest.mark.parametrize("plugin_key", list(TUNABLE_PARAMS))
+def test_default_effective_capacity_equals_declared_capacity(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+
+    assert info.plugin_class(**info.default_params()).effective_capacity_bits() == info.max_capacity_bits
+
+
+@pytest.mark.parametrize(
+    ("plugin_key", "params", "expected_bits"),
+    [
+        ("dwt", {"level": 1}, 256 * 256),
+        ("dwt", {"level": 4}, 32 * 32),
+        ("lsb", {"step": 20}, 16 * 26 * 2),
+        ("dct", {"num_sets": 1}, 64 * 64),
+    ],
+    ids=["dwt-level-1", "dwt-level-4", "lsb-step-20", "dct-one-set"],
+)
+def test_effective_capacity_follows_params(plugin_key: str, params: dict[str, int], expected_bits: int) -> None:
+    info = engine.get_plugin(plugin_key)
+
+    assert info.plugin_class(**params).effective_capacity_bits() == expected_bits
+
+
+def test_engine_scores_ber_on_effective_capacity_of_dwt_level(tmp_path: Path) -> None:
+    capacity = 32 * 32
+    report = engine.run(
+        EXAMPLE_IMAGE, [("dwt", {"level": 4})], ["jpeg"], profile="B", payload_mode="random", workspace=tmp_path
+    )
+    extraction = engine.extract_file(
+        storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE, tmp_path)[0],
+        ("dwt", {"level": 4}),
+        "B",
+        workspace=tmp_path,
+    )
+
+    assert report.errors == []
+    assert set(report.results["capacity_bits"]) == {capacity}
+    assert set(report.results["bpp"]) == {capacity / (512 * 512)}
+    assert report.results.loc[report.results["attack"] == "none", "ber"].item() <= metrics.BER_MAX_UNATTACKED
+    assert extraction.capacity_bits == capacity
+
+
 def test_param_info_covers_exactly_every_attack_parameter() -> None:
     expected = {name: set(spec.defaults) for name, spec in attack_mgr.ATTACKS.items()}
     described = {name: set(params) for name, params in attack_mgr.PARAM_INFO.items()}
@@ -612,6 +740,18 @@ def test_one_plugin_with_different_params_gives_two_branches_and_identical_param
 
     assert [entry.params["quant_scale"] for entry in different] == [0.5, 1.0]
     assert [entry.params["quant_scale"] for entry in identical] == [0.5]
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", math.nan, math.inf])
+def test_resolve_plugin_params_rejects_non_finite_float(value: object) -> None:
+    with pytest.raises(ValueError, match="skończoną"):
+        engine.resolve_plugin_params(engine.get_plugin("dct"), {"quant_scale": value})
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", math.inf])
+def test_resolve_plugin_params_rejects_non_finite_int(value: object) -> None:
+    with pytest.raises(ValueError, match="typu int"):
+        engine.resolve_plugin_params(engine.get_plugin("dwt"), {"level": value})
 
 
 ENGINE_PLUGINS: list[engine.PluginRequest] = [
@@ -720,6 +860,50 @@ def test_attack_quality_compares_embedded_with_attacked_image(run_workspace: Pat
         assert row["attack_psnr"] == pytest.approx(metrics.psnr(embedded, attacked))
         assert row["attack_ssim"] == pytest.approx(metrics.ssim(embedded, attacked))
         assert row["attack_psnr"] < row["psnr"] + 20.0
+
+
+BRANCH_COLUMNS: list[str] = ["image", "plugin", "params"]
+
+
+def _paradox_rows(results: pd.DataFrame) -> pd.DataFrame:
+    """Wiersze z atakiem zaliczone mimo niezaliczonego wiersza ``none`` tej samej gałęzi obraz × wtyczka × params."""
+    baseline = results[results["attack"] == metrics.NO_ATTACK].set_index(BRANCH_COLUMNS)["passed"].rename("baseline")
+    attacked = results[results["attack"] != metrics.NO_ATTACK].join(baseline, on=BRANCH_COLUMNS)
+    return attacked[attacked["passed"].astype(bool) & ~attacked["baseline"].fillna(False).astype(bool)]
+
+
+def _overwrite_extracted_bits(workspace: Path, attack: str, bits: np.ndarray, profile: payload_mgr.PayloadProfile) -> None:
+    marker = f"{storage_mgr.NAME_SEPARATOR}{attack}-"
+    (path,) = [path for path in storage_mgr.list_stage_images(storage_mgr.EXTRACTED_STAGE, workspace) if marker in path.stem]
+    storage_mgr.write_stage_image(payload_mgr.bits_to_logo(bits, profile), storage_mgr.EXTRACTED_STAGE, path.stem, workspace)
+
+
+def test_results_have_no_attacked_pass_with_failed_none_row(run_workspace: Path) -> None:
+    assert _paradox_rows(storage_mgr.read_results(storage_mgr.current_dir(run_workspace))).empty
+
+
+def test_evaluate_passes_attacked_row_only_when_none_row_passed(tmp_path: Path) -> None:
+    profile = payload_mgr.PROFILES["A"]
+    report = engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg"], payload_mode="random", workspace=tmp_path)
+    expected = payload_mgr.random_bits(EXAMPLE_IMAGE.name, profile)
+    damaged = expected.copy()
+    damaged[: profile.n_bits * 3 // 100] ^= 1
+    _overwrite_extracted_bits(tmp_path, "jpeg", expected, profile)
+
+    _overwrite_extracted_bits(tmp_path, metrics.NO_ATTACK, damaged, profile)
+    failed_baseline = engine.evaluate(tmp_path).results.set_index("attack")
+    _overwrite_extracted_bits(tmp_path, metrics.NO_ATTACK, expected, profile)
+    passed_baseline = engine.evaluate(tmp_path).results.set_index("attack")
+
+    assert report.errors == []
+    assert failed_baseline.loc[metrics.NO_ATTACK, "ber"] > metrics.BER_MAX_UNATTACKED
+    assert not failed_baseline.loc[metrics.NO_ATTACK, "passed"]
+    assert failed_baseline.loc["jpeg", "ber"] == 0.0
+    assert failed_baseline.loc["jpeg", "ncc"] == pytest.approx(1.0)
+    assert not failed_baseline.loc["jpeg", "passed"]
+    assert _paradox_rows(failed_baseline.reset_index()).empty
+    assert passed_baseline.loc[metrics.NO_ATTACK, "passed"]
+    assert passed_baseline.loc["jpeg", "passed"]
 
 
 def test_attack_quality_of_cascade_uses_final_image(tmp_path: Path) -> None:
@@ -934,6 +1118,16 @@ def _image_folder(folder: Path, images: dict[str, np.ndarray]) -> Path:
     for name, image in images.items():
         assert cv2.imwrite(str(folder / name), image)
     return folder
+
+
+def test_image_scans_skip_subfolder_named_like_image(tmp_path: Path) -> None:
+    from training import train_hidden
+
+    folder = _image_folder(tmp_path / "zbior", {"obraz.png": _random_image((64, 64, 3))})
+    (folder / "katalog.png").mkdir()
+
+    assert [path.name for path in engine.resolve_images(folder)] == ["obraz.png"]
+    assert [path.name for path in train_hidden.list_images(folder)] == ["obraz.png"]
 
 
 def test_import_folder_normalizes_images_and_skips_subfolders_and_other_files(tmp_path: Path) -> None:
@@ -1197,6 +1391,27 @@ def test_discover_plugins_skips_user_plugin_with_builtin_key(tmp_path: Path) -> 
     assert "powtarza się" in storage_mgr.errors_log_path(workspace).read_text(encoding="utf-8")
 
 
+def test_get_plugin_prefers_builtin_plugin_over_user_duplicate_like_discover(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    _user_plugin_file(storage_mgr.plugins_dir(workspace), "dct")
+
+    info = engine.get_plugin("dct", workspace)
+    entry = engine.resolve_plugins(["dct"], payload_mgr.get_profile("A"), workspace)[0]
+
+    assert not info.user and not entry.info.user
+    assert info.path == engine.discover_plugins(workspace)["dct"].path
+    assert "powtarza się" in storage_mgr.errors_log_path(workspace).read_text(encoding="utf-8")
+
+
+def test_plugin_without_requires_gpu_is_skipped(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    _user_plugin_file(storage_mgr.plugins_dir(workspace), replacements={'    "requires_gpu": False,\n': ""})
+
+    assert "requires_gpu" in engine.REQUIRED_CONFIG_KEYS
+    assert TEMPLATE_KEY not in engine.discover_plugins(workspace)
+    assert "requires_gpu" in storage_mgr.errors_log_path(workspace).read_text(encoding="utf-8")
+
+
 def test_cli_import_plugin_and_remove(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace = tmp_path / "workspace"
     monkeypatch.setattr(engine, "install_plugin", functools.partial(engine.install_plugin, workspace=workspace))
@@ -1213,3 +1428,60 @@ def test_cli_import_plugin_and_remove(tmp_path: Path, monkeypatch: pytest.Monkey
     assert refused.exit_code == 1 and "Odrzucono" in refused.output
     assert removed.exit_code == 0, removed.output
     assert not list(storage_mgr.plugins_dir(workspace).glob(f"*{engine.PLUGIN_FILE_SUFFIX}"))
+
+
+DWT_PLUGIN_FILE = PROJECT_ROOT / "plugins" / "classic" / "dwt_plugin.py"
+
+
+@pytest.mark.parametrize("profile_name", ["A", "B"])
+def test_contract_test_payload_bits_are_identical_to_payload_mgr(profile_name: str, tmp_path: Path) -> None:
+    unicode_logo = tmp_path / "logo_zażółć_gęślą.png"
+    unicode_logo.write_bytes(EXAMPLE_LOGO.read_bytes())
+    expected = payload_mgr.logo_to_bits(payload_mgr.load_logo(EXAMPLE_LOGO), payload_mgr.PROFILES[profile_name])
+
+    for logo in (EXAMPLE_LOGO, unicode_logo):
+        assert np.array_equal(contract_test.build_payload_bits(logo, contract_test.PROFILES[profile_name]), expected)
+
+
+def test_contract_test_metrics_match_core_on_effective_capacity() -> None:
+    profile = payload_mgr.PROFILES["B"]
+    plugin = engine.get_plugin("dwt").plugin_class(level=4)
+    cover = image_mgr.load_image(EXAMPLE_IMAGE)
+    y_channel, chroma = image_mgr.split_luminance(cover)
+    payload = payload_mgr.logo_to_bits(payload_mgr.load_logo(EXAMPLE_LOGO), profile)
+    marked = plugin.embed(y_channel, payload)
+    marked_rgb = image_mgr.merge_luminance(marked, chroma)
+    extracted = plugin.extract(marked, expected_length=profile.n_bits)
+    capacity = plugin.effective_capacity_bits()
+
+    report = contract_test.verify_plugin(
+        contract_test.parse_args(["--plugin", str(DWT_PLUGIN_FILE), "--profile", "B", "--param", "level=4"])
+    )
+    reported = dict(report.metrics)
+
+    assert report.passed, report.render()
+    assert capacity < profile.n_bits
+    assert reported["PSNR (RGB) [dB]"] == f"{metrics.psnr(cover, marked_rgb):.2f}"
+    assert reported["SSIM (RGB)"] == f"{metrics.ssim(cover, marked_rgb):.4f}"
+    assert reported["BER (bez ataku)"] == f"{metrics.ber(payload[:capacity], extracted[:capacity]):.6f} na {capacity} bitach"
+    assert reported["NCC (bez ataku)"] == f"{metrics.ncc(payload[:capacity], extracted[:capacity]):.6f}"
+
+
+def test_contract_test_luminance_psnr_of_identical_channels_is_infinite(example_cover: np.ndarray) -> None:
+    y_channel, _ = image_mgr.split_luminance(example_cover)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert contract_test.luminance_psnr(y_channel, y_channel.copy()) == math.inf
+
+
+def test_contract_test_param_overrides_use_engine_validation() -> None:
+    info = engine.get_plugin("dct")
+
+    assert contract_test.parse_param_overrides(["quant_scale=0.5"], info) == {"quant_scale": 0.5}
+    with pytest.raises(ValueError, match="skończoną"):
+        contract_test.parse_param_overrides(["quant_scale=nan"], info)
+    with pytest.raises(ValueError, match="NAZWA=WARTOSC"):
+        contract_test.parse_param_overrides(["quant_scale"], info)
+    with pytest.raises(KeyError):
+        contract_test.parse_param_overrides(["unknown=1"], info)

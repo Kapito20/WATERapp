@@ -454,8 +454,8 @@ def restore_training_state(networks: Networks, config: TrainingConfig) -> int:
 
 
 def list_images(folder: Path) -> list[Path]:
-    """Posortowane pliki obrazów z folderu (bez podkatalogów)."""
-    return sorted(path for path in folder.iterdir() if path.suffix.lower() in IMAGE_EXTENSIONS)
+    """Posortowane pliki obrazów z folderu; podkatalogi pomijane, także o nazwie z rozszerzeniem obrazu."""
+    return sorted(path for path in folder.iterdir() if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS)
 
 
 def split_files(files: list[Path], val_count: int, seed: int) -> tuple[list[Path], list[Path]]:

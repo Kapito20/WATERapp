@@ -24,10 +24,10 @@ Aplikacja nie używa serwera HTTP ani bazy danych; serwer Streamlit nasłuchuje 
 - **Przetwarzanie obrazów i DCT:** `OpenCV` (`cv2.dct`, `cv2.idct`, konwersje `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB`), `Pillow`, `SciPy` (`scipy.fft`) oraz `NumPy`.
 - **Transformata falkowa (DWT):** `PyWavelets` (`pywt.dwt2`, `pywt.idwt2`, `pywt.wavedec2`).
 - **SVD:** `np.linalg.svd`.
-- **Deep Learning (tylko Dodatki D3 i D4):** `PyTorch` (`torch`, `torchvision`). Zakres bazowy nie importuje `torch`.
+- **Deep Learning (Dodatek D3 oraz ataki DL z celu 10 / D4):** `PyTorch` (`torch`, `torchvision`). Moduły klasyczne nie importują `torch`; ataki DL w `core/attack_mgr.py` stosują import leniwy wyłącznie w momencie wywołania ataku DL.
 
 ### 3.1. Definicje metryk
-Oznaczenia: `I` – obraz nośny z `0_cover/`, `I_w` – obraz ze znakiem (RGB, `uint8`), `I_a` – obraz po ataku z `2_attacked/` (dla kaskady obraz końcowy), `w`, `w'` – bity oryginalne i wyodrębnione, `w, w' ∈ {0, 1}`, `K = capacity_bits`.
+Oznaczenia: `I` – obraz nośny z `0_cover/`, `I_w` – obraz ze znakiem (RGB, `uint8`), `I_a` – obraz po ataku z `2_attacked/` (dla kaskady obraz końcowy), `w`, `w'` – bity oryginalne i wyodrębnione, `w, w' ∈ {0, 1}`, `w̄`, `w̄'` – ich średnie arytmetyczne, `K = capacity_bits`.
 
 | Metryka | Definicja | Implementacja |
 |---|---|---|
@@ -36,18 +36,21 @@ Oznaczenia: `I` – obraz nośny z `0_cover/`, `I_w` – obraz ze znakiem (RGB, 
 | PSNR po ataku (`attack_psnr`) | `10·log10(255² / MSE(I_w, I_a))` na RGB; puste dla `none` | ta sama funkcja co PSNR (`metrics.psnr`) |
 | SSIM po ataku (`attack_ssim`) | SSIM pary `I_w`, `I_a` na RGB; puste dla `none` | ta sama funkcja co SSIM (`metrics.ssim`) |
 | BER | `(1/K) · Σ [w_i ≠ w'_i]` | `numpy` |
-| NCC | `Σ w_i·w'_i / sqrt(Σ w_i² · Σ w'_i²)`, bity `{0,1}`; gdy mianownik = 0, NCC = 0 | `numpy` |
+| NCC | `Σ (w_i − w̄)(w'_i − w̄') / sqrt(Σ (w_i − w̄)² · Σ (w'_i − w̄')²)` (korelacja wycentrowana Pearsona); gdy mianownik = 0, NCC = 0 | `numpy` |
+| FPR (opcjonalny plan analizy, cel 9) | `(1/N_neg) · Σ [BER(w, extract(I_j)) ≤ τ]` na nieznakowanych obrazach `I_j ∈ 0_cover/` (domyślnie `τ = BER_MAX_ATTACKED` oraz krzywa progów `FPR(τ)` / `TPR@FPR`) | `numpy` (zapis do `fpr_results.csv`, bez zmiany 18 kolumn `results.csv`) |
 
-- NCC w postaci na bitach `{0,1}` to wariant stosowany w pracach o znakowaniu logo binarnym, co pozwala porównać wyniki z literaturą. Dla kodowania `{−1,+1}` ta sama formuła daje `1 − 2·BER` i nie wnosi informacji ponad BER.
-- NCC zależy od udziału jedynek w ładunku; w trybie `random` losowa ekstrakcja daje NCC ≈ 0,5.
+- **NCC wycentrowane (Pearsona):** eliminuje zawyżenie korelacji przy niezbalansowanym logo (w wariancie niecentrowanym na `{0,1}` odczyt losowy lub wektor samych jedynek dawał zawyżone NCC ≈ 0,58–0,79 dla `src/logo.png`). Postać wycentrowana (zgodna z Verma i Jha, 2015 równ. 3; Islam i Laskar, 2018 równ. 11) zwraca `1,0` dla idealnego odtworzenia, `0,0` dla wektora stałego oraz wartość oczekiwaną `0,0` dla odczytu losowego niezależnie od proporcji zer i jedynek w ładunku.
+- **FPR (False Positive Rate):** realizowany w osobnym, opcjonalnym planie analizy (Macq i in. 2004; An i in. 2024 WAVES) do oceny ryzyka fałszywego wykrycia znaku w obrazach nieznakowanych. Obok empirycznego `FPR(τ)` raportowana jest teoretyczna referencja rozkładu dwumianowego dla losowej ekstrakcji `K` bitów; gdy sesja zawiera także `results.csv`, wyznaczane jest zestawienie `TPR@FPR`. Dla wtyczek nieślepych (`is_blind=False`) dokumentacja etapu jawnie rozróżnia parowanie referencji (nośnik własny vs inny nieznakowany nośnik).
 - BER porównuje się między metodami wyłącznie przy tym samym profilu i trybie ładunku; redundancja metody jest częścią `params`.
 - **Odczyt losowy:** ekstrakcja bez informacji o znaku myli średnio połowę bitów, więc BER ≈ 0,5 (`metrics.RANDOM_GUESS_BER`) oznacza utratę znaku; wykresy BER pokazują ten poziom linią kropkowaną (`gui.md` §8).
 - **Jakość obrazu po ataku** (`attack_psnr`, `attack_ssim`) mierzy siłę ataku: im niższa, tym silniej atak zniszczył obraz ze znakiem, a odporność przy niskiej jakości po ataku ma mniejszą wartość praktyczną (porównanie odporności przy tej samej degradacji obrazu). **Zastrzeżenie dla ataków geometrycznych:** dla `rotation`, `scaling` i `cropping` miary porównują piksele w tych samych współrzędnych, więc obejmują także przesunięcie treści (utratę synchronizacji), a nie tylko degradację widoczną dla oka – PSNR po obrocie o kilka stopni jest niski, choć obraz wygląda prawie tak samo. Porównuj je w obrębie jednego rodzaju ataku, a nie między atakami geometrycznymi i sygnałowymi.
 
 ### 3.2. Progi robocze (kolumna `passed`)
-$\text{PSNR} \ge 38\text{ dB}$, $\text{SSIM} \ge 0.95$, $\text{BER} \le 0.15$, $\text{NCC} \ge 0.85$.
+$\text{PSNR} \ge 38\text{ dB}$, $\text{SSIM} \ge 0.95$, $\text{BER} \le 0.15$ (po ataku) / $\text{BER} \le 0.01$ (bez ataku `none`), $\text{NCC} \ge 0.85$.
 
-Są to progi robocze projektu, zgodne z praktyką ewaluacyjną, a nie uniwersalny standard literaturowy. Bez ataku wymagany jest BER ≤ 0.01. Domyślna siła wtyczek jest kalibrowana do PSNR 40 ± 1 dB (`01_PROJECT_ASSUMPTIONS.md` §4.4).
+Są to progi robocze projektu, zgodne z praktyką ewaluacyjną, a nie uniwersalny standard literaturowy. Domyślna siła wtyczek jest kalibrowana do PSNR 40 ± 1 dB (`01_PROJECT_ASSUMPTIONS.md` §4.4).
+
+* **Warunek spójności bazowej (brak paradoksu logicznego):** wiersz z atakiem (`attack != none`) może uzyskać `passed = True` wyłącznie wtedy, gdy spełnia progi po ataku **oraz** odpowiadający mu wiersz bazowy `none` (ta sama kombinacja obraz × wtyczka × `params`) spełnił progi bez ataku (`passed = True`). Jeżeli wtyczka nie przechodzi kryterium bazowego bez ataku, żaden wiersz z atakiem dla tej kombinacji nie może zostać zaliczony; do porównywania takich konfiguracji (np. `HiDDeN` skalibrowany do 40 dB) służą metryki ciągłe (`BER`, `NCC`).
 
 ### 3.3. Wydajność
 Czas wykonania osobno dla `embed()` i `extract()`. Parametry sprzętu i wersje bibliotek zapisywane są w `manifest.json` (`02_ARCHITECTURE.md` §3).
@@ -56,4 +59,4 @@ Czas wykonania osobno dla `embed()` i `extract()`. Parametry sprzętu i wersje b
 - Testy: `pytest`.
 - Kontrola czystości kodu: `pre-commit` (hooki blokujące `print`, operacje dyskowe i importy GUI we wtyczkach oraz komentarze konwersacyjne).
 - Narzędzia agenta w `agents/tool/` (opis: `CLAUDE.md` §2); `pdf2txt.py` wymaga `pypdf` albo programu `pdftotext` (Poppler).
-- Szybka weryfikacja kontraktu wtyczki: `python test.py --plugin <ścieżka>`. `test.py` jest narzędziem deweloperskim: liczy BER w kanale Y bez przejścia przez RGB i nie jest źródłem wyników pracy.
+- Szybka weryfikacja kontraktu wtyczki: `python test.py --plugin <ścieżka>`. `test.py` jest narzędziem deweloperskim: ładuje logo przez `core.payload_mgr` (ten sam wektor bitów i obsługa ścieżek co silnik), obsługuje przypadek `MSE = 0` (`PSNR = inf`), liczy BER w kanale Y bez przejścia przez RGB i nie jest źródłem wyników pracy.

@@ -39,13 +39,17 @@ ATTACK_VARIANTS: list[tuple[str, list[dict[str, Any]], float]] = [
 def _result_row(image_index: int, plugin: str, params: dict[str, Any], plugin_offset: float, attack: str, attack_params: list[dict[str, Any]], level: float) -> dict[str, Any]:
     """Wiersz ``results.csv``: obraz o indeksie 1 ma PSNR wyższy o 1 dB i BER wyższy o 0,02.
 
-    PSNR po ataku maleje z siłą ataku (``level``); dla ``none`` jest pusty.
+    PSNR po ataku maleje z siłą ataku (``level``); dla ``none`` jest pusty. ``passed`` wiersza
+    z atakiem uwzględnia status wiersza ``none`` tej samej gałęzi, jak w ``engine.evaluate()``.
     """
     psnr = (50.0 if plugin == "lsb" else 40.0 + 10.0 * params["quant_scale"]) + image_index
     ssim = 0.99 - 0.01 * image_index
     ber = level + plugin_offset + 0.02 * image_index
     ncc = 1.0 - ber
     attacked = attack != metrics.NO_ATTACK
+    baseline_passed = (
+        _result_row(image_index, plugin, params, plugin_offset, *ATTACK_VARIANTS[0])["passed"] if attacked else None
+    )
     return {
         "image": IMAGES[image_index],
         "plugin": plugin,
@@ -64,7 +68,7 @@ def _result_row(image_index: int, plugin: str, params: dict[str, Any], plugin_of
         "ncc": ncc,
         "embed_time_s": 0.01 + 0.002 * image_index,
         "extract_time_s": 0.005,
-        "passed": metrics.evaluate_thresholds(psnr, ssim, ber, ncc, attack).passed,
+        "passed": metrics.evaluate_thresholds(psnr, ssim, ber, ncc, attack, baseline_passed).passed,
     }
 
 
@@ -283,7 +287,9 @@ def test_ber_matrix_table_has_mean_ber_and_passed_share(results: pd.DataFrame) -
     assert len(table) == len(PLUGIN_VARIANTS) * len(ATTACK_VARIANTS)
     lsb = _row(table, plugin="lsb", attack_params='[{"quality": 70}]')
     assert lsb["ber_mean"] == pytest.approx(0.135)
-    assert lsb["passed_share"] == pytest.approx(1.0)
+    assert lsb["ber_max"] == pytest.approx(0.145)
+    assert _row(table, plugin="lsb", attack="none")["passed_share"] == pytest.approx(0.5)
+    assert lsb["passed_share"] == pytest.approx(0.5)
     weak = _row(table, params='{"quant_scale": 1.5, "seed": 42}', attack_params='[{"quality": 70}]')
     assert weak["ber_mean"] == pytest.approx(0.145)
     assert weak["ber_max"] == pytest.approx(0.155)

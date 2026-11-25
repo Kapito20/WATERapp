@@ -85,38 +85,52 @@ def test_identical_bits_give_zero_ber_and_unit_ncc(length: int, random_bits: np.
 
 
 @pytest.mark.parametrize("length", [PROFILE_A_BITS, PROFILE_B_BITS])
-def test_inverted_bits_give_unit_ber_and_zero_ncc(length: int, random_bits: np.ndarray) -> None:
+def test_inverted_bits_give_unit_ber_and_minus_one_ncc(length: int, random_bits: np.ndarray) -> None:
     bits = random_bits[:length]
 
     assert metrics.ber(bits, 1 - bits) == 1.0
-    assert metrics.ncc(bits, 1 - bits) == 0.0
+    assert metrics.ncc(bits, 1 - bits) == pytest.approx(-1.0)
 
 
-def test_all_zero_bits_give_zero_ncc_for_zero_denominator() -> None:
+def test_constant_bit_vectors_give_zero_ncc_for_zero_denominator(random_bits: np.ndarray) -> None:
     zeros = np.zeros(PROFILE_A_BITS, dtype=np.uint8)
     ones = np.ones(PROFILE_A_BITS, dtype=np.uint8)
+    bits = random_bits[:PROFILE_A_BITS]
 
-    assert metrics.ncc(zeros, zeros) == 0.0
-    assert metrics.ncc(ones, zeros) == 0.0
-    assert metrics.ncc(zeros, ones) == 0.0
+    for first, second in [(zeros, zeros), (ones, ones), (ones, zeros), (zeros, ones), (bits, ones), (bits, zeros), (ones, bits)]:
+        assert metrics.ncc(first, second) == 0.0
     assert metrics.ber(zeros, zeros) == 0.0
     assert metrics.ber(zeros, ones) == 1.0
 
 
-def test_half_bits_wrong_gives_known_ber_and_ncc() -> None:
-    reference = np.ones(PROFILE_A_BITS, dtype=np.uint8)
-    extracted = reference.copy()
-    extracted[: PROFILE_A_BITS // 2] = 0
+def test_known_pattern_gives_pearson_ber_and_ncc() -> None:
+    """``w = 1100``, ``w' = 1110``: średnie 0,5 i 0,75, licznik 0,5, mianownik ``sqrt(1 · 0,75)``."""
+    reference = np.tile(np.array([1, 1, 0, 0], dtype=np.uint8), PROFILE_A_BITS // 4)
+    extracted = np.tile(np.array([1, 1, 1, 0], dtype=np.uint8), PROFILE_A_BITS // 4)
 
-    assert metrics.ber(reference, extracted) == 0.5
-    assert metrics.ncc(reference, extracted) == pytest.approx(1.0 / math.sqrt(2.0))
+    assert metrics.ber(reference, extracted) == 0.25
+    assert metrics.ncc(reference, extracted) == pytest.approx(1.0 / math.sqrt(3.0))
 
 
-def test_independent_random_bits_give_ber_and_ncc_near_half(random_bits: np.ndarray) -> None:
+def test_independent_random_bits_give_half_ber_and_zero_ncc(random_bits: np.ndarray) -> None:
     independent = np.random.default_rng(2).integers(0, 2, PROFILE_B_BITS, dtype=np.uint8)
 
     assert metrics.ber(random_bits, independent) == pytest.approx(0.5, abs=0.03)
-    assert metrics.ncc(random_bits, independent) == pytest.approx(0.5, abs=0.03)
+    assert metrics.ncc(random_bits, independent) == pytest.approx(0.0, abs=0.05)
+
+
+@pytest.mark.parametrize("ones_fraction", [0.62, 0.8, 0.95])
+def test_ncc_of_random_read_is_near_zero_for_unbalanced_payload(ones_fraction: float) -> None:
+    """Niecentrowane NCC dawało dla takiego ładunku ``≈ sqrt(p)`` przy odczycie losowym i stałym."""
+    rng = np.random.default_rng(3)
+    unbalanced = (rng.random(PROFILE_B_BITS) < ones_fraction).astype(np.uint8)
+    same_proportion = (rng.random(PROFILE_B_BITS) < ones_fraction).astype(np.uint8)
+    uniform = rng.integers(0, 2, PROFILE_B_BITS, dtype=np.uint8)
+
+    assert metrics.ncc(unbalanced, same_proportion) == pytest.approx(0.0, abs=0.05)
+    assert metrics.ncc(unbalanced, uniform) == pytest.approx(0.0, abs=0.05)
+    assert metrics.ncc(unbalanced, np.ones_like(unbalanced)) == 0.0
+    assert metrics.ncc(unbalanced, unbalanced.copy()) == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("metric", [metrics.ber, metrics.ncc], ids=["ber", "ncc"])
@@ -132,7 +146,7 @@ def test_bit_metrics_reject_invalid_vectors(metric) -> None:
 
 
 def test_thresholds_pass_exactly_at_boundaries() -> None:
-    result = metrics.evaluate_thresholds(38.0, 0.95, 0.15, 0.85, attack="jpeg")
+    result = metrics.evaluate_thresholds(38.0, 0.95, 0.15, 0.85, attack="jpeg", baseline_passed=True)
 
     assert result.passed
 
@@ -149,7 +163,7 @@ def test_thresholds_pass_exactly_at_boundaries() -> None:
 def test_thresholds_fail_on_single_violation(
     psnr_db: float, ssim_value: float, ber_value: float, ncc_value: float, failed_field: str
 ) -> None:
-    result = metrics.evaluate_thresholds(psnr_db, ssim_value, ber_value, ncc_value, attack="jpeg")
+    result = metrics.evaluate_thresholds(psnr_db, ssim_value, ber_value, ncc_value, attack="jpeg", baseline_passed=True)
 
     assert not getattr(result, failed_field)
     assert not result.passed
@@ -158,7 +172,30 @@ def test_thresholds_fail_on_single_violation(
 def test_unattacked_variant_requires_ber_at_most_one_percent() -> None:
     assert metrics.evaluate_thresholds(40.0, 0.99, 0.01, 1.0, attack="none").passed
     assert not metrics.evaluate_thresholds(40.0, 0.99, 0.02, 1.0, attack="none").passed
-    assert metrics.evaluate_thresholds(40.0, 0.99, 0.02, 1.0, attack="jpeg").passed
+    assert metrics.evaluate_thresholds(40.0, 0.99, 0.02, 1.0, attack="jpeg", baseline_passed=True).passed
+
+
+@pytest.mark.parametrize("attack", ["jpeg", "jpeg+gaussian_noise"])
+def test_attacked_row_cannot_pass_when_baseline_none_row_failed(attack: str) -> None:
+    baseline = metrics.evaluate_thresholds(40.0, 0.99, 0.02, 1.0, attack=metrics.NO_ATTACK)
+    attacked = metrics.evaluate_thresholds(40.0, 0.99, 0.0, 1.0, attack=attack, baseline_passed=baseline.passed)
+
+    assert not baseline.passed
+    assert attacked.psnr_ok and attacked.ssim_ok and attacked.ber_ok and attacked.ncc_ok
+    assert not attacked.baseline_ok
+    assert not attacked.passed
+
+
+def test_attacked_row_without_baseline_status_raises() -> None:
+    with pytest.raises(ValueError, match="none"):
+        metrics.evaluate_thresholds(40.0, 0.99, 0.0, 1.0, attack="jpeg")
+
+
+def test_unattacked_row_ignores_baseline_status() -> None:
+    result = metrics.evaluate_thresholds(40.0, 0.99, 0.0, 1.0, attack=metrics.NO_ATTACK, baseline_passed=False)
+
+    assert result.baseline_ok
+    assert result.passed
 
 
 def test_infinite_psnr_passes_threshold() -> None:

@@ -43,13 +43,13 @@ Główny silnik aplikacji (`ImageManager` oraz `PayloadManager`) odpowiada za ws
 Każdy plik algorytmu musi składać się z **3 sekcji** ułożonych w ścisłej kolejności:
 
 ### Sekcja A: Nagłówek Modułu (Docstring na samym początku pliku)
-Plik musi rozpoczynać się od docstringu opisującego pochodzenie algorytmu, transformatę, parametry oraz mapowanie pseudokodu z artykułu na funkcje w kodzie. Pola „Domena” (wartość `domain` z `plugin.md` §1.3) i „Typ ekstrakcji” (ślepa albo nieślepa, zgodnie z `is_blind`); wymagane pozycje docstringu (mapowanie równań, „Odstępstwa od artykułu”): `plugin.md` §2 krok 7.
+Plik musi rozpoczynać się od docstringu opisującego pochodzenie algorytmu, transformatę, parametry oraz mapowanie pseudokodu z artykułu na funkcje w kodzie. Pola „Domena” (wartość `domain` z `plugin.md` §1.3) i „Typ ekstrakcji” (wyłącznie `ślepa` / `Blind` albo `nieślepa` / `Non-Blind`, zgodnie z `is_blind`; zakaz terminu `Semi-Blind`, gdy ekstrakcja wymaga `reference_image`); wymagane pozycje docstringu (mapowanie równań, „Odstępstwa od artykułu”): `plugin.md` §2 krok 7.
 
 ### Sekcja B: Słownik Metadanych (`PLUGIN_CONFIG`)
 Deklaracja na poziomie modułu. Schemat i reguły pól: `plugin.md` §1.3.
 
 ### Sekcja C: Klasa `WatermarkPlugin` i funkcje obowiązkowe
-Klasa implementuje `__init__()`, `embed()` i `extract()` o sygnaturach z `plugin.md` §1.2 oraz:
+Klasa implementuje `__init__()`, `embed()` i `extract()` o sygnaturach z `plugin.md` §1.2 (oraz nadpisuje `effective_capacity_bits()`, jeśli pojemność zależy od `params`) oraz:
 1. Metody pomocnicze (`_nazwa_kroku`) – rozbicie pseudokodu z artykułu na czytelne podfunkcje (np. podział na bloki $8 \times 8$, transformata prosta, eliminacja warunków niejednoznacznych, kwantyzacja, transformata odwrotna).
 
 ---

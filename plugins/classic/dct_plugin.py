@@ -163,9 +163,8 @@ class WatermarkPlugin(BasePlugin):
             for rows, cols in map(_diagonal_set_positions, SET_DIAGONAL_OFFSETS[:num_sets])
         ]
 
-    @property
-    def max_capacity_bits(self) -> int:
-        """Górna granica pojemności przy bieżących parametrach (wszystkie zbiory osadzalne)."""
+    def effective_capacity_bits(self) -> int:
+        """Górna granica pojemności przy bieżących parametrach: wszystkie zbiory osadzalne (``plugin.md`` §1.2)."""
         return BLOCK_COUNT * self.num_sets
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:

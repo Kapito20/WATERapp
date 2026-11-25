@@ -14,13 +14,14 @@
 * **Profile ładunku:** Profil A = 1024 bity (logo binarne 32x32). Profil B = 4096 bity (logo binarne 64x64).
 * **Jeden proces, bez serwera:** GUI (Streamlit, 7 zakładek z `02_ARCHITECTURE.md` §4, wyłącznie `localhost`) i CLI (Typer) wywołują bezpośrednio `core.engine` i nie zawierają logiki obliczeniowej. Każdy etap (`embed`, `attack`, `extract`) jest uruchamialny samodzielnie w GUI i w CLI. Zakaz serwerów HTTP i baz danych.
 * **Sesja robocza:** stan to wyłącznie pliki w slotach `workspace/current/` (z `manifest.json`), `workspace/previous/` (jedna poprzednia sesja, przenoszona automatycznie przy nowej analizie) i `workspace/saved/<nazwa>/`; reguły slotów i katalogu `workspace/uploads/`: `02_ARCHITECTURE.md` §3.
-* **Zamknięty zakres:** wtyczki LSB, DCT, DWT, DWT-DCT, DWT-SVD; 8 ataków z `01_PROJECT_ASSUMPTIONS.md` §4.3. Algorytmy użytkownika wczytywane z pliku trafiają do `workspace/plugins/` wyłącznie po zaliczeniu `test_plugin.py` (`plugin.md` §7). Profil C, scrambling, HiDDeN i trening adwersarialny to dodatki D1–D4 (`aplikacja.md` §2), realizowane wyłącznie na wyraźne polecenie użytkownika.
-* **Deep Learning (Dodatek D3):** Wagi `.pt` ładowane jednorazowo w `__init__()`, inferencja zawsze w bloku `with torch.no_grad():`.
+* **Zakres projektu:** wtyczki bazowe LSB, DCT, DWT, DWT-DCT, DWT-SVD oraz planowana odporna wtyczka z celu 12; 8 ataków klasycznych i 2 ataki DL (regeneracyjny oraz adwersarialny z D4) z `01_PROJECT_ASSUMPTIONS.md` §4.3; opcjonalny plan analizy FPR (`03_TOOLS_AND_ENV.md` §3.1). Algorytmy użytkownika wczytywane z pliku trafiają do `workspace/plugins/` wyłącznie po zaliczeniu `test_plugin.py` (`plugin.md` §7). Profil C (D1) i scrambling (D2) pozostają dodatkami opcjonalnymi (`aplikacja.md` §2), realizowanymi wyłącznie na wyraźne polecenie użytkownika; D3 (HiDDeN) jest zrealizowany, a D4 (atak adwersarialny) wchodzi w skład celu 10.
+* **Deep Learning (Dodatek D3 oraz ataki DL z celu 10 / D4):** Import `torch` wyłącznie leniwy w modułach DL (zakres klasyczny nie wymaga `torch`); wagi `.pt`/`.pth` ładowane jednorazowo w `__init__()` (wtyczki) lub buforowane przy pierwszym wywołaniu (ataki DL), inferencja zawsze w bloku `with torch.no_grad():`.
 
 ## 2. Mapa Dokumentacji (`agents/project_rules/`) – Zasada Lazy Loading
-Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_rules/` . **Nie wczytuj wszystkich plików naraz**, aby oszczędzać tokeny. Sięgaj po nie selektywnie – każde zadanie w `agents/prompts/instrukcje.md` wskazuje, co przeczytać. Każdy element specyfikacji jest opisany w dokładnie jednym pliku, a pozostałe pliki tylko się do niego odwołują (pełna mapa źródeł: `aplikacja.md` §1):
-* `agents/prompts/instrukcje.md` – **OBOWIĄZKOWY** przed każdym zadaniem: cele wymierne i zamknięta lista zadań z promptami.
-* `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` – cel, obrazy 512x512, pomost YCbCr, profile ładunku, etapy, lista 8 ataków, zakres bazowy. Czytaj przy `image_mgr.py`, `payload_mgr.py` i `attack_mgr.py`.
+Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_rules/` . **Nie wczytuj wszystkich plików naraz**, aby oszczędzać tokeny. Sięgaj po nie selektywnie – każde zadanie w `agents/prompts/instrukcje.md` oraz `agents/prompts/audyt_poprawki.md` wskazuje, co przeczytać. Każdy element specyfikacji jest opisany w dokładnie jednym pliku, a pozostałe pliki tylko się do niego odwołują (pełna mapa źródeł: `aplikacja.md` §1):
+* `agents/prompts/instrukcje.md` – **OBOWIĄZKOWY** przed każdym zadaniem: cele wymierne i nadrzędna lista zadań.
+* `agents/prompts/audyt_poprawki.md` – **OBOWIĄZKOWY** przy celach 9–14, dodatku D4 i celu E: szczegółowy podział na krótkie etapy z podwójnym oznaczaniem `[wykonane]` (w obu plikach).
+* `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` – cel, obrazy 512x512, pomost YCbCr, profile ładunku, etapy, lista ataków klasycznych i DL, zakres i ograniczenia. Czytaj przy `image_mgr.py`, `payload_mgr.py` i `attack_mgr.py`.
 * `agents/project_rules/02_ARCHITECTURE.md` – warstwy, etapy silnika, sesja robocza, `manifest.json`, `results.csv`, równoważność GUI i CLI. Czytaj przy celach 5–7.
 * `agents/project_rules/03_TOOLS_AND_ENV.md` – biblioteki, inicjalizacja `.venv`, metryki i progi sukcesu.
 * `agents/project_rules/05_PROJECT_STRUCTURE.md` – jedyne drzewo katalogów projektu.
@@ -43,12 +44,12 @@ Szczegółowa dokumentacja projektowa znajduje się w katalogu `agents/project_r
 ## 4. Weryfikacja i Dziennik Dydaktyczny (`logs/`)
 * Domyślne obrazy testowe znajdują się w `src/example.png` oraz `src/logo.png`.
 * Po stworzeniu każdej wtyczki zweryfikuj ją komendą: `python test.py --plugin <ścieżka_do_wtyczki>`, a pełny zestaw kontroli (jak przy wczytaniu z GUI): `python test_plugin.py --plugin <ścieżka_do_wtyczki>`. `test.py` to narzędzie deweloperskie (kontrakt wtyczki); wyniki pracy pochodzą wyłącznie z silnika.
-* Po zakończeniu każdego zadania dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Problem (Root Cause) lub decyzja | Rozwiązanie lub uzasadnienie`. Osobny wpis należy się każdemu nieoczywistemu błędowi logicznemu lub matematycznemu oraz każdej decyzji, której nie rozstrzyga specyfikacja: wybór wariantu algorytmu, wartość parametru (np. kalibracja siły z wartościami odrzuconymi), odrzucona alternatywa. Dziennik jest źródłem uzasadnień dla dokumentacji końcowej (zadanie E.1).
+* Po zakończeniu każdego zadania dopisz zwięzły wpis w pliku `logs/dev_journal.md` w formacie: `[Data] [Moduł] Zadanie | Problem (Root Cause) lub decyzja | Rozwiązanie lub uzasadnienie`. Osobny wpis należy się każdemu nieoczywistemu błędowi logicznemu lub matematycznemu oraz każdej decyzji, której nie rozstrzyga specyfikacja: wybór wariantu algorytmu, wartość parametru (np. kalibracja siły z wartościami odrzuconymi), odrzucona alternatywa. Dziennik jest źródłem uzasadnień dla dokumentacji końcowej (zadanie E.2).
 
 ## 5. Plan Realizacji (Task-Driven Development)
-Jedynym źródłem celów i zadań jest `agents/prompts/instrukcje.md`. Wykonuj tylko jedno zadanie na raz, w kolejności numerów. Po weryfikacji w terminalu oznacz zadanie jako `[wykonane]`, zatrzymaj się i czekaj na potwierdzenie użytkownika.
+Nadrzędnym źródłem celów i zadań jest `agents/prompts/instrukcje.md`, a szczegółowe, krótkie etapy realizacji celów 9–14, D4 oraz E opisuje `agents/prompts/audyt_poprawki.md`. Wykonuj tylko jedno zadanie/etap na raz, w zalecanej kolejności (`audyt_poprawki.md` – Reguły pracy). Po weryfikacji w terminalu oznacz wykonanie `[wykonane]` **w obu plikach** (`audyt_poprawki.md` i `instrukcje.md`), zatrzymaj się i czekaj na potwierdzenie użytkownika.
 
-**Blokada scope creep:** zadania, pliku, ataku, komendy ani zależności spoza `instrukcje.md` i `05_PROJECT_STRUCTURE.md` nie dodawaj. Jeśli polecenie wykracza poza listę, odmów i zapytaj, czy dopisać je do `instrukcje.md`.
+**Blokada scope creep:** zadania, pliku, ataku, komendy ani zależności spoza `instrukcje.md`, `audyt_poprawki.md` i `05_PROJECT_STRUCTURE.md` nie dodawaj. Jeśli polecenie wykracza poza listę, odmów i zapytaj, czy dopisać je do planu.
 
 - [x] **ETAP 0:** struktura projektu i `test.py`.
 - [x] **CEL 1:** spójna dokumentacja i struktura repozytorium.
@@ -58,6 +59,12 @@ Jedynym źródłem celów i zadań jest `agents/prompts/instrukcje.md`. Wykonuj 
 - [x] **CEL 5:** `core/attack_mgr.py`, `core/storage_mgr.py`, `core/engine.py`.
 - [x] **CEL 6:** `cli/cli_app.py`.
 - [x] **CEL 7:** `gui/` (6 zakładek) i `README.md`.
-- [ ] **CEL 8:** GUI v2 (7 zakładek), sesje `previous/`, pliki z Eksploratora Windows, raport PDF.
-- [ ] **DODATKI D1–D4:** wyłącznie na wyraźne polecenie użytkownika.
-- [ ] **CEL E:** `docs/dokumentacja.md` – na sam koniec projektu, po celu 8 i zleconych dodatkach.
+- [ ] **CEL 8:** GUI v2 (7 zakładek), sesje `previous/`, pliki z Eksploratora Windows, raport PDF (pozostał przegląd `8.9`).
+- [ ] **CEL 9:** poprawki krytyczne silnika i metryk, FPR, rozwiązanie paradoksu `passed`, plany analizy (`audyt_poprawki.md` §9).
+- [ ] **CEL 10:** ataki DL – atak regeneracyjny (`dl_regen`) oraz atak adwersarialny (`dl_adv`, podpunkty `D4`) (`audyt_poprawki.md` §10, §D4).
+- [ ] **CEL 11:** dopracowanie zasad tworzenia pluginów (`plugin.md`, `test_plugin.py`) i poprawki istniejących wtyczek (`audyt_poprawki.md` §11).
+- [ ] **CEL 12:** nowy odporny algorytm DCT lub lepiej dopasowana metoda z literatury (handoff z `plugin.md`) (`audyt_poprawki.md` §12).
+- [ ] **CEL 13:** poprawki rozjazdów specyfikacji interfejsów GUI/CLI i logiki `report_mgr.py` – weryfikacja (`audyt_poprawki.md` §13).
+- [ ] **DODATKI D1–D4:** D1–D2 opcjonalne; D3 (`HiDDeN`) wykonany; D4 (atak adwersarialny) włączony w cel 10.
+- [ ] **CEL E:** pełny benchmark statystyczny na 100 obrazach (`E.3`), aktualizacja `README.md` (`E.1`) i `docs/dokumentacja.md` (`E.2`) (`audyt_poprawki.md` §E).
+- [ ] **CEL 14:** audyt końcowy przed oddaniem pracy promotorowi (wykonać po celach 9–13, D4 i E) (`audyt_poprawki.md` §14).

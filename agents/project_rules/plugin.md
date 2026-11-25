@@ -51,6 +51,7 @@ class WatermarkPlugin(BasePlugin):
 ```
 
 * **`__init__()`** przyjmuje wyłącznie jawne argumenty nazwane odpowiadające kluczom `PLUGIN_CONFIG["params"]`, z identycznymi wartościami domyślnymi. Bez `**kwargs`, aby literówka w nazwie parametru kończyła się `TypeError`, a nie cichym użyciem wartości domyślnej.
+* **`effective_capacity_bits(self) -> int`** (opcjonalne nadpisanie w klasie wtyczki): zwraca rzeczywistą pojemność w bitach dla bieżących parametrów instancji (`self`). Domyślna implementacja w `BasePlugin` zwraca `PLUGIN_CONFIG["max_capacity_bits"]`. Wtyczki, których pojemność zależy od `params` (np. `dwt:level`, `lsb:step`, `dct:num_sets`), muszą nadpisywać tę metodę, aby silnik (`core/engine.py`) i `test_plugin.py` raportowały prawdziwe `capacity_bits`, `bpp`, `BER` i `NCC`.
 * **`embed()`** nie może modyfikować wejścia w miejscu.
 * **Typy i kształty danych** wszystkich argumentów i wartości zwracanych: `projekt.md` §2.
 * **`reference_image`** – patrz 1.4.
@@ -114,7 +115,7 @@ Klucze wymagane: `name`, `summary`, `source`, `domain`, `supported_colorspaces`,
 | `symbol` | nie | Oznaczenie z artykułu (np. `"Q"`, `"L"`, `"α"`, `"Δ"`); etykieta kontrolki ma postać `symbol (nazwa)`, bez symbolu – sama nazwa. |
 | `description` | tak | Jedno zdanie: rola w równaniu lub rysunku artykułu i kierunek wpływu na zniekształcenie lub odporność. |
 
-**Dobór parametrów sterowalnych (`tunable`)** zależy od algorytmu i wynika z artykułu: sterowalne są parametry, których wpływ na kompromis niewidoczność–odporność–pojemność artykuł bada lub podaje w równaniach osadzania (siła, krok kwantyzacji, poziom dekompozycji, liczba nośników). Stałe są klucz (`seed`), wybór wariantu implementacji (falka, tryb ekstrakcji, położenie siatki), zabezpieczenia numeryczne i parametry techniczne środowiska (plik wag, urządzenie). Przykład – DWT (`dwt_plugin.py`, Q i L z równania (2)):
+**Dobór parametrów sterowalnych (`tunable`)** zależy od algorytmu i wynika z artykułu: sterowalne są parametry, których wpływ na kompromis niewidoczność–odporność–pojemność artykuł bada lub podaje w równaniach i wykresach (siła, krok kwantyzacji, poziom dekompozycji, liczba nośników, a także wariant trybu ekstrakcji porównywany w publikacji – np. `extraction_levels` w DWT według Kundur i Hatzinakos, 1998, rys. 3). Stałe są klucz (`seed`), wybór falki/położenia siatki bazowej, zabezpieczenia numeryczne i parametry techniczne środowiska (plik wag, urządzenie). Przykład – DWT (`dwt_plugin.py`, Q, L i tryb ekstrakcji):
 
 ```python
 "params": {
@@ -126,15 +127,16 @@ Klucze wymagane: `name`, `summary`, `source`, `domain`, `supported_colorspaces`,
               "symbol": "L", "description": "Liczba poziomów dekompozycji L; pojemność = (512 / 2^L)^2 bitów."},
     "q": {"default": 3, "type": "int", "min": 1, "max": 32, "tunable": True, "symbol": "Q",
           "description": "Parametr kwantyzacji Q z równania (2); większe Q zmniejsza zniekształcenie i odporność."},
-    "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": False,
-                          "description": "Poziomy głosujące przy ekstrakcji: wszystkie albo tylko najgrubszy."},
+    "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": True,
+                          "description": "Poziomy głosujące przy ekstrakcji: wszystkie albo tylko najgrubszy (coarsest poprawia odporność na JPEG/filtrację)."},
 },
 ```
 
-GUI pokazuje dla DWT dwie kontrolki – `L (level)` i `Q (q)` – a `seed`, `wavelet` i `extraction_levels` jako wartości stałe.
+GUI pokazuje dla DWT kontrolki `L (level)`, `Q (q)` oraz `extraction_levels`, a `seed` i `wavelet` jako wartości stałe.
 
 ### 1.4. Obraz referencyjny (`reference_image`) i ślepota
 * Silnik przekazuje `reference_image` **wyłącznie** wtyczkom z `is_blind=False`. Wtyczka ślepa dostaje `None` i musi dawać ten sam wynik niezależnie od wartości tego argumentu.
+* **Terminologia ścisła:** w docstringach i dokumentacji stosuje się wyłącznie podział dwuwartościowy zgodny z `is_blind`: `ślepa` (`Blind`, `is_blind=True`) albo `nieślepa` (`Non-Blind`, `is_blind=False`). Zakazuje się nazywania wtyczki wymagającej oryginalnego `reference_image` mianem „Semi-Blind”.
 * `reference_image` to **oryginalny, nieoznakowany obraz nośny w przestrzeni wtyczki**: kanał Y `(512, 512)` dla `"Grayscale"` albo `(512, 512, 3)` dla `"RGB"`, `uint8`, przed atakami.
 * Wtyczka nieślepa wywołana z `reference_image=None` zgłasza `ValueError` z czytelnym komunikatem.
 * **Zakaz danych pomocniczych wyprowadzonych z ładunku.** Ekstrakcja nie może korzystać z macierzy, kluczy ani statystyk obliczonych z `payload_bits` lub z logo (np. `U_w`, `V_w` znaku w schematach typu Liu-Tan). Takie schematy „wyciągają” dowolny znak, którego macierze się poda (atak niejednoznaczności: Zhang i Li, 2005; Rykaczewski, 2007), więc BER przestaje mierzyć cokolwiek. Algorytm z artykułu, który tego wymaga, należy zaimplementować w wariancie z referencją pochodzącą tylko z obrazu nośnego i opisać to w sekcji „Odstępstwa od artykułu”.
@@ -193,6 +195,7 @@ Tabela podaje typowe konfiguracje. Profil C w kolumnie „Profile” dotyczy wy�
   * *Porównanie par (Koch-Zhao):* bit 1 → `C(u1,v1) − C(u2,v2) ≥ k`, bit 0 → `≤ −k`; ekstrakcja przez znak różnicy. `k` jest parametrem siły.
   * *QIM / Dither Modulation:* `C' = Δ · round((C − d_b) / Δ) + d_b`, gdzie `d_0 = −Δ/4`, `d_1 = +Δ/4`; ekstrakcja przez najbliższą kratę. `Δ` jest parametrem siły.
   * *Rozpraszanie widma (PN):* dodanie `α · PN_b` do współczynników; ekstrakcja przez znak korelacji z sekwencją PN z `seed`.
+* **Rozróżnienie wariantów DCT (kruchy RDH vs odporny średniopasmowy – cel 12):** bazowa wtyczka `dct_plugin.py` (Chang i in., 2007) realizuje odwracalne ukrywanie danych (RDH) na parach wysokoczęstotliwościowych i z natury jest krucha wobec JPEG i szumu. Odporna metoda średniopasmowa DCT (np. Koch-Zhao 1995 / DCT-QIM) lub lepiej dopasowany algorytm z literatury (cel 12, `audyt_poprawki.md` §12) powstaje jako niezależny plik `<rodzina>_<autor><rok>_plugin.py` wyłącznie na podstawie niniejszego dokumentu i `projekt.md`.
 * **Profil C (Dodatek D1):** 8 współczynników na blok (8 bitów), co wymaga jawnej listy 8 pozycji w `params`.
 
 ### 4.3. DWT (falkowe)
@@ -214,7 +217,7 @@ Tabela podaje typowe konfiguracje. Profil C w kolumnie „Profile” dotyczy wy�
 * **Wariant ślepy (`is_blind=True`):** kwantyzacja QIM największej wartości osobliwej `S[0]` każdego bloku z krokiem `Δ`; ekstrakcja przez najbliższą kratę dla `S[0]` odebranego bloku. Po rekonstrukcji i zaokrągleniu `S[0]` dryfuje, więc `Δ` musi zapewnić margines z sekcji 3.
 * **Wariant nieślepy (`is_blind=False`):** addytywna modyfikacja `S' = S + α · b`, gdzie `b ∈ {−1, +1}`. Ekstrakcja: ten sam potok DWT-SVD wykonany na `reference_image` daje `S_ref`; bit = `1`, gdy `S_odebrane[0] − S_ref[0] > 0`. Bez `reference_image` → `ValueError`.
 * **Zakazane:** przechowywanie lub odtwarzanie `U_w`, `V_w`, `S_w` znaku wodnego (sekcja 1.4). Schematy osadzające macierz logo przez SVD (Liu-Tan, Ganic-Eskicioglu) implementuj jako wariant bitowy z referencją nośnika i opisz w „Odstępstwach”.
-* **Uwaga numeryczna:** `np.linalg.svd` zwraca wartości osobliwe posortowane malejąco; modyfikacja nie może naruszyć tej kolejności, bo ekstrakcja odczyta wtedy inną wartość. Ogranicz `α` lub `Δ` tak, by `S'[0] > S'[1]`.
+* **Uwaga numeryczna:** `np.linalg.svd` zwraca wartości osobliwe posortowane malejąco; modyfikacja nie może naruszyć tej kolejności, bo ekstrakcja odczyta wtedy inną wartość. Ogranicz `α` lub `Δ` tak, by obowiązywała ostra nierówność `S'[0] > S'[1]` (jeśli wartość po kwantyzacji spełnia `S'[0] ≤ S'[1]`, podnieś ją o `Δ`); zachowanie na blokach płaskich (`S[0] ≈ 0`) oraz w filtracji dolnoprzepustowej odnotuj w „Odstępstwach”.
 
 ### 4.6. Deep Learning (HiDDeN i pokrewne) – Dodatek D3
 Sekcja opisuje dodatek opcjonalny, realizowany wyłącznie na wyraźne polecenie użytkownika, w najprostszej implementacji.
@@ -315,7 +318,7 @@ Własny algorytm dodaje się bez zmiany repozytorium: plik wskazany przyciskiem 
 
 **Ograniczenia** (sprawdzane bez wykonania kodu):
 * Jeden samodzielny plik; importy wyłącznie z listy `ALLOWED_IMPORTS` w `test_plugin.py`: `numpy`, `cv2`, `pywt`, `scipy`, `skimage`, `torch`, `torchvision`, `plugins.base_plugin` oraz `__future__`, `abc`, `collections`, `dataclasses`, `enum`, `functools`, `itertools`, `math`, `numbers`, `typing`. Bez importów względnych.
-* Zero I/O (§6): bez `open`, `print`, `input`, `eval`, `exec`, `compile`, `__import__`, `cv2.imread`/`imwrite`/`imshow`, `np.load`/`save`, `torch.load`/`save`. Wtyczka użytkownika nie wczytuje wag – wyjątek z §4.6 dotyczy wyłącznie wtyczki bazowej HiDDeN.
+* Zero I/O (§6): bez `open`, `print`, `input`, `eval`, `exec`, `compile`, `__import__`, `cv2.imread`/`imwrite`/`imshow`, `np.load`/`save`, `torch.load`/`save`, `torch.hub`, `skimage.io`, `scipy.io`, `torchvision.io`, `imageio`. Skan AST rozpoznaje obiekt/moduł wywołania, aby prywatne lub instancyjne metody pomocnicze (np. `self.load()`, `self.save()`) nie wywoływały fałszywych odrzuceń. Wtyczka użytkownika nie wczytuje wag – wyjątek z §4.6 dotyczy wyłącznie wtyczki bazowej HiDDeN.
 * Losowość wyłącznie z `np.random.default_rng(self.seed)` (§3); `np.random.seed`, `np.random.rand` itd. są odrzucane.
 * Skan statyczny wymusza izolację, ale nie jest piaskownicą: import wtyczki wykonuje jej kod z uprawnieniami użytkownika. Wczytuj wyłącznie pliki, którym ufasz.
 
@@ -324,10 +327,12 @@ Własny algorytm dodaje się bez zmiany repozytorium: plik wskazany przyciskiem 
 | Grupa | Kontrole |
 |---|---|
 | Plik | nazwa `<klucz>_plugin.py`, składnia Pythona w UTF-8 |
-| Skan statyczny | dozwolone importy, brak wywołań I/O i konsoli, brak globalnego generatora `numpy.random`, `PLUGIN_CONFIG` i `WatermarkPlugin` na poziomie modułu |
+| Skan statyczny | dozwolone importy, brak wywołań I/O (w tym `skimage.io`/`scipy.io`/`torchvision.io`/`torch.hub`) i konsoli bez fałszywych alarmów dla metod `self.*`, brak globalnego generatora `numpy.random`, `PLUGIN_CONFIG` i `WatermarkPlugin` na poziomie modułu |
 | Import i rejestr | import modułu, klucze wymagane z §1.3, dziedziczenie po `BasePlugin`, klucz różny od kluczy wtyczek bazowych, `name` różne od `name` pozostałych wtyczek |
-| Kontrakt | `supported_profiles` z `payload_mgr.PROFILES`; wszystkie kontrole `test.py` (§5) dla każdego zadeklarowanego profilu; `ValueError` z `__init__()` dla wartości spoza `min`/`max`/`choices` każdego parametru |
-| Silnik | wykrycie przez `engine.discover_plugins()` i `engine.run` na `src/example.png` z 8 atakami dla każdego profilu w tymczasowym `workspace/`: bez błędów, wiersz `none` i wiersz każdego ataku w `results.csv` |
+| Kontrakt | `supported_profiles` z `payload_mgr.PROFILES`; spójność `effective_capacity_bits()` dla domyślnych i niestandardowych `params` (§1.2); wszystkie kontrole `test.py` (§5) dla każdego zadeklarowanego profilu; `ValueError` z `__init__()` dla wartości spoza `min`/`max`/`choices` każdego parametru |
+| Silnik | wykrycie przez `engine.discover_plugins()` i `engine.run` na `src/example.png` z 8 atakami klasycznymi dla każdego profilu w tymczasowym `workspace/`: bez błędów, wiersz `none` i wiersz każdego ataku w `results.csv` |
+
+Pakiet `plugin.md` + `projekt.md` + `plugins/plugin_template.py` + `test.py` + `test_plugin.py` stanowi kompletną, samowystarczalną specyfikację wdrożeniową dla zewnętrznego inżyniera (cel 12, `audyt_poprawki.md` §12), bez konieczności analizowania kodu `core/`, `cli/` ani `gui/`.
 
 Informacyjnie, z ostrzeżeniem i bez odrzucenia (decyzja użytkownika 2026-11-24): PSNR (RGB) profilu A poza 39–41 dB i SSIM < 0,95 dla domen innych niż `Spatial` oraz BER wiersza `none` w silniku powyżej `metrics.BER_MAX_UNATTACKED`.
 

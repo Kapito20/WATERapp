@@ -13,7 +13,7 @@ Aplikacja działa w jednym procesie, bez serwera i bez bazy danych.
 CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują jedną funkcję silnika i prezentują wynik. Każda funkcja dostępna w GUI jest dostępna w CLI i odwrotnie (§4).
 
 ## 2. Etapy Silnika
-`core/engine.py` udostępnia cztery etapy, dwie funkcje złożone wyłącznie z tych etapów oraz dwie funkcje na pliku własnym, które nie zmieniają sesji.
+`core/engine.py` udostępnia cztery etapy, dwie funkcje złożone wyłącznie z tych etapów, opcjonalną funkcję oceny fałszywych alarmów (`evaluate_fpr`) oraz dwie funkcje na pliku własnym, które nie zmieniają sesji.
 
 | Funkcja | Wejście | Wyjście |
 |---|---|---|
@@ -23,6 +23,7 @@ CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują j
 | `evaluate()` | `manifest.json` i katalogi etapów | wiersze w `results.csv` |
 | `run()` | jeden obraz, lista algorytmów, lista ataków | pełny potok (po przeniesieniu sesji) |
 | `benchmark()` | folder obrazów, lista algorytmów, lista ataków | pełny potok dla każdej kombinacji (po przeniesieniu sesji) |
+| `evaluate_fpr()` | folder nieznakowanych obrazów, profil, tryb ładunku, lista algorytmów z `params` | plan analizy FPR (Cel 9, `03_TOOLS_AND_ENV.md` §3.1): ekstrakcja na czystych obrazach z `0_cover/` i zapis `fpr_results.csv` bez zmiany 18 kolumn `results.csv` |
 | `attack_file()` | plik własny, lista ataków, folder wyjściowy | pliki `<plik>__<atak>-<ha>.png` w folderze wyjściowym; `current/` bez zmian |
 | `extract_file()` | plik własny, wtyczka z `params`, profil, nośnik (dla `is_blind=False`), opcjonalne logo wzorcowe, folder wyjściowy | odzyskany znak `<plik>__<wtyczka>-<hp>.png` w folderze wyjściowym, BER i NCC (puste bez logo wzorcowego); `current/` bez zmian |
 
@@ -56,7 +57,8 @@ workspace/
 │   ├── 1_embedded/
 │   ├── 2_attacked/
 │   ├── 3_extracted/
-│   └── results.csv
+│   ├── results.csv
+│   └── fpr_results.csv  # opcjonalny: wyniki planu analizy FPR na nieznakowanych obrazach (cel 9)
 ├── previous/            # jedna poprzednia sesja (przeniesiona automatycznie)
 ├── saved/<nazwa>/       # kopia sesji zapisanej pod nazwą (samodzielna)
 └── logs/app_errors.jsonl
@@ -73,7 +75,7 @@ workspace/
 6. **Czyszczenie** (`storage_mgr.clear_session()`) przenosi `current/` do `previous/` jak nowa analiza (reguła 1) i zostawia pusty `current/`; przywrócenie `previous` cofa czyszczenie, a `saved/` pozostaje bez zmian (decyzja użytkownika 2026-11-23). Usuwanie sesji zapisanej odbywa się osobno, po nazwie.
 7. **Import plików z dysku** (`import`, okna Eksploratora w GUI): plik jest weryfikowany (rozszerzenie z listy obsługiwanych formatów `IMAGE_EXTENSIONS`, poprawne dekodowanie; inaczej `ValueError` i brak zapisu). Plik zastępczy dostawcy chmury, którego zawartość nie została pobrana (np. zdjęcie z telefonu przez Phone Link), daje `ValueError` z osobnym komunikatem „zawartość nie jest dostępna lokalnie” (atrybuty Windows OFFLINE / RECALL albo same zera po odczycie). Obraz jest sprowadzany do 512x512 regułą z `01_PROJECT_ASSUMPTIONS.md` §2 – dla całego obrazu albo dla wskazanego obszaru (`storage_mgr.import_files(…, regions=…)`, jeden obszar na plik) – i zapisywany jako `uploads/<nazwa>.png`; logo (`import --logo`) trafia do `payloads/<nazwa>.png` bez zmiany rozmiaru (dopasowanie do profilu wykonuje `payload_mgr`). Plik o tej samej nazwie jest nadpisywany. **Folder** (`import <folder>`, przycisk „Wczytaj folder…” w GUI) jest zbiorem do analizy zbiorczej: `storage_mgr.import_folder()` sprowadza każdy obraz leżący bezpośrednio w folderze do 512x512 (cały obraz, bez obszaru) i zapisuje go w `uploads/<nazwa_folderu>/`; podfoldery i pliki o rozszerzeniach spoza `IMAGE_EXTENSIONS` są pomijane i wymienione w wyniku. Obrazy trafiają najpierw do katalogu tymczasowego w `uploads/`, a `uploads/<nazwa_folderu>/` jest zastępowany w całości dopiero po weryfikacji wszystkich obrazów, więc obraz, którego nie da się odczytać, przerywa import bez zapisu i bez zmiany wcześniej wczytanego folderu o tej samej nazwie. Folder bez obrazów → `ValueError`. `uploads/` nie jest sesją i nie jest czyszczony automatycznie.
 8. **Nazwy plików:** `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/` oraz `<obraz>__<wtyczka>-<hp>__<atak>-<ha>.png` w `2_attacked/` i `3_extracted/`, gdzie `<hp>` i `<ha>` to pierwsze 6 znaków SHA-1 z JSON parametrów (klucze posortowane), a `<atak>` to nazwy połączone znakiem `+`. Ta sama wtyczka z różną siłą i ten sam atak z różnymi parametrami nie kolidują.
-9. **Wtyczki użytkownika** (`import --plugin`, przycisk „Załaduj swój algorytm” w `Home`): `engine.install_plugin()` uruchamia `test_plugin.py` w osobnym procesie z limitem czasu (`plugin.md` §7); wtyczka zaliczona jest kopiowana do `workspace/plugins/<klucz>_plugin.py`, niezaliczona nie jest zapisywana. Silnik wykrywa ją obok wtyczek bazowych (klucz wtyczki bazowej ma pierwszeństwo, duplikat trafia do `app_errors.jsonl`), a `manifest.json` zapisuje ścieżkę `workspace/plugins/…`. Plik o tym samym kluczu zastępuje wtyczkę; `engine.remove_plugin()` usuwa kopię. `plugins/` nie jest sesją: przeniesienie `current/` do `previous/` i zapis sesji go nie dotyczą, więc sesja zapisana z wtyczką użytkownika zachowuje wyniki, ale jej etapy można wykonać ponownie tylko póki wtyczka jest wczytana.
+9. **Wtyczki użytkownika** (`import --plugin`, przycisk „Załaduj swój algorytm” w `Home`): `engine.install_plugin()` uruchamia `test_plugin.py` w osobnym procesie z limitem czasu (`plugin.md` §7); wtyczka zaliczona jest kopiowana do `workspace/plugins/<klucz>_plugin.py`, niezaliczona nie jest zapisywana. Silnik wykrywa ją obok wtyczek bazowych; zarówno `discover_plugins()`, jak i `get_plugin()` przyznają pierwszeństwo wtyczce bazowej przy duplikacie klucza (duplikat trafia do `app_errors.jsonl`), a `manifest.json` zapisuje ścieżkę `workspace/plugins/…`. Plik o tym samym kluczu zastępuje wtyczkę; `engine.remove_plugin()` usuwa kopię. `plugins/` nie jest sesją: przeniesienie `current/` do `previous/` i zapis sesji go nie dotyczą, więc sesja zapisana z wtyczką użytkownika zachowuje wyniki, ale jej etapy można wykonać ponownie tylko póki wtyczka jest wczytana.
 
 **`manifest.json`** (pamięć ostatnio wykonanych operacji i manifest eksperymentu):
 ```json
@@ -95,18 +97,19 @@ workspace/
 
 * `psnr`, `ssim` – obraz nośny z `0_cover/` względem obrazu ze znakiem (RGB), identyczne dla wszystkich ataków danej kombinacji.
 * `attack_psnr`, `attack_ssim` – jakość obrazu po ataku: obraz ze znakiem z `1_embedded/` względem obrazu z `2_attacked/` (RGB; dla kaskady obraz końcowy), puste (`NaN`) dla `none`; definicje i zastrzeżenie dla ataków geometrycznych: `03_TOOLS_AND_ENV.md` §3.1. `storage_mgr.read_results` uzupełnia kolumny brakujące w sesjach zapisanych przed ich dodaniem (zadanie 8.8c) wartością `NaN`, bez zmiany pliku sesji.
-* `capacity_bits` = `min(długość profilu, max_capacity_bits)`; `ber` i `ncc` liczone na tych bitach; `bpp` = `capacity_bits / (512·512)`.
-* Brak ataku: `attack = none`. Kaskada: nazwy połączone `+`. `passed` – spełnienie progów z `03_TOOLS_AND_ENV.md` §3.
+* `capacity_bits` = `min(długość profilu, plugin.effective_capacity_bits())` dla rzeczywistej instancji wtyczki i jej `params` (domyślnie `PLUGIN_CONFIG["max_capacity_bits"]`, `plugin.md` §1.2); `ber` i `ncc` liczone na tych bitach; `bpp` = `capacity_bits / (512·512)`.
+* Brak ataku: `attack = none`. Kaskada: nazwy połączone `+`. `passed` – spełnienie progów z `03_TOOLS_AND_ENV.md` §3.2 (z warunkiem spójności bazowej wiersza `none`).
 * Czasy mierzone `time.perf_counter()` dla pojedynczego wywołania `embed()` i `extract()`.
+* **`fpr_results.csv`** (opcjonalny, generowany przez plan analizy FPR z celu 9): jeden wiersz na kombinację nieznakowany obraz z `0_cover/` × wtyczka × `params` (kolumny m.in. `image, plugin, params, profile, payload, capacity_bits, ber, ncc, false_positive, extract_time_s`). Brak pliku w starszych sesjach nie powoduje błędu odczytu.
 
-**Raport zbiorczy** (`report`, Analysis): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki (`psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`) i czasu średnia, odchylenie standardowe oraz liczebność `n`. Tabele scenariuszy analizy (`gui.md` §8) stosują tę samą regułę grupowania i dodają minimum i maksimum (wąsy min–max wykresów).
+**Raport zbiorczy** (`report`, Analysis): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki (`psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`) i czasu średnia, odchylenie standardowe, 95% przedział ufności (CI) oraz liczebność `n`. Tabele scenariuszy analizy (`gui.md` §8) stosują tę samą regułę grupowania i dodają minimum i maksimum (wąsy min–max wykresów). Na wykresie kompromisu niewidoczność–odporność średni `BER` po atakach jest agregowany z **równym ważeniem kategorii ataków** (najpierw średnia po obrazach i wariantach w obrębie nazwy ataku, następnie średnia po kategoriach ataków), rozdzielając dyspersję międzyobrazową od międzyatakowej.
 
-**Raport PDF** (`report --pdf`, przycisk „Eksport PDF” w Extraction i Analysis): `core/report_mgr.py`, funkcja `export_pdf(session)` zwraca bajty PDF sesji (dowolny slot); raport nie zmienia sesji. Biblioteka `matplotlib` bez `pyplot` (`matplotlib.figure.Figure`, `PdfPages`, wbudowana czcionka DejaVu Sans z polskimi znakami), strony A4:
+**Raport PDF** (`report --pdf`, przycisk „Eksport PDF” w Extraction i Analysis): `core/report_mgr.py`, funkcja `export_pdf(session)` zwraca bajty PDF sesji (dowolny slot); raport nie zmienia sesji. Biblioteka `matplotlib` bez `pyplot` (`matplotlib.figure.Figure`, `PdfPages`, wbudowana czcionka DejaVu Sans z polskimi znakami), strony A4 (z automatyczną wielostronicową paginacją długich list tekstowych, np. 100 obrazów manifestu, oraz przekazywaniem `workspace` do ustalania kolejności i kolorów wtyczek):
 1. metadane `manifest.json` (data, tryb, profil, ładunek, obrazy, wtyczki z `params`, ataki, etapy) i środowisko (`environment`);
 2. progi `passed` ze stałych `core.metrics`;
 3. obrazy etapów pierwszego obrazu sesji (kolejność nazw): dla każdej gałęzi wtyczki nośnik | obraz ze znakiem | mapa osadzenia | znak odzyskany bez ataku, do 4 gałęzi na stronę;
 4. raport zbiorczy (tabela jak `report`, dzielona na strony);
-5. wykres każdego scenariusza analizy z `gui.md` §8 (te same scenariusze co w zakładce Analysis).
+5. wykres każdego scenariusza analizy z `gui.md` §8 (te same scenariusze co w zakładce Analysis, w tym opcjonalna sekcja FPR, gdy sesja zawiera `fpr_results.csv`).
 
 Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 
@@ -118,17 +121,18 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 | Attack | `attack.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
 | Extraction | `extraction.py` | `extract`, `extract --file … --output …`, `report --pdf` | `engine.extract()`; `engine.extract_file()`; `report_mgr.export_pdf()` |
 | Lab | `lab.py` | `run` | `engine.run()` – analiza pojedyncza z listą algorytmów |
-| Analysis | `analysis.py` | `benchmark`, `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna; raport zbiorczy, scenariusze i wykresy z `results.csv`; `report_mgr.export_pdf()` |
+| Analysis | `analysis.py` | `benchmark`, `benchmark --fpr` (lub `fpr`), `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna; `engine.evaluate_fpr()` – opcjonalny plan analizy FPR; raport zbiorczy, scenariusze i wykresy z `results.csv`/`fpr_results.csv`; `report_mgr.export_pdf()` |
 | Session | `session.py` | `session status`, `session save`, `session restore`, `session export`, `session delete`, `session clear`, `session list` | `storage_mgr.session_slots()` (stan slotów), `save_session()`, `restore_session()`, `export_session()`, `delete_saved_session()`, `clear_session()` |
 
-**Komendy CLI celu 8** (pozostałe bez zmian):
+**Komendy CLI celów 8–10** (pozostałe bez zmian):
 * `session restore <previous|nazwa>`, `session export <slot> --output <folder> [--zip]`, `session delete <nazwa>`; `session status` pokazuje także sloty `previous` i liczbę sesji zapisanych;
 * `import <plik>... [--logo]` – import plików z dysku (§3, reguła 7), wypisuje rozmiar pierwotny i wykonaną operację; w GUI odpowiada mu przycisk „Wczytaj z dysku…” w każdej zakładce z wyborem pliku; `import <plik> --region x,y,width,height` – obszar obrazu pierwotnego dla jednego pliku obrazu (bez `--logo`), w GUI zaznaczany myszą w podglądzie wczytania;
 * `import <plik>_plugin.py... --plugin` – wczytanie wtyczki użytkownika (§3, reguła 9): tabela kontroli `test_plugin.py`, kod wyjścia 1 przy odrzuceniu; w GUI przycisk „Załaduj swój algorytm” w `Home`; `plugins --remove <klucz>` – usunięcie wtyczki użytkownika (w GUI przycisk „Usuń” na jej kafelku); `plugins` pokazuje kolumnę „źródło” (`bazowa` / `użytkownika`);
 * `logo <plik> [--profile A|B] [--threshold 0..254] [--invert]` – logo czarno-białe w rozmiarze profilu (`01_PROJECT_ASSUMPTIONS.md` §3.2) zapisane jako `workspace/payloads/<nazwa>_<profil>.png`, z podglądem znakowym w terminalu; bez `--threshold` próg Otsu;
 * `report [--session <slot>] --pdf <plik>` – raport PDF; `--session` przyjmuje `previous` albo nazwę sesji zapisanej, domyślnie `current`;
 * `attack --file <plik> --attack … --output <folder>` i `extract --file <plik> --plugin … --profile … [--cover …] [--logo …] --output <folder>` – funkcje na pliku własnym (§2);
-* zakres `start..stop..step` w `--plugin` i `--attack` komend `embed`, `attack`, `run`, `benchmark` (§2).
+* `benchmark <folder> --fpr …` (lub dedykowana komenda `fpr`) – opcjonalny plan analizy FPR na nieznakowanych obrazach (cel 9, zapis `fpr_results.csv` w sesji; odpowiednik szablonu FPR w planerze `Analysis`);
+* zakres `start..stop..step` w `--plugin` i `--attack` komend `embed`, `attack`, `run`, `benchmark` (§2), w tym ataki DL (`dl_regen`, `dl_adv` z `01_PROJECT_ASSUMPTIONS.md` §4.3).
 
 Podglądy GUI (mapa różnic, podgląd kroku ataku, łańcuch kaskady, podgląd sprowadzenia do 512x512) i okna Eksploratora nie mają odpowiednika w CLI: CLI przyjmuje ścieżki plików.
 

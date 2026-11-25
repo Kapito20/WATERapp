@@ -21,6 +21,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -66,6 +67,7 @@ REQUIRED_CONFIG_KEYS: tuple[str, ...] = (
     "supported_profiles",
     "max_capacity_bits",
     "is_blind",
+    "requires_gpu",
     "params",
 )
 LUMINANCE_COLORSPACE: str = "Grayscale"
@@ -358,19 +360,14 @@ def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
     first_paths: dict[str, Path] = {}
     for path in _plugin_files(workspace):
         key = _plugin_key(path)
-        context = {"stage": "discover", "plugin": _display_path(path)}
         if key in first_paths:
-            duplicate = ValueError(
-                f"Klucz {key!r} powtarza się: {_display_path(first_paths[key])} i {_display_path(path)}; "
-                "pominięto drugi plik."
-            )
-            storage_mgr.log_error(duplicate, context, workspace)
+            _log_duplicate_key(first_paths[key], path, workspace)
             continue
         first_paths[key] = path
         try:
             info = _load_plugin_file(path)
         except Exception as error:
-            storage_mgr.log_error(error, context, workspace)
+            storage_mgr.log_error(error, {"stage": "discover", "plugin": _display_path(path)}, workspace)
             continue
         discovered[info.key] = info
     return discovered
@@ -389,6 +386,9 @@ def builtin_plugin_keys() -> list[str]:
 def get_plugin(identifier: str, workspace: Path = WORKSPACE_DIR) -> PluginInfo:
     """Zwraca wtyczkę po kluczu (``dct``) lub ścieżce (``plugins/classic/dct_plugin.py``, ``workspace/plugins/…``).
 
+    Przy powtórzonym kluczu wybiera, jak ``discover_plugins()``, pierwszy plik w kolejności rejestru
+    (wtyczka bazowa przed wtyczką użytkownika), a duplikat trafia do ``app_errors.jsonl``.
+
     Raises:
         KeyError: Brak wtyczki o tym kluczu.
         ValueError: Ścieżka spoza ``plugins/<podkatalog>/`` i ``workspace/plugins/`` lub niezgodna
@@ -401,8 +401,8 @@ def get_plugin(identifier: str, workspace: Path = WORKSPACE_DIR) -> PluginInfo:
     if not matches:
         available = sorted({_plugin_key(path) for path in _plugin_files(workspace)})
         raise KeyError(f"Nieznana wtyczka {identifier!r}; dostępne: {available}.")
-    if len(matches) > 1:
-        raise ValueError(f"Klucz {identifier!r} jest niejednoznaczny: {[_display_path(path) for path in matches]}.")
+    for duplicate in matches[1:]:
+        _log_duplicate_key(matches[0], duplicate, workspace)
     return _load_plugin_file(matches[0])
 
 
@@ -566,6 +566,9 @@ def is_range(value: Any) -> bool:
 def resolve_images(source: PathLike | Sequence[PathLike]) -> list[Path]:
     """Lista obrazów wejściowych: plik, folder (bez podkatalogów) albo lista plików.
 
+    W folderze brane są wyłącznie pliki o rozszerzeniu z ``IMAGE_EXTENSIONS``; podkatalog
+    o nazwie zakończonej takim rozszerzeniem (np. ``zbior.png/``) jest pomijany.
+
     Raises:
         FileNotFoundError: Ścieżka nie istnieje.
         ValueError: Brak obrazów lub dwa obrazy o tym samym rdzeniu nazwy (kolizja w ``0_cover/``).
@@ -575,7 +578,9 @@ def resolve_images(source: PathLike | Sequence[PathLike]) -> list[Path]:
     for item in sources:
         path = Path(item).resolve()
         if path.is_dir():
-            images.extend(sorted(child for child in path.iterdir() if child.suffix.lower() in IMAGE_EXTENSIONS))
+            images.extend(
+                sorted(child for child in path.iterdir() if child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS)
+            )
         elif path.is_file():
             images.append(path)
         else:
@@ -831,7 +836,9 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
     Nadpisuje ``results.csv``. PSNR i SSIM porównują ``0_cover/`` z ``1_embedded/`` (RGB),
     ``attack_psnr`` i ``attack_ssim`` – ``1_embedded/`` z ``2_attacked/`` (dla kaskady obraz
     końcowy, dla ``none`` ``NaN``), BER i NCC – ładunek odniesienia z bitami odzyskanego logo
-    na ``capacity_bits`` bitach.
+    na ``capacity_bits`` bitach (długość profilu ograniczona ``effective_capacity_bits()`` instancji wtyczki).
+    ``passed`` wiersza z atakiem wymaga zaliczenia wiersza ``none`` tej samej gałęzi obraz × wtyczka
+    × ``params`` (``03_TOOLS_AND_ENV.md`` §3.2); gałąź bez wiersza ``none`` nie zalicza żadnego ataku.
 
     Raises:
         FileNotFoundError: Brak manifestu sesji.
@@ -847,6 +854,8 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
     rows_written = 0
     quality: dict[str, tuple[float, float]] = {}
     reference_bits: dict[str, np.ndarray] = {}
+    baseline_passed: dict[str, bool] = {}
+    pool = _PluginPool()
     extracted_dir = storage_mgr.stage_dir(EXTRACTED_STAGE, workspace)
     for combination in _session_combinations(manifest, workspace):
         extracted_path = extracted_dir / f"{combination.extracted_stem}{storage_mgr.IMAGE_SUFFIX}"
@@ -863,10 +872,14 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
                 payload,
                 quality[combination.embedded_stem],
                 _attack_quality(combination, workspace),
+                _capacity_bits(pool.get(combination.plugin), payload_profile),
                 reference_bits[combination.image_stem],
                 _read_extracted_bits(extracted_path, payload_profile),
                 timings,
+                baseline_passed.get(combination.embedded_stem, False) if combination.cascade else None,
             )
+            if not combination.cascade:
+                baseline_passed[combination.embedded_stem] = bool(row["passed"])
             storage_mgr.append_result_row(row, workspace)
             rows_written += 1
         except Exception as error:
@@ -986,9 +999,10 @@ def extract_file(
     expected = None if logo is None else payload_mgr.logo_to_bits(payload_mgr.load_logo(logo), payload_profile)
     reference = None if entry.info.is_blind else _to_plugin_space(load_image(cover), entry.info)[0]
     source_path = Path(source).resolve()
-    bits, seconds = _extract_one(entry.create(), entry.info, load_image(source_path), payload_profile, reference)
+    plugin_instance = entry.create()
+    bits, seconds = _extract_one(plugin_instance, entry.info, load_image(source_path), payload_profile, reference)
     recovered_logo = payload_mgr.bits_to_logo(bits, payload_profile)
-    capacity = _capacity_bits(entry.info, payload_profile)
+    capacity = _capacity_bits(plugin_instance, payload_profile)
     written = None
     if output_dir is not None:
         stem = storage_mgr.embedded_stem(source_path.name, entry.info.key, entry.params)
@@ -1130,16 +1144,19 @@ def _result_row(
     payload: PayloadSpec,
     quality: tuple[float, float],
     attack_quality: tuple[float, float],
+    capacity: int,
     reference_bits: np.ndarray,
     extracted_bits: np.ndarray,
     timings: Mapping[str, Mapping[str, float]],
+    baseline_passed: bool | None,
 ) -> dict[str, Any]:
     psnr_db, ssim_value = quality
     attack_psnr_db, attack_ssim_value = attack_quality
-    capacity = _capacity_bits(combination.plugin.info, profile)
     ber_value = metrics.ber(reference_bits[:capacity], extracted_bits[:capacity])
     ncc_value = metrics.ncc(reference_bits[:capacity], extracted_bits[:capacity])
-    thresholds = metrics.evaluate_thresholds(psnr_db, ssim_value, ber_value, ncc_value, combination.attack_label)
+    thresholds = metrics.evaluate_thresholds(
+        psnr_db, ssim_value, ber_value, ncc_value, combination.attack_label, baseline_passed
+    )
     return {
         "image": combination.image_name,
         "plugin": combination.plugin.info.key,
@@ -1162,11 +1179,16 @@ def _result_row(
     }
 
 
-def _capacity_bits(info: PluginInfo, profile: PayloadProfile) -> int:
-    return min(profile.n_bits, info.max_capacity_bits)
+def _capacity_bits(plugin: BasePlugin, profile: PayloadProfile) -> int:
+    """Bity oceniane w BER i NCC: długość profilu ograniczona pojemnością instancji przy jej ``params``."""
+    return min(profile.n_bits, int(plugin.effective_capacity_bits()))
 
 
 def _session_combinations(manifest: Mapping[str, Any], workspace: Path) -> list[_Combination]:
+    """Kombinacje obraz × wtyczka × kaskada; wariant ``none`` gałęzi poprzedza jej warianty z atakiem.
+
+    Kolejność jest warunkiem spójności bazowej ``passed`` w ``evaluate()``.
+    """
     entries = [_manifest_plugin_entry(plugin, workspace) for plugin in manifest["plugins"]]
     cascades: list[attack_mgr.Cascade] = [(), *resolve_cascades(_manifest_cascades(manifest))]
     return [
@@ -1240,6 +1262,14 @@ def _user_plugin_files(workspace: Path) -> list[Path]:
 
 def _plugin_key(path: Path) -> str:
     return path.name.removesuffix(PLUGIN_FILE_SUFFIX)
+
+
+def _log_duplicate_key(kept: Path, skipped: Path, workspace: Path) -> None:
+    duplicate = ValueError(
+        f"Klucz {_plugin_key(kept)!r} powtarza się: {_display_path(kept)} i {_display_path(skipped)}; "
+        "pominięto drugi plik."
+    )
+    storage_mgr.log_error(duplicate, {"stage": "discover", "plugin": _display_path(skipped)}, workspace)
 
 
 def _plugin_path_from_identifier(identifier: str, workspace: Path) -> Path:
@@ -1432,6 +1462,8 @@ def _split_plugin_request(request: PluginRequest) -> tuple[str, Mapping[str, Any
 def _coerce_plugin_param(plugin_key: str, name: str, value: Any, spec: Mapping[str, Any]) -> Any:
     label = f"{plugin_key}.{name}"
     coerced = _coerce_to_declared_type(label, value, spec["type"])
+    if spec["type"] == "float" and not math.isfinite(coerced):
+        raise ValueError(f"Parametr {label} musi być liczbą skończoną, otrzymano: {value!r}.")
     if "choices" in spec and coerced not in spec["choices"]:
         raise ValueError(f"Parametr {label} musi być jedną z wartości {list(spec['choices'])}, otrzymano: {coerced!r}.")
     if "min" in spec and coerced < spec["min"]:
