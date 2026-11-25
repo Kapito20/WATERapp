@@ -236,7 +236,9 @@ def _plugin_card(info: engine.PluginInfo) -> None:
         st.markdown(source["note"])
     profiles = ", ".join(str(profile).removeprefix(PROFILE_PREFIX) for profile in config["supported_profiles"])
     st.markdown(f"{ui.plugin_footer(info)} · Profile `{profiles}`")
-    if info.user and st.button("Usuń", key=f"home-remove-{info.key}", type="secondary", help=REMOVE_PLUGIN_HELP):
+    if info.user and st.button(
+        "Usuń", key=ui.danger_key(f"home-remove-{info.key}"), type="secondary", help=REMOVE_PLUGIN_HELP
+    ):
         with ui.input_errors():
             engine.remove_plugin(info.key)
             ui.refresh_plugin_registry()

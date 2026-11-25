@@ -2,7 +2,8 @@
 
 Odpowiedniki CLI: ``embed`` i ``import`` (``02_ARCHITECTURE.md`` §4), funkcja silnika ``engine.embed()``.
 Układ: ``agents/prompts/gui.md`` §7.2. Kilka algorytmów to niezależne gałęzie tego samego nośnika
-(``02_ARCHITECTURE.md`` §2), więc porównanie ma jeden kafelek na gałąź.
+(``02_ARCHITECTURE.md`` §2), więc porównanie ma jeden kafelek na gałąź. Obraz, ładunek i lista
+algorytmów należą do konfiguracji wspólnej z Attack, Lab i Analysis (W23, ``gui.md`` §6).
 """
 
 from collections.abc import Mapping
@@ -12,18 +13,11 @@ from typing import Any
 
 import streamlit as st
 
-from core import engine, payload_mgr, storage_mgr
+from core import engine, storage_mgr
 from gui import views as ui
 
+VIEW_KEY: str = "embedding"
 PANEL_KEY: str = "embedding-panel"
-COVER_IMPORT_KEY: str = "embedding-import"
-COVER_KEY: str = "embedding-cover"
-PROFILE_KEY: str = "embedding-profile"
-PAYLOAD_MODE_KEY: str = "embedding-payload"
-LOGO_IMPORT_KEY: str = "embedding-logo-import"
-LOGO_KEY: str = "embedding-logo"
-QUEUE_KEY: str = "embedding"
-SEED_KEY: str = "embedding-seed"
 COMPARISON_IMAGE_KEY: str = "embedding-comparison-image"
 ATTACK_PAGE: str = "views/attack.py"
 EXTRACTION_PAGE: str = "views/extraction.py"
@@ -31,18 +25,18 @@ EXTRACTION_PAGE: str = "views/extraction.py"
 
 @dataclass(frozen=True)
 class EmbeddingRequest:
-    """Argumenty ``engine.embed()`` z kroków konfiguracji i formularza."""
+    """Argumenty ``engine.embed()`` z konfiguracji wspólnej."""
 
     source: Path
     plugins: list[ui.PluginRequest]
     profile: str
     payload_mode: str
-    logo: Path | None
+    logo: Path
     seed: int
 
 
 def render() -> None:
-    """Nagłówek, panel konfiguracji (wiersz trzech kroków i formularz), wynik etapu i porównanie gałęzi."""
+    """Nagłówek, panel konfiguracji (wiersz trzech kroków i kafelki wpisów), wynik etapu i porównanie gałęzi."""
     ui.page_header(
         "Embedding – Studio osadzania znaku wodnego",
         "Etap embed rozpoczyna nową analizę: bieżąca sesja przechodzi do previous/, a każdy wybrany algorytm "
@@ -65,47 +59,54 @@ def _render_configuration() -> EmbeddingRequest | None:
     with cover_column, ui.tile(ui.TILE_INPUT, "embedding-step-cover", fill_row=True):
         source = _render_cover_step()
     with payload_column, ui.tile(ui.TILE_INPUT, "embedding-step-payload", fill_row=True):
-        profile, payload_mode, logo = _render_payload_step()
+        st.markdown("**2. Ładunek**")
+        ui.payload_step(VIEW_KEY)
     with plugins_column, ui.tile(ui.TILE_INPUT, "embedding-step-plugins", fill_row=True):
-        entries = _render_plugins_step(plugins)
+        choice = _render_plugins_step(plugins)
 
-    with st.form("embedding-form", border=False):
-        seed = _render_seed(payload_mode)
-        requests = ui.plugin_queue_tiles(entries, plugins, QUEUE_KEY)
-        ready = ui.action_ready([] if entries else ["algorytmu (krok 3. Algorytmy)"])
-        distinct = ui.queue_distinct(requests)
-        submitted = st.form_submit_button(
-            "Uruchom osadzanie",
-            type="primary",
-            width="stretch",
-            disabled=not ready,
-            on_click=ui.collapse_panel_when_queue_distinct,
-            args=(PANEL_KEY, QUEUE_KEY, plugins),
-        )
-    if not submitted or not distinct:
-        return None
-    return EmbeddingRequest(source, requests, profile, payload_mode, logo, seed)
-
-
-def _render_cover_step() -> Path:
-    st.markdown("**1. Obraz nośny**")
-    imported = ui.image_import_control(COVER_IMPORT_KEY)
-    if imported:
-        st.session_state[COVER_KEY] = ui.display_path(imported[0])
-    source = ui.choice_control(
-        "Obraz lub folder",
-        ui.cover_source_choices(),
-        COVER_KEY,
-        help_text="Folder (zakończony /) daje analizę wieloobrazową; obrazy dużych zbiorów są dostępne wyłącznie jako folder.",
+    ui.plugin_queue_tiles(choice.entries, plugins, ui.CONFIG_PREFIX, choice.range_target)
+    config = ui.shared_configuration(plugins)
+    distinct = ui.queue_distinct(config.plugins)
+    ready = ui.action_ready(_missing_choices(source, choice))
+    clicked = st.button(
+        "Uruchom osadzanie",
+        type="primary",
+        width="stretch",
+        disabled=not (ready and distinct),
+        on_click=ui.collapse_panel,
+        args=(PANEL_KEY,),
     )
-    _render_cover_preview(source)
+    if not clicked or config.embedding_source is None:
+        return None
+    return EmbeddingRequest(
+        config.embedding_source,
+        config.plugins,
+        config.payload.profile,
+        config.payload.mode,
+        config.logo,
+        config.payload.seed,
+    )
+
+
+def _missing_choices(source: Path | None, choice: ui.PluginChoice) -> list[str]:
+    missing = [] if source is not None else ["folderu obrazów (krok 1. Obraz nośny)"]
+    if not choice.entries:
+        missing.append("algorytmu (krok 3. Algorytmy)")
+    return missing + ui.range_missing(choice, None)
+
+
+def _render_cover_step() -> Path | None:
+    st.markdown("**1. Obraz nośny**")
+    source = ui.image_source_step(VIEW_KEY, ui.SOURCE_KINDS)
+    if source is not None:
+        _render_cover_preview(source)
     return source
 
 
 def _render_cover_preview(source: Path) -> None:
     images = ui.image_files(source) if source.is_dir() else [source]
     if source.is_dir():
-        st.caption(f"Folder: `{len(images)}` obrazów; podgląd pierwszego.")
+        st.caption(f"Folder: `{len(images)}` obrazów; analiza wieloobrazowa, podgląd pierwszego.")
     if not images:
         return
     with ui.input_errors():
@@ -119,48 +120,16 @@ def _render_cover_preview(source: Path) -> None:
         )
 
 
-def _render_payload_step() -> tuple[str, str, Path | None]:
-    st.markdown("**2. Ładunek**")
-    profile = ui.profile_control(PROFILE_KEY)
-    payload_mode = ui.payload_mode_control(PAYLOAD_MODE_KEY)
-    if payload_mode == engine.PAYLOAD_RANDOM:
-        st.caption("Bity losowe zależą od ziarna (pole pod krokami) i nazwy obrazu nośnego.")
-        return profile, payload_mode, None
-    imported = ui.image_import_control(LOGO_IMPORT_KEY, logo=True, label="Wczytaj logo…")
-    if imported:
-        st.session_state[LOGO_KEY] = ui.display_path(imported[0])
-    logo = ui.choice_control("Plik logo", {ui.display_path(path): path for path in ui.logo_files()}, LOGO_KEY)
-    side = payload_mgr.PROFILES[profile].side
-    with ui.input_errors():
-        st.image(ui.payload_logo(logo, profile), width="stretch")
-        st.caption(ui.ROLE_REFERENCE_MARK, help=ui.display_path(logo))
-        ui.details(
-            [
-                f"{ui.ROLE_REFERENCE_MARK} → `{ui.display_path(logo)}`",
-                f"Ładunek profilu {profile}: logo `{side}x{side}` px po binaryzacji Otsu",
-            ]
-        )
-    return profile, payload_mode, logo
-
-
-def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> list[ui.QueueEntry]:
+def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> ui.PluginChoice:
     st.markdown("**3. Algorytmy**")
     if not plugins:
         st.info("Nie wykryto żadnej wtyczki; szczegóły w workspace/logs/app_errors.jsonl.")
-        return []
+        return ui.PluginChoice([], False, None)
     st.caption(
-        "Każdy wpis kolejki to osobna gałąź tego samego nośnika (nigdy wynik poprzedniego algorytmu); "
+        "Każdy algorytm dodany do analizy to osobna gałąź tego samego nośnika (nigdy wynik poprzedniego algorytmu); "
         "ten sam algorytm można dodać kilka razy z innymi parametrami."
     )
-    return ui.plugin_queue_editor(plugins, QUEUE_KEY)
-
-
-def _render_seed(payload_mode: str) -> int:
-    if payload_mode != engine.PAYLOAD_RANDOM:
-        return payload_mgr.DEFAULT_RANDOM_SEED
-    _, seed_column, _ = st.columns(3)
-    with seed_column, ui.tile(ui.TILE_INPUT, "embedding-seed"):
-        return ui.payload_seed_control("Ziarno ładunku random (seed)", SEED_KEY)
+    return ui.plugin_steps(plugins)
 
 
 def _run_embedding(request: EmbeddingRequest) -> None:

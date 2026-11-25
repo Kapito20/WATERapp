@@ -541,6 +541,27 @@ def test_invalid_attack_range_raises(request_text: str) -> None:
         engine.resolve_cascades([request_text])
 
 
+def test_benchmark_progress_counts_branches_of_plugin_range(tmp_path: Path) -> None:
+    folder = tmp_path / "images"
+    folder.mkdir()
+    cv2.imwrite(str(folder / "example.png"), cv2.imread(str(EXAMPLE_IMAGE)))
+    calls: list[tuple[int, int]] = []
+
+    report = engine.benchmark(
+        folder,
+        [("lsb", {"step": "3..5..1"})],
+        ["jpeg"],
+        workspace=tmp_path / "workspace",
+        on_progress=lambda done, total: calls.append((done, total)),
+    )
+
+    branches, cascades = 3, 1
+    expected_total = branches + branches * cascades + branches * (cascades + 1)
+    assert report.errors == []
+    assert calls[-1] == (expected_total, expected_total)
+    assert all(done <= total == expected_total for done, total in calls)
+
+
 def test_two_ranges_in_one_plugin_request_raise() -> None:
     with pytest.raises(ValueError):
         engine.resolve_plugins([("dct", {"quant_scale": "0.5..1.0..0.5", "seed": "1..3..1"})], payload_mgr.PROFILES["A"])
@@ -872,6 +893,119 @@ def test_cli_import_region_matches_core_rule(tmp_path: Path, monkeypatch: pytest
         original[94:606, 194:706],
     )
     assert rejected.exit_code != 0 and malformed.exit_code != 0
+
+
+def _image_folder(folder: Path, images: dict[str, np.ndarray]) -> Path:
+    """Folder obrazów z dysku: nazwa pliku → obraz (format według rozszerzenia)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, image in images.items():
+        assert cv2.imwrite(str(folder / name), image)
+    return folder
+
+
+def test_import_folder_normalizes_images_and_skips_subfolders_and_other_files(tmp_path: Path) -> None:
+    source = _image_folder(
+        tmp_path / "zdjecia",
+        {
+            "duzy.png": _random_image((600, 900, 3), seed=1),
+            "maly.bmp": _random_image((300, 400, 3), seed=2),
+            "gotowy.png": _random_image((512, 512, 3), seed=3),
+        },
+    )
+    _image_folder(source / "podfolder", {"ukryty.png": _random_image((64, 64, 3))})
+    (source / "notatki.txt").write_text("opis zbioru", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    calls: list[tuple[int, int]] = []
+
+    imported = storage_mgr.import_folder(source, workspace=workspace, on_progress=lambda done, total: calls.append((done, total)))
+
+    target = storage_mgr.uploads_dir(workspace) / "zdjecia"
+    assert imported.target == target
+    assert sorted(path.name for path in target.iterdir()) == ["duzy.png", "gotowy.png", "maly.png"]
+    for name in ("duzy.png", "maly.bmp", "gotowy.png"):
+        expected = image_mgr.to_cover(image_mgr.load_original_rgb(source / name))
+        np.testing.assert_array_equal(image_mgr.load_original_rgb(target / f"{Path(name).stem}.png"), expected)
+    assert imported.contents.skipped_folders == ("podfolder",)
+    assert imported.contents.skipped_files == ("notatki.txt",)
+    assert imported.describe() == "3 obrazów (bez zmian: 1, kadrowanie: 1, powiększenie: 1)"
+    assert calls == [(1, 3), (2, 3), (3, 3)]
+    assert list(storage_mgr.uploads_dir(workspace).iterdir()) == [target]
+    assert [path.name for path in engine.resolve_images(target)] == ["duzy.png", "gotowy.png", "maly.png"]
+
+
+def test_import_folder_with_unreadable_image_aborts_without_changes(tmp_path: Path) -> None:
+    source = _image_folder(tmp_path / "zbior", {"a.png": _random_image((512, 512, 3), seed=4)})
+    workspace = tmp_path / "workspace"
+    target = storage_mgr.import_folder(source, workspace=workspace).target
+    before = _session_files(target)
+    _image_folder(source, {"b.png": _random_image((512, 512, 3), seed=5)})
+    (source / "zepsuty.png").write_text("to nie jest obraz", encoding="utf-8")
+    fresh = _image_folder(tmp_path / "nowy", {"c.png": _random_image((512, 512, 3))})
+    (fresh / "zepsuty.png").write_text("to nie jest obraz", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="nie jest obsługiwanym obrazem"):
+        storage_mgr.import_folder(source, workspace=workspace)
+    with pytest.raises(ValueError, match="nie jest obsługiwanym obrazem"):
+        storage_mgr.import_folder(fresh, workspace=workspace)
+
+    assert _session_files(target) == before
+    assert list(storage_mgr.uploads_dir(workspace).iterdir()) == [target]
+
+
+def test_import_folder_replaces_existing_folder_entirely(tmp_path: Path) -> None:
+    source = _image_folder(
+        tmp_path / "zbior",
+        {"a.png": _random_image((512, 512, 3), seed=6), "b.png": _random_image((512, 512, 3), seed=7)},
+    )
+    workspace = tmp_path / "workspace"
+    storage_mgr.import_folder(source, workspace=workspace)
+    (source / "b.png").unlink()
+    replacement = _random_image((512, 512, 3), seed=8)
+    _image_folder(source, {"a.png": replacement})
+
+    target = storage_mgr.import_folder(source, workspace=workspace).target
+
+    assert [path.name for path in target.iterdir()] == ["a.png"]
+    np.testing.assert_array_equal(image_mgr.load_image(target / "a.png"), image_mgr.load_image(source / "a.png"))
+    assert list(storage_mgr.uploads_dir(workspace).iterdir()) == [target]
+
+
+def test_import_folder_rejects_invalid_folders(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    without_images = tmp_path / "bez_obrazow"
+    without_images.mkdir()
+    (without_images / "opis.txt").write_text("brak obrazów", encoding="utf-8")
+    colliding = _image_folder(
+        tmp_path / "kolizja", {"a.png": _random_image((64, 64, 3)), "a.bmp": _random_image((64, 64, 3))}
+    )
+
+    with pytest.raises(ValueError, match="nie zawiera obrazów"):
+        storage_mgr.import_folder(without_images, workspace=workspace)
+    with pytest.raises(ValueError, match="kolidują"):
+        storage_mgr.import_folder(colliding, workspace=workspace)
+    with pytest.raises(ValueError, match="nie jest folderem"):
+        storage_mgr.import_folder(colliding / "a.png", workspace=workspace)
+    with pytest.raises(FileNotFoundError):
+        storage_mgr.import_folder(tmp_path / "brak", workspace=workspace)
+    assert not storage_mgr.uploads_dir(workspace).exists()
+
+
+def test_cli_import_folder_and_rejected_combinations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _image_folder(tmp_path / "zbior", {"a.png": _random_image((600, 700, 3), seed=9)})
+    (source / "notatki.txt").write_text("opis", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(storage_mgr, "import_folder", functools.partial(storage_mgr.import_folder, workspace=workspace))
+    runner = CliRunner()
+
+    result = runner.invoke(cli_app.app, ["import", str(source)])
+    with_file = runner.invoke(cli_app.app, ["import", str(source), str(EXAMPLE_IMAGE)])
+    with_logo = runner.invoke(cli_app.app, ["import", str(source), "--logo"])
+    with_plugin = runner.invoke(cli_app.app, ["import", str(source), "--plugin"])
+
+    assert result.exit_code == 0, result.output
+    assert "Pominięto" in result.output and "notatki.txt" in result.output
+    assert (storage_mgr.uploads_dir(workspace) / "zbior" / "a.png").is_file()
+    assert with_file.exit_code != 0 and with_logo.exit_code != 0 and with_plugin.exit_code != 0
 
 
 def test_import_files_reports_cloud_placeholder_with_zero_content(tmp_path: Path) -> None:

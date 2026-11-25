@@ -25,3 +25,24 @@
   border-radius: 0.5rem;
   padding: 1rem;
 }
+
+[class*="st-key-danger-"] button:not(:disabled),
+[class*="st-key-danger-"] button:not(:disabled):focus:not(:active) {
+  border-color: #EF4444;
+  background-color: #1E293B;
+  color: #F87171;
+}
+
+[class*="st-key-danger-"] button:not(:disabled):hover,
+[class*="st-key-danger-"] button:not(:disabled):active,
+[class*="st-key-danger-"] button[data-testid^="stBaseButton-primary"]:not(:disabled),
+[class*="st-key-danger-"] button[data-testid^="stBaseButton-primary"]:not(:disabled):focus:not(:active) {
+  border-color: #DC2626;
+  background-color: #DC2626;
+  color: #F8FAFC;
+}
+
+[class*="st-key-danger-"] button[data-testid^="stBaseButton-primary"]:not(:disabled):hover {
+  border-color: #B91C1C;
+  background-color: #B91C1C;
+}

@@ -156,7 +156,7 @@ class PluginInfo:
 
 @dataclass(frozen=True)
 class PluginEntry:
-    """Pozycja kolejki algorytmów: wtyczka z kompletem rozwiązanych hiperparametrów."""
+    """Pozycja listy algorytmów: wtyczka z kompletem rozwiązanych hiperparametrów."""
 
     info: PluginInfo
     params: Mapping[str, Any]
@@ -332,7 +332,7 @@ class _Progress:
 
 
 class _PluginPool:
-    """Jedna instancja wtyczki na pozycję kolejki w obrębie etapu (wagi DL ładowane raz)."""
+    """Jedna instancja wtyczki na pozycję listy algorytmów w obrębie etapu (wagi DL ładowane raz)."""
 
     def __init__(self) -> None:
         self._instances: dict[tuple[str, str], BasePlugin] = {}
@@ -470,12 +470,12 @@ def resolve_plugin_params(info: PluginInfo, overrides: Mapping[str, Any] | None 
 def resolve_plugins(
     requests: Sequence[PluginRequest], profile: PayloadProfile, workspace: Path = WORKSPACE_DIR
 ) -> list[PluginEntry]:
-    """Zamienia kolejkę algorytmów na wtyczki z rozwiązanymi parametrami (bez powtórzeń).
+    """Zamienia listę algorytmów na wtyczki z rozwiązanymi parametrami (bez powtórzeń).
 
     Parametr liczbowy zapisany jako zakres ``start..stop..step`` daje jedną gałąź na wartość.
 
     Raises:
-        ValueError: Pusta kolejka, wtyczka nie obsługuje profilu albo błędny zakres
+        ValueError: Pusta lista algorytmów, wtyczka nie obsługuje profilu albo błędny zakres
             (dwa zakresy w jednym żądaniu, parametr nieliczbowy, ponad ``MAX_RANGE_VALUES`` wartości).
     """
     entries: list[PluginEntry] = []
@@ -494,7 +494,7 @@ def resolve_plugins(
                 seen.add((info.path, entry.params_json))
                 entries.append(entry)
     if not entries:
-        raise ValueError("Kolejka algorytmów jest pusta.")
+        raise ValueError("Lista algorytmów jest pusta.")
     return entries
 
 
@@ -622,12 +622,12 @@ def embed(
     """Etap ``embed``: nowa analiza, ``0_cover/``, ``1_embedded/`` i nowy ``manifest.json``.
 
     Przenosi bieżącą sesję do ``previous/`` (``02_ARCHITECTURE.md`` §3, reguła 1), sprowadza
-    każdy obraz do nośnika RGB 512x512 i osadza ładunek każdą wtyczką z kolejki jako
+    każdy obraz do nośnika RGB 512x512 i osadza ładunek każdą wtyczką z listy algorytmów jako
     niezależną gałąź tego samego nośnika (wtyczki ``"Grayscale"`` dostają kanał Y).
 
     Args:
         source: Obraz, folder obrazów lub lista obrazów.
-        plugins: Kolejka algorytmów: klucz/ścieżka wtyczki albo ``(klucz, {param: wartość})``.
+        plugins: Lista algorytmów: klucz/ścieżka wtyczki albo ``(klucz, {param: wartość})``.
         profile: Profil ładunku ``"A"`` lub ``"B"``.
         payload_mode: ``"logo"`` albo ``"random"``.
         logo: Plik logo dla trybu ``logo`` (domyślnie ``src/logo.png``).
@@ -912,17 +912,18 @@ def benchmark(
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
 ) -> PipelineReport:
-    """Analiza statystyczna: folder obrazów × kolejka wtyczek × lista ataków.
+    """Analiza statystyczna: folder obrazów × lista algorytmów × lista ataków.
 
     Składa się z wywołań ``embed``, ``attack`` (gdy podano ataki) i ``extract`` (z ``evaluate``).
     Błąd kombinacji jest zapisywany w ``app_errors.jsonl``, a potok przechodzi do następnej.
 
     Args:
         on_progress: Funkcja ``(done, total)`` dla paska postępu; ``total`` obejmuje
-            osadzenia, ataki i ekstrakcje wszystkich kombinacji.
+            osadzenia, ataki i ekstrakcje wszystkich kombinacji (gałęzie po rozwinięciu zakresów).
     """
     cascade_count = len(resolve_cascades(attacks))
-    embed_units = len(resolve_images(folder)) * len(plugins)
+    branch_count = len(resolve_plugins(plugins, payload_mgr.get_profile(profile), workspace))
+    embed_units = len(resolve_images(folder)) * branch_count
     attack_units = embed_units * cascade_count
     extract_units = embed_units * (cascade_count + 1)
     total = embed_units + attack_units + extract_units
@@ -1403,7 +1404,7 @@ def _split_plugin_request(request: PluginRequest) -> tuple[str, Mapping[str, Any
     if isinstance(request, Mapping):
         identifier = request.get("path") or request.get("plugin")
         if not isinstance(identifier, str):
-            raise ValueError(f"Pozycja kolejki musi zawierać klucz 'path' lub 'plugin': {request!r}.")
+            raise ValueError(f"Pozycja listy algorytmów musi zawierać klucz 'path' lub 'plugin': {request!r}.")
         return identifier, request.get("params") or {}
     identifier, overrides = request
     return identifier, overrides or {}

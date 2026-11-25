@@ -1,12 +1,13 @@
-"""Zakładka Lab: analiza pojedyncza – jeden obraz × kolejka algorytmów × ataki w jednym przebiegu.
+"""Zakładka Lab: analiza pojedyncza – jeden obraz × lista algorytmów × ataki w jednym przebiegu.
 
 Odpowiednik CLI: ``run`` (``02_ARCHITECTURE.md`` §4), funkcja silnika ``engine.run()``
-(``embed`` → ``attack`` → ``extract`` z oceną). Układ: ``agents/prompts/gui.md`` §7.5; lista kaskad,
-edytor kroku ataku i kontrolka zakresu to wspólne komponenty (§6).
+(``embed`` → ``attack`` → ``extract`` z oceną). Układ: ``agents/prompts/gui.md`` §7.5; obraz,
+ładunek, lista algorytmów i lista ataków (z zakresami parametrów) należą do konfiguracji wspólnej
+z Embedding, Attack i Analysis (W23, §6).
 """
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +18,7 @@ import streamlit as st
 from core import engine, metrics, storage_mgr
 from gui import views as ui
 
-QUEUE_KEY: str = "lab"
-ATTACK_LIST_KEY: str = "lab"
-RANGE_KEY: str = "lab-range"
-COVER_IMPORT_KEY: str = "lab-import"
-COVER_KEY: str = "lab-cover"
+VIEW_KEY: str = "lab"
 PREVIEW_IMAGE_KEY: str = "lab-preview-image"
 
 
@@ -30,7 +27,7 @@ def render() -> None:
     ui.page_header(
         "Lab – Analiza pojedyncza",
         "Analiza pojedyncza wykonuje w jednym przebiegu embed → attack → extract z oceną dla jednego obrazu, "
-        "kolejki algorytmów i listy ataków; nowa analiza przenosi bieżącą sesję do workspace/previous/.",
+        "algorytmów dodanych do analizy i listy ataków; nowa analiza przenosi bieżącą sesję do workspace/previous/.",
     )
     _render_configuration()
     manifest = ui.current_manifest()
@@ -43,60 +40,40 @@ def render() -> None:
 
 
 def _render_configuration() -> None:
+    """Wiersz wyboru w 4 kolumnach, pod nim siatka kafelków ataków i kafelków wpisów oraz „Uruchom analizę”."""
+    plugins = engine.discover_plugins()
     with ui.tile(ui.TILE_INPUT, "lab-configuration"):
         st.subheader("Konfiguracja analizy pojedynczej")
         image_column, payload_column, plugin_column, attack_column = st.columns(4)
         with image_column:
             st.markdown("**Obraz nośny**")
-            image = _cover_control()
+            image = ui.image_source_step(VIEW_KEY, (ui.SOURCE_KIND_IMAGE,))
+            if image is not None:
+                _render_source_preview(image)
         with payload_column:
             st.markdown("**Profil i ładunek**")
-            logo = ui.logo_control("lab-logo")
-            ui.logo_preview(logo)
+            ui.payload_step(VIEW_KEY)
         with plugin_column:
-            st.markdown("**Kolejka algorytmów**")
-            plugins = engine.discover_plugins()
-            queue = ui.plugin_queue_editor(plugins, QUEUE_KEY)
+            st.markdown("**Algorytmy**")
+            plugin_choice = ui.plugin_steps(plugins)
+        attack_grid = st.container()
         with attack_column:
             st.markdown("**Ataki i kaskady**")
-            cascades = ui.attack_list_control(ATTACK_LIST_KEY, ui.PreviewSource(image, ui.ROLE_ORIGINAL))
-            range_enabled, range_target = ui.attack_range_target_control(cascades, RANGE_KEY)
-
-        with st.form("lab_form"):
-            image_column, payload_column, plugin_column, attack_column = st.columns(4)
-            with image_column:
-                _render_source_preview(image)
-            with payload_column:
-                payload = ui.payload_controls("lab")
-            with plugin_column:
-                st.caption("Parametry wpisów kolejki – kafelki pod wierszem.")
-            with attack_column:
-                range_text = ui.attack_range_bounds_control(range_target, RANGE_KEY) if range_target else None
-                st.caption(ui.NONE_VARIANT_NOTE)
-            requests = ui.plugin_queue_tiles(queue, plugins, QUEUE_KEY)
-            ready = ui.action_ready(_missing_choices(queue, range_enabled, range_target))
-            distinct = ui.queue_distinct(requests)
-            submitted = st.form_submit_button("Uruchom analizę", type="primary", width="stretch", disabled=not ready)
-        if submitted and distinct:
-            attacks = ui.with_attack_range(cascades, range_target, range_text) if range_target and range_text else cascades
-            _run_analysis(image, requests, attacks, payload, logo)
+            preview = ui.PreviewSource(image, ui.ROLE_ORIGINAL) if image is not None else None
+            attack_choice = ui.attack_steps(preview, grid=attack_grid)
+            st.caption(ui.NONE_VARIANT_NOTE)
+        ui.plugin_queue_tiles(plugin_choice.entries, plugins, ui.CONFIG_PREFIX, plugin_choice.range_target)
+        config = ui.shared_configuration(plugins)
+        distinct = ui.queue_distinct(config.plugins)
+        ready = ui.action_ready(_missing_choices(plugin_choice, attack_choice))
+        clicked = st.button("Uruchom analizę", type="primary", width="stretch", disabled=not (ready and distinct))
+    if clicked and config.image is not None:
+        _run_analysis(config)
 
 
-def _missing_choices(
-    queue: Sequence[ui.QueueEntry], range_enabled: bool, range_target: ui.RangeTarget | None
-) -> list[str]:
-    missing = [] if queue else ["algorytmu (kolejka algorytmów)"]
-    if range_enabled and range_target is None:
-        missing.append("parametru zakresu (lista ataków nie ma parametru liczbowego)")
-    return missing
-
-
-def _cover_control() -> Path:
-    """Obraz nośny jak w Embedding (``gui.md`` §7.5): ``src/example.png``, ``workspace/datasets/``, ``uploads/``."""
-    imported = ui.image_import_control(COVER_IMPORT_KEY)
-    if imported:
-        st.session_state[COVER_KEY] = ui.display_path(imported[0])
-    return ui.choice_control("Obraz", ui.cover_source_choices(include_folders=False), COVER_KEY)
+def _missing_choices(plugin_choice: ui.PluginChoice, attack_choice: ui.AttackChoice) -> list[str]:
+    missing = [] if plugin_choice.entries else ["algorytmu („Dodaj do analizy”)"]
+    return missing + ui.range_missing(plugin_choice, attack_choice)
 
 
 def _render_source_preview(image: Path) -> None:
@@ -111,22 +88,16 @@ def _render_source_preview(image: Path) -> None:
         )
 
 
-def _run_analysis(
-    image: Path,
-    requests: list[ui.PluginRequest],
-    cascades: list[ui.AttackCascade],
-    payload: ui.PayloadSettings,
-    logo: Path,
-) -> None:
+def _run_analysis(config: ui.SharedConfiguration) -> None:
     with ui.input_errors(), st.spinner("Potok embed → attack → extract…"):
         report = engine.run(
-            image,
-            requests,
-            cascades,
-            profile=payload.profile,
-            payload_mode=payload.mode,
-            logo=logo,
-            seed=payload.seed,
+            config.image,
+            config.plugins,
+            config.attacks,
+            profile=config.payload.profile,
+            payload_mode=config.payload.mode,
+            logo=config.logo,
+            seed=config.payload.seed,
         )
         st.success(f"Analiza zakończona: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}.")
         ui.stage_errors(report.errors)

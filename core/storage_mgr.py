@@ -16,7 +16,8 @@ import shutil
 import tempfile
 import traceback
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib import metadata
@@ -29,6 +30,9 @@ import pandas as pd
 from core.attack_mgr import Cascade
 from core.image_mgr import (
     IMAGE_EXTENSIONS,
+    OPERATION_CROP,
+    OPERATION_UNCHANGED,
+    OPERATION_UPSCALE,
     CoverOperation,
     CropRegion,
     cover_operation,
@@ -53,6 +57,13 @@ PLACEHOLDER_NAME: str = ".gitkeep"
 RESERVED_SESSION_NAMES: frozenset[str] = frozenset({CURRENT_DIR_NAME, PREVIOUS_DIR_NAME})
 ARCHIVE_SUFFIX: str = ".zip"
 SWAP_DIR_PREFIX: str = ".swap-"
+IMPORT_STAGING_PREFIX: str = ".import-"
+IMPORT_REPLACED_PREFIX: str = ".replaced-"
+OPERATION_LABELS: Mapping[str, str] = {
+    OPERATION_UNCHANGED: "bez zmian",
+    OPERATION_CROP: "kadrowanie",
+    OPERATION_UPSCALE: "powiększenie",
+}
 
 COVER_STAGE: str = "0_cover"
 EMBEDDED_STAGE: str = "1_embedded"
@@ -113,6 +124,45 @@ class ImportedFile:
         if self.operation is None:
             return f"{self.width}x{self.height} px: logo bez zmiany rozmiaru"
         return self.operation.describe()
+
+
+@dataclass(frozen=True)
+class FolderContents:
+    """Folder z dysku przed wczytaniem: obrazy leżące wprost w folderze i pozycje pominięte."""
+
+    source: Path
+    target: Path
+    images: tuple[Path, ...]
+    skipped_folders: tuple[str, ...]
+    skipped_files: tuple[str, ...]
+
+    def describe_skipped(self) -> str:
+        """Pominięte podfoldery i pliki innego typu (pusty napis, gdy nic nie pominięto)."""
+        parts = []
+        if self.skipped_folders:
+            parts.append(f"podfoldery ({len(self.skipped_folders)}): {', '.join(self.skipped_folders)}")
+        if self.skipped_files:
+            parts.append(f"pliki innego typu ({len(self.skipped_files)}): {', '.join(self.skipped_files)}")
+        return "; ".join(parts)
+
+
+@dataclass(frozen=True)
+class ImportedFolder:
+    """Folder wczytany z dysku jako ``uploads/<nazwa>/`` (``02_ARCHITECTURE.md`` §3, reguła 7)."""
+
+    contents: FolderContents
+    files: tuple[ImportedFile, ...]
+
+    @property
+    def target(self) -> Path:
+        """Folder docelowy ``uploads/<nazwa>/``."""
+        return self.contents.target
+
+    def describe(self) -> str:
+        """Liczba obrazów i liczność operacji reguły 512x512 (bez zmian, kadrowanie, powiększenie)."""
+        kinds = Counter(file.operation.kind for file in self.files if file.operation is not None)
+        operations = ", ".join(f"{label}: {kinds[kind]}" for kind, label in OPERATION_LABELS.items() if kinds[kind])
+        return f"{len(self.files)} obrazów ({operations})"
 
 
 @dataclass(frozen=True)
@@ -321,6 +371,77 @@ def import_target(source: str | Path, logo: bool = False, workspace: Path = WORK
     """Plik docelowy importu: ``uploads/<nazwa>.png`` dla obrazu, ``payloads/<nazwa>.png`` dla logo."""
     target_dir = payloads_dir(workspace) if logo else uploads_dir(workspace)
     return target_dir / f"{Path(source).stem}{IMAGE_SUFFIX}"
+
+
+def scan_import_folder(folder: str | Path, workspace: Path = WORKSPACE_DIR) -> FolderContents:
+    """Obrazy leżące wprost w folderze (rozszerzenia ``IMAGE_EXTENSIONS``) i pozycje pominięte, bez odczytu obrazów.
+
+    Folderem docelowym jest ``uploads/<nazwa_folderu>/``.
+
+    Raises:
+        FileNotFoundError: Folder nie istnieje.
+        ValueError: Ścieżka nie jest folderem albo nie ma nazwy (katalog główny dysku), folder nie
+            zawiera obrazów lub dwa obrazy mają tę samą nazwę bez rozszerzenia.
+    """
+    source = Path(folder).resolve()
+    if not source.exists():
+        raise FileNotFoundError(f"Folder nie istnieje: {source}")
+    if not source.is_dir():
+        raise ValueError(f"Ścieżka nie jest folderem: {source}")
+    if not source.name:
+        raise ValueError(f"Wskaż folder z obrazami, a nie katalog główny dysku: {source}")
+    entries = sorted(source.iterdir(), key=lambda entry: entry.name.lower())
+    images = tuple(entry for entry in entries if entry.is_file() and entry.suffix.lower() in IMAGE_EXTENSIONS)
+    if not images:
+        raise ValueError(f"Folder {source} nie zawiera obrazów ({', '.join(sorted(IMAGE_EXTENSIONS))}).")
+    stems = [image.stem for image in images]
+    duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
+    if duplicates:
+        raise ValueError(f"Obrazy o tej samej nazwie kolidują w folderze docelowym: {duplicates}.")
+    return FolderContents(
+        source=source,
+        target=uploads_dir(workspace) / source.name,
+        images=images,
+        skipped_folders=tuple(entry.name for entry in entries if entry.is_dir()),
+        skipped_files=tuple(entry.name for entry in entries if entry.is_file() and entry not in images),
+    )
+
+
+def import_folder(
+    folder: str | Path,
+    workspace: Path = WORKSPACE_DIR,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> ImportedFolder:
+    """Wczytuje folder obrazów z dysku jako zbiór ``uploads/<nazwa_folderu>/`` (``02_ARCHITECTURE.md`` §3, reguła 7).
+
+    Każdy obraz leżący wprost w folderze jest sprowadzany do 512x512 (``image_mgr.to_cover``,
+    cały obraz) i zapisywany jako ``<nazwa>.png`` w katalogu tymczasowym w ``uploads/``;
+    po zapisaniu wszystkich obrazów katalog tymczasowy zastępuje w całości folder docelowy.
+    Błąd dowolnego obrazu przerywa import bez zmiany ``uploads/<nazwa_folderu>/``.
+
+    Args:
+        on_progress: Funkcja ``(done, total)`` wywoływana po każdym obrazie (pasek postępu GUI).
+
+    Raises:
+        FileNotFoundError: Folder albo obraz nie istnieje.
+        ValueError: Jak ``scan_import_folder`` oraz obraz, którego nie da się odczytać.
+    """
+    contents = scan_import_folder(folder, workspace)
+    uploads = uploads_dir(workspace)
+    uploads.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=IMPORT_STAGING_PREFIX, dir=uploads))
+    try:
+        files = []
+        for done, source in enumerate(contents.images, start=1):
+            image, height, width, operation = _prepare_import(source, logo=False, region=None)
+            staged = save_png(image, staging / f"{source.stem}{IMAGE_SUFFIX}")
+            files.append(ImportedFile(source, contents.target / staged.name, height, width, operation))
+            if on_progress is not None:
+                on_progress(done, len(contents.images))
+        _replace_directory(staging, contents.target)
+    finally:
+        _remove_path(staging)
+    return ImportedFolder(contents, tuple(files))
 
 
 def prepare_logo(
@@ -719,6 +840,23 @@ def _swap_current_and_previous(workspace: Path) -> None:
     _move_contents(previous, current)
     _move_contents(holding, previous)
     holding.rmdir()
+
+
+def _replace_directory(source: Path, target: Path) -> None:
+    if not target.exists():
+        source.rename(target)
+        return
+    # Poprzednia zawartość celu jest usuwana dopiero po udanym przeniesieniu nowej: przy
+    # błędzie zmiany nazwy (np. plik celu otwarty w innym programie) cel wraca na miejsce.
+    replaced = Path(tempfile.mkdtemp(prefix=IMPORT_REPLACED_PREFIX, dir=target.parent))
+    replaced.rmdir()
+    target.rename(replaced)
+    try:
+        source.rename(target)
+    except OSError:
+        replaced.rename(target)
+        raise
+    shutil.rmtree(replaced)
 
 
 def _write_zip(source: Path, target: Path, root_name: str) -> None:

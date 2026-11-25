@@ -2,7 +2,8 @@
 
 Odpowiedniki CLI: ``attack`` i ``attack --file … --output`` (``02_ARCHITECTURE.md`` §4), funkcje silnika
 ``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista 8 ataków: ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
-Układ: ``agents/prompts/gui.md`` §7.3; lista kaskad i edytor kroku ataku to wspólny komponent (§6).
+Układ: ``agents/prompts/gui.md`` §7.3; lista kaskad z zakresem parametru i edytor kroku ataku to wspólny
+komponent (§6), a lista należy do konfiguracji wspólnej z Embedding, Lab i Analysis (W23).
 Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funkcji pozostaje w stanie widoku.
 """
 
@@ -18,7 +19,6 @@ from gui import views as ui
 
 PANEL_KEY: str = "attack-panel"
 SOURCE_KEY: str = "attack-source"
-ATTACK_LIST_KEY: str = "attack"
 PREVIEW_SOURCE_KEY: str = "attack-preview-source"
 RESULT_SOURCE_KEY: str = "attack-result-source"
 OWN_IMPORT_KEY: str = "attack-own-import"
@@ -101,9 +101,11 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
     with attacks_column, ui.tile(ui.TILE_INPUT, "attack-session-attacks", fill_row=True):
         st.markdown("**2. Lista ataków i kaskad**")
         preview = ui.PreviewSource(branch.path, ui.ROLE_EMBEDDED) if branch is not None else None
-        cascades = ui.attack_list_control(ATTACK_LIST_KEY, preview)
+        choice = ui.attack_steps(preview)
 
+    cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     missing = [] if cascades else ["ataku ani kaskady (krok 2)"]
+    missing.extend(ui.range_missing(None, choice))
     if not branches:
         missing.append("obrazów ze znakiem w bieżącej sesji (zakładka Embedding)")
     with st.form("attack-form", border=False):
@@ -170,12 +172,13 @@ def _render_own_file_builder() -> OwnFileRequest | None:
     with attacks_column, ui.tile(ui.TILE_INPUT, "attack-own-attacks", fill_row=True):
         st.markdown("**2. Lista ataków i kaskad**")
         preview = ui.PreviewSource(source, ui.ROLE_OWN_IMAGE) if source is not None else None
-        cascades = ui.attack_list_control(ATTACK_LIST_KEY, preview)
+        choice = ui.attack_steps(preview)
     with output_column, ui.tile(ui.TILE_INPUT, "attack-own-output", fill_row=True):
         output = _render_own_output_step()
 
+    cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     with st.form("attack-own-form", border=False):
-        ready = ui.action_ready(_own_file_missing(source, cascades, output))
+        ready = ui.action_ready(_own_file_missing(source, cascades, output) + ui.range_missing(None, choice))
         submitted = st.form_submit_button(
             "Wykonaj i zapisz",
             type="primary",

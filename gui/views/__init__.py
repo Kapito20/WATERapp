@@ -2,9 +2,14 @@
 
 Wygląd i dobór kontrolek: ``agents/prompts/gui.md`` §3–§6. Moduł zawiera wyłącznie
 prezentację oraz odczyt plików sesji; obliczenia na obrazach (mapa różnic, binaryzacja
-logo, sprowadzenie do 512x512) i metrykach wykonuje ``core``. Kontrolki parametrów są
-przeznaczone do użycia wewnątrz ``st.form``, więc wartości trafiają do silnika dopiero
-po kliknięciu przycisku.
+logo, sprowadzenie do 512x512) i metrykach wykonuje ``core``.
+
+Konfiguracja wspólna (W23, ``gui.md`` §6): Embedding, Attack, Lab i Analysis rysują te same
+kontrolki z kluczami ``config-*``. Wartość początkowa trafia do ``st.session_state`` przed
+utworzeniem kontrolki (``_seed``), a ``persist_configuration`` w ``gui/app.py`` utrwala
+zarejestrowane klucze przed każdym przebiegiem strony, bo Streamlit usuwa stan kontrolek,
+których nie narysowano. Argumenty silnika i podgląd konfiguracji buduje
+``shared_configuration`` wyłącznie ze stanu, więc widok uruchamia dokładnie to, co pokazuje podgląd.
 
 Okna Eksploratora Windows (``tkinter.filedialog``) powstają na ukrytym oknie ``tk.Tk``
 z atrybutem ``-topmost`` w wątku skryptu Streamlit i są niszczone po wyborze; serwer
@@ -18,7 +23,7 @@ import os
 import re
 import threading
 import tkinter as tk
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,9 +47,12 @@ CURRENT_SESSION_LABEL: str = storage_mgr.CURRENT_DIR_NAME
 SAVED_SESSION_PREFIX: str = f"{storage_mgr.SAVED_DIR_NAME}/"
 FOLDER_LABEL_SUFFIX: str = "/"
 LISTED_FOLDER_IMAGES_MAX: int = 50
+FOLDER_PREVIEW_IMAGES: int = 4
+FOLDER_PREVIEW_COLUMNS: int = 2
 
 SLIDER_INT_SPAN_MAX: int = 1000
 QUEUE_GRID_COLUMNS: int = 3
+ATTACK_GRID_COLUMNS: int = 4
 FLOAT_DECIMALS: int = 3
 FLOAT_STEP: float = 10.0**-FLOAT_DECIMALS
 FLOAT_FORMAT: str = f"%.{FLOAT_DECIMALS}f"
@@ -65,6 +73,7 @@ TILE_RESULT: str = "result"
 TILE_REFERENCE: str = "reference"
 TILE_ROLES: frozenset[str] = frozenset({TILE_NEUTRAL, TILE_INPUT, TILE_RESULT, TILE_REFERENCE})
 TILE_KEY_INVALID_CHARACTERS: re.Pattern[str] = re.compile(r"[^a-z0-9-]+")
+DANGER_KEY_PREFIX: str = "danger-"
 TILE_HEIGHT_CONTENT: str = "content"
 TILE_HEIGHT_FILL_ROW: str = "stretch"
 # st.error interpretuje Markdown: w ścieżce Windows "\_" staje się "_", a "_…_" kursywą.
@@ -111,9 +120,27 @@ REGION_OUTLINE_COLOR: str = "#22D3EE"
 REGION_OUTLINE_WIDTH: int = 2
 IMPORT_CACHE_ENTRIES: int = 16
 
+CONFIG_PREFIX: str = "config"
+CONFIG_REGISTRY_KEY: str = "config-registry"
+CONFIG_PAGE_KEY: str = "config-page"
+CONFIG_SOURCE_KIND_KEY: str = "config-source-kind"
+CONFIG_IMAGE_KEY: str = "config-image"
+CONFIG_FOLDER_KEY: str = "config-folder"
+CONFIG_PROFILE_KEY: str = "config-profile"
+CONFIG_PAYLOAD_KEY: str = "config-payload"
+CONFIG_LOGO_KEY: str = "config-logo"
+CONFIG_SEED_KEY: str = "config-seed"
+CONFIG_PLUGIN_RANGE_KEY: str = "config-plugin-range"
+CONFIG_ATTACK_RANGE_KEY: str = "config-attack-range"
+SOURCE_KIND_IMAGE: str = "Jeden obraz"
+SOURCE_KIND_FOLDER: str = "Folder"
+SOURCE_KINDS: tuple[str, ...] = (SOURCE_KIND_IMAGE, SOURCE_KIND_FOLDER)
+SOURCE_KIND_HELP: str = "Jeden obraz – nośnik analizy pojedynczej (Lab); folder – zbiór analizy statystycznej (Analysis)."
+
 ATTACK_EDITOR_KEY: str = "attack-step-editor"
 ATTACK_EDITOR_GENERATION_KEY: str = "attack-step-editor-generation"
 ATTACK_LIST_SUFFIX: str = "attack-list"
+SHARED_ATTACK_LIST_KEY: str = f"{CONFIG_PREFIX}-{ATTACK_LIST_SUFFIX}"
 DEFAULT_EDITOR_ATTACK: str = attack_mgr.attack_names()[0]
 SEED_PARAM: str = "seed"
 FINE_FLOAT_SPAN_MAX: float = 1.0
@@ -183,7 +210,7 @@ ParamHelpRow = tuple[str, Any, str]
 
 @dataclass(frozen=True)
 class PayloadSettings:
-    """Profil i źródło ładunku wybrane w formularzu (argumenty ``profile``, ``payload_mode``, ``seed`` silnika)."""
+    """Profil i źródło ładunku konfiguracji wspólnej (argumenty ``profile``, ``payload_mode``, ``seed`` silnika)."""
 
     profile: str
     mode: str
@@ -192,7 +219,7 @@ class PayloadSettings:
 
 @dataclass(frozen=True)
 class QueueEntry:
-    """Wpis kolejki algorytmów: stały identyfikator (część kluczy kontrolek, nie pozycja) i klucz wtyczki."""
+    """Wpis listy algorytmów analizy: stały identyfikator (część kluczy kontrolek, nie pozycja) i klucz wtyczki."""
 
     entry_id: int
     plugin: str
@@ -272,6 +299,70 @@ class RangeTarget:
         return f"{self.cascade}-{self.step}-{self.attack}-{self.param}"
 
 
+@dataclass(frozen=True)
+class PluginRangeTarget:
+    """Parametr wpisu listy algorytmów wybrany do zakresu ``start..stop..step`` (``gui.md`` §6).
+
+    ``number`` to bieżąca pozycja wpisu (``#n``); ``entry_id`` – stały identyfikator wpisu.
+    """
+
+    entry_id: int
+    number: int
+    plugin: str
+    param: str
+
+    @property
+    def key(self) -> str:
+        """Wartość listy wyboru i fragment kluczy pól zakresu – stały przy usuwaniu innych wpisów."""
+        return f"{self.entry_id}-{self.param}"
+
+    @property
+    def label(self) -> str:
+        """Etykieta pozycji wyboru: ``#n · <name> · <symbol (nazwa)>``."""
+        spec = _plugin_schema(self.plugin).get(self.param, {})
+        return f"#{self.number} · {plugin_label(self.plugin)} · {plugin_param_label(self.param, spec)}"
+
+
+@dataclass(frozen=True)
+class PluginChoice:
+    """Lista algorytmów konfiguracji wspólnej i opcjonalny zakres parametru wpisu (wybór poza kafelkami)."""
+
+    entries: list[QueueEntry]
+    range_enabled: bool
+    range_target: PluginRangeTarget | None
+
+
+@dataclass(frozen=True)
+class AttackChoice:
+    """Lista kaskad konfiguracji wspólnej i opcjonalny zakres parametru ataku."""
+
+    cascades: list[AttackCascade]
+    range_enabled: bool
+    range_target: RangeTarget | None
+
+
+@dataclass(frozen=True)
+class SharedConfiguration:
+    """Konfiguracja wspólna zakładek (W23) odczytana ze ``st.session_state``: argumenty silnika i podgląd.
+
+    ``plugins`` i ``attacks`` zawierają tekst zakresu ``start..stop..step`` w miejscu wartości
+    parametru objętego zakresem (rozwinięcie wykonuje ``core``).
+    """
+
+    source_kind: str
+    image: Path | None
+    folder: Path | None
+    payload: PayloadSettings
+    logo: Path
+    plugins: list[PluginRequest]
+    attacks: list[AttackCascade]
+
+    @property
+    def embedding_source(self) -> Path | None:
+        """Źródło etapu ``embed`` w Embedding: obraz albo folder według przełącznika źródła."""
+        return self.folder if self.source_kind == SOURCE_KIND_FOLDER else self.image
+
+
 def page_header(title: str, description: str) -> DeltaGenerator:
     """Nagłówek widoku (``gui.md`` §5): tytuł i jedno zdanie roli widoku | rząd przycisków.
 
@@ -301,6 +392,11 @@ def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
     slug = TILE_KEY_INVALID_CHARACTERS.sub("-", identifier.lower()).strip("-")
     height = TILE_HEIGHT_FILL_ROW if fill_row else TILE_HEIGHT_CONTENT
     return st.container(border=True, key=f"tile-{role}-{slug}", height=height)
+
+
+def danger_key(key: str) -> str:
+    """Klucz przycisku usuwania: prefiks ``danger-`` nadaje mu czerwony styl z ``gui/theme.css`` (``gui.md`` §2)."""
+    return f"{DANGER_KEY_PREFIX}{key}"
 
 
 def panel(label: str, key: str, expanded: bool) -> DeltaGenerator:
@@ -503,12 +599,12 @@ def export_pdf_report(session: Path, initial_name: str) -> None:
 def cover_source_choices(include_folders: bool = True) -> dict[str, Path]:
     """Obrazy nośne do wyboru (``gui.md`` §7.2): etykieta (ścieżka względna, folder z ``/``) → ścieżka.
 
-    Kolejność: ``src/example.png``, foldery i obrazy ``workspace/datasets/``, obrazy
-    ``workspace/uploads/``. Obrazy folderu liczącego ponad ``LISTED_FOLDER_IMAGES_MAX`` plików
-    (np. zbiory COCO, BOWS2) są dostępne wyłącznie jako cały folder.
+    Kolejność: ``src/example.png``, foldery i obrazy ``workspace/datasets/``, foldery i obrazy
+    ``workspace/uploads/<nazwa>/``, obrazy ``workspace/uploads/``. Obrazy folderu liczącego ponad
+    ``LISTED_FOLDER_IMAGES_MAX`` plików (np. zbiory COCO, BOWS2) są dostępne wyłącznie jako cały folder.
     """
     choices = {display_path(DEFAULT_COVER): DEFAULT_COVER}
-    for folder in dataset_folders(include_uploads=False):
+    for folder in [*dataset_folders(include_uploads=False), *upload_folders()]:
         images = image_files(folder)
         if include_folders:
             choices[folder_label(folder)] = folder
@@ -534,6 +630,7 @@ def choice_control(
         return None
     if st.session_state.get(key) not in choices:
         st.session_state.pop(key, None)
+    _seed(key, next(iter(choices)))
     return choices[st.selectbox(label, list(choices), key=key, help=help_text)]
 
 
@@ -602,13 +699,39 @@ def image_import_control(key: str, logo: bool = False, label: str = "Wczytaj z d
     Returns:
         Ścieżki plików zapisanych w tym przebiegu skryptu (pusta lista bez zatwierdzenia).
     """
-    pending_key = f"{key}-pending"
-    if st.button(label, key=f"{key}-open", type="secondary"):
+    _image_import_button(key, logo, label)
+    return _image_import_pending(key, logo)
+
+
+def source_import_controls(files_key: str, folder_key: str) -> tuple[list[Path], Path | None]:
+    """„Wczytaj z dysku…” i „Wczytaj folder…” w jednym wierszu bez zawijania, podglądy wczytania pod nim (``gui.md`` §6).
+
+    Pliki działają jak ``image_import_control``. Folder: podgląd podaje folder docelowy
+    ``workspace/uploads/<nazwa>/``, liczbę obrazów, pozycje pominięte (podfoldery, pliki innego
+    typu) i pierwsze obrazy po regule 512x512 (cały obraz, bez obszaru); „Zatwierdź” wywołuje
+    ``storage_mgr.import_folder`` z paskiem postępu.
+
+    Returns:
+        Pliki zapisane w tym przebiegu skryptu i folder docelowy wczytanego folderu (``None`` bez zatwierdzenia).
+    """
+    with st.container(horizontal=True, wrap=False):
+        _image_import_button(files_key, width="stretch", wrap=True)
+        _folder_import_button(folder_key)
+    return _image_import_pending(files_key), _folder_import_pending(folder_key)
+
+
+def _image_import_button(
+    key: str, logo: bool = False, label: str = "Wczytaj z dysku…", width: str = "content", wrap: bool | None = None
+) -> None:
+    if st.button(label, key=f"{key}-open", type="secondary", width=width, wrap=wrap):
         selected = explorer_open_images("Wybierz logo" if logo else "Wybierz obrazy")
         if selected:
             _clear_import(key)
-            st.session_state[pending_key] = [str(path) for path in selected]
-    pending = [Path(path) for path in st.session_state.get(pending_key, [])]
+            st.session_state[f"{key}-pending"] = [str(path) for path in selected]
+
+
+def _image_import_pending(key: str, logo: bool = False) -> list[Path]:
+    pending = [Path(path) for path in st.session_state.get(f"{key}-pending", [])]
     if not pending:
         return []
     imported: list[Path] = []
@@ -635,6 +758,40 @@ def image_import_control(key: str, logo: bool = False, label: str = "Wczytaj z d
                 )
         if cancel:
             _clear_import(key)
+            st.rerun()
+    return imported
+
+
+def _folder_import_button(key: str) -> None:
+    if st.button("Wczytaj folder…", key=f"{key}-open", type="secondary", width="stretch", wrap=True):
+        chosen = explorer_choose_folder("Wybierz folder obrazów do analizy zbiorczej")
+        if chosen is not None:
+            st.session_state[f"{key}-pending"] = str(chosen)
+
+
+def _folder_import_pending(key: str) -> Path | None:
+    pending_key = f"{key}-pending"
+    pending = st.session_state.get(pending_key)
+    if not pending:
+        return None
+    imported: Path | None = None
+    with tile(TILE_INPUT, f"{key}-import"):
+        st.markdown("**Podgląd wczytania folderu**")
+        preview_ready = False
+        with input_errors():
+            _folder_import_preview(storage_mgr.scan_import_folder(pending))
+            preview_ready = True
+        with st.container(horizontal=True):
+            confirm = st.button("Zatwierdź", key=f"{key}-confirm", type="primary", disabled=not preview_ready)
+            cancel = st.button("Anuluj", key=f"{key}-cancel", type="secondary")
+        if confirm:
+            with input_errors(), progress_bar() as on_progress:
+                folder = storage_mgr.import_folder(pending, on_progress=on_progress)
+                imported = folder.target
+                st.session_state.pop(pending_key, None)
+                st.success(f"Wczytano folder `{display_path(folder.target)}/`: {folder.describe()}")
+        if cancel:
+            st.session_state.pop(pending_key, None)
             st.rerun()
     return imported
 
@@ -669,15 +826,26 @@ def image_files(folder: Path) -> list[Path]:
 
 
 def dataset_folders(include_uploads: bool = True) -> list[Path]:
-    """Foldery ``workspace/datasets/`` (rekurencyjnie) i ``workspace/uploads/``, które zawierają obraz."""
+    """Foldery z obrazem: ``workspace/datasets/`` (rekurencyjnie), ``workspace/uploads/`` i ``workspace/uploads/<nazwa>/``."""
     folders: list[Path] = []
     for root, subdirectories, files in os.walk(DATASETS_DIR):
         subdirectories.sort()
         if any(_is_image_name(name) for name in files):
             folders.append(Path(root))
-    if include_uploads and image_files(UPLOADS_DIR):
-        folders.append(UPLOADS_DIR)
+    if include_uploads:
+        if image_files(UPLOADS_DIR):
+            folders.append(UPLOADS_DIR)
+        folders.extend(upload_folders())
     return folders
+
+
+def upload_folders() -> list[Path]:
+    """Foldery wczytane z dysku ``workspace/uploads/<nazwa>/`` z obrazem; bez katalogów tymczasowych importu (``.``)."""
+    if not UPLOADS_DIR.is_dir():
+        return []
+    with os.scandir(UPLOADS_DIR) as entries:
+        names = sorted(entry.name for entry in entries if entry.is_dir() and not entry.name.startswith("."))
+    return [UPLOADS_DIR / name for name in names if image_files(UPLOADS_DIR / name)]
 
 
 def logo_files() -> list[Path]:
@@ -686,11 +854,13 @@ def logo_files() -> list[Path]:
 
 
 def session_choices() -> dict[str, Path]:
-    """Bieżąca sesja i sesje zapisane: etykieta (``current``, ``saved/<nazwa>``) → katalog sesji."""
-    choices = {CURRENT_SESSION_LABEL: storage_mgr.current_dir()}
-    for name in storage_mgr.list_saved_sessions():
-        choices[f"{SAVED_SESSION_PREFIX}{name}"] = storage_mgr.saved_session_dir(name)
-    return choices
+    """Sloty sesji ``storage_mgr.session_slots()``: etykieta (``current``, ``previous``, ``saved/<nazwa>``) → katalog."""
+    return {session_slot_label(slot["slot"]): Path(slot["path"]) for slot in storage_mgr.session_slots()}
+
+
+def session_slot_label(slot: str) -> str:
+    """Etykieta slotu sesji na liście wyboru: ``current``, ``previous`` albo ``saved/<nazwa>``."""
+    return slot if slot in storage_mgr.RESERVED_SESSION_NAMES else f"{SAVED_SESSION_PREFIX}{slot}"
 
 
 def session_stage_images(session: Path, stages: Sequence[str]) -> list[Path]:
@@ -734,7 +904,7 @@ def manifest_image_names(manifest: Mapping[str, Any]) -> list[str]:
 
 
 def manifest_plugins(manifest: Mapping[str, Any]) -> list[PluginRequest]:
-    """Kolejka algorytmów sesji jako pary (klucz wtyczki, ``params``)."""
+    """Algorytmy sesji jako pary (klucz wtyczki, ``params``)."""
     return [(engine.get_plugin(plugin["path"]).key, dict(plugin["params"])) for plugin in manifest["plugins"]]
 
 
@@ -872,12 +1042,11 @@ def profile_help() -> str:
 
 
 def profile_control(key: str) -> str:
-    """Wybór profilu ładunku (kontrolka formularza)."""
-    names = list(payload_mgr.PROFILES)
+    """Wybór profilu ładunku (domyślnie ``engine.DEFAULT_PROFILE``)."""
+    _seed(key, engine.DEFAULT_PROFILE)
     return st.radio(
         "Profil ładunku",
-        names,
-        index=names.index(engine.DEFAULT_PROFILE),
+        list(payload_mgr.PROFILES),
         format_func=profile_label,
         horizontal=True,
         help=profile_help(),
@@ -887,61 +1056,209 @@ def profile_control(key: str) -> str:
 
 def payload_mode_control(key: str, default_mode: str = engine.PAYLOAD_LOGO) -> str:
     """Wybór trybu ładunku ``logo`` / ``random`` z opisem w dymku."""
-    return st.radio(
-        "Tryb ładunku",
-        PAYLOAD_MODES,
-        index=PAYLOAD_MODES.index(default_mode),
-        horizontal=True,
-        help=PAYLOAD_MODE_HELP,
-        key=key,
-    )
+    _seed(key, default_mode)
+    return st.radio("Tryb ładunku", PAYLOAD_MODES, horizontal=True, help=PAYLOAD_MODE_HELP, key=key)
 
 
 def payload_seed_control(label: str, key: str) -> int:
     """Ziarno trybu ``random`` (pole liczbowe ≥ 0) z opisem w dymku."""
-    return int(
-        st.number_input(
-            label, min_value=0, value=payload_mgr.DEFAULT_RANDOM_SEED, step=1, help=PAYLOAD_SEED_HELP, key=key
+    _seed(key, payload_mgr.DEFAULT_RANDOM_SEED)
+    return int(st.number_input(label, min_value=0, step=1, help=PAYLOAD_SEED_HELP, key=key))
+
+
+def persist_configuration(page: str) -> None:
+    """Utrwala konfigurację wspólną przed przebiegiem strony (wywołanie w ``gui/app.py``).
+
+    Streamlit usuwa stan kontrolki, której nie narysowano w przebiegu; ponowne przypisanie
+    zarejestrowanych kluczy zamienia go w stan zwykły, który przetrwa przejście między
+    zakładkami. Zmiana zakładki zamyka edytor kroku ataku, bo lista ataków jest wspólna.
+    """
+    for key in st.session_state.get(CONFIG_REGISTRY_KEY, set()):
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
+    if st.session_state.get(CONFIG_PAGE_KEY) != page:
+        _close_step_editor()
+        st.session_state[CONFIG_PAGE_KEY] = page
+
+
+def image_source_step(view: str, kinds: Sequence[str]) -> Path | None:
+    """Krok obrazu nośnego konfiguracji wspólnej (``gui.md`` §6): obraz (``config-image``) lub folder (``config-folder``).
+
+    Przy dwóch rodzajach (Embedding) wybór rodzaju to ``config-source-kind``; Lab używa
+    wyłącznie obrazu, a planer Analysis – folderu. Przyciski wczytania z dysku mają klucze
+    widoku ``view``; wczytany plik lub folder staje się wybraną pozycją wspólnej listy.
+
+    Returns:
+        Wybrany obraz albo folder; ``None``, gdy nie ma folderu z obrazami.
+    """
+    kind = kinds[0]
+    if len(kinds) > 1:
+        _seed(CONFIG_SOURCE_KIND_KEY, kinds[0])
+        kind = st.segmented_control(
+            "Źródło obrazów", kinds, required=True, help=SOURCE_KIND_HELP, key=CONFIG_SOURCE_KIND_KEY
         )
+    if kind == SOURCE_KIND_FOLDER:
+        imported, imported_folder = source_import_controls(f"{view}-import", f"{view}-folder-import")
+        if imported:
+            st.session_state[CONFIG_FOLDER_KEY] = display_path(UPLOADS_DIR)
+        if imported_folder is not None:
+            st.session_state[CONFIG_FOLDER_KEY] = display_path(imported_folder)
+        return dataset_folder_control(CONFIG_FOLDER_KEY)
+    imported = image_import_control(f"{view}-import")
+    if imported:
+        st.session_state[CONFIG_IMAGE_KEY] = display_path(imported[0])
+    return choice_control("Obraz", cover_source_choices(include_folders=False), CONFIG_IMAGE_KEY)
+
+
+def payload_step(view: str) -> PayloadSettings:
+    """Krok ładunku konfiguracji wspólnej: profil, tryb, logo z wczytaniem i podglądem albo ziarno ``random``.
+
+    Podgląd pokazuje ładunek wybranego profilu (logo po binaryzacji w rozmiarze profilu).
+    """
+    profile = profile_control(CONFIG_PROFILE_KEY)
+    mode = payload_mode_control(CONFIG_PAYLOAD_KEY)
+    if mode == engine.PAYLOAD_RANDOM:
+        seed = payload_seed_control("Ziarno trybu random (seed)", CONFIG_SEED_KEY)
+        st.caption("Bity losowe zależą od ziarna i nazwy obrazu nośnego.")
+        return PayloadSettings(profile, mode, seed)
+    imported = image_import_control(f"{view}-logo-import", logo=True, label="Wczytaj logo…")
+    if imported:
+        st.session_state[CONFIG_LOGO_KEY] = display_path(imported[0])
+    logo = choice_control("Plik logo", logo_choices(), CONFIG_LOGO_KEY)
+    side = payload_mgr.PROFILES[profile].side
+    with input_errors():
+        st.image(payload_logo(logo, profile), width="stretch")
+        st.caption(ROLE_REFERENCE_MARK, help=display_path(logo))
+        details(
+            [
+                f"{ROLE_REFERENCE_MARK} → `{display_path(logo)}`",
+                f"Ładunek profilu {profile}: logo `{side}x{side}` px po binaryzacji Otsu",
+            ]
+        )
+    return PayloadSettings(profile, mode, _stored(CONFIG_SEED_KEY, payload_mgr.DEFAULT_RANDOM_SEED))
+
+
+def logo_choices() -> dict[str, Path]:
+    """Pliki logo do wyboru: ``src/logo.png`` i ``workspace/payloads/`` (etykieta – ścieżka względna)."""
+    return {display_path(path): path for path in logo_files()}
+
+
+def default_attacks() -> list[AttackCascade]:
+    """8 ataków z parametrami domyślnymi (``attack_mgr.resolve_params``) – lista startowa konfiguracji wspólnej."""
+    return [[(name, attack_mgr.resolve_params(name))] for name in attack_mgr.attack_names()]
+
+
+def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> PluginChoice:
+    """Lista algorytmów konfiguracji wspólnej (``plugin_queue_editor``) i kontrolka zakresu parametru algorytmu."""
+    entries = plugin_queue_editor(plugins, CONFIG_PREFIX)
+    enabled, target = plugin_range_control(entries, plugins)
+    return PluginChoice(entries, enabled, target)
+
+
+def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator | None = None) -> AttackChoice:
+    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków) i kontrolka zakresu parametru ataku."""
+    cascades = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks(), grid=grid)
+    enabled, target = attack_range_target_control(cascades, CONFIG_ATTACK_RANGE_KEY)
+    if target is not None:
+        attack_range_bounds_control(target, CONFIG_ATTACK_RANGE_KEY)
+    return AttackChoice(cascades, enabled, target)
+
+
+def range_missing(plugin_choice: PluginChoice | None, attack_choice: AttackChoice | None) -> list[str]:
+    """Brakujące wybory zakresów (W17): włączony zakres bez parametru liczbowego."""
+    missing: list[str] = []
+    if plugin_choice is not None and plugin_choice.range_enabled and plugin_choice.range_target is None:
+        missing.append("parametru zakresu algorytmu (lista algorytmów nie ma parametru liczbowego z granicami)")
+    if attack_choice is not None and attack_choice.range_enabled and attack_choice.range_target is None:
+        missing.append("parametru zakresu ataku (lista ataków nie ma parametru liczbowego)")
+    return missing
+
+
+def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConfiguration:
+    """Konfiguracja wspólna zbudowana wyłącznie ze ``st.session_state`` (W23).
+
+    Widoki przekazują ją silnikowi, a Analysis pokazuje w podglądzie, więc obie drogi mają te
+    same wartości. Wartości jeszcze nieustawione przyjmują wartości domyślne kontrolek.
+    """
+    images = cover_source_choices(include_folders=False)
+    folders = {display_path(folder): folder for folder in dataset_folders()}
+    payload = PayloadSettings(
+        _stored(CONFIG_PROFILE_KEY, engine.DEFAULT_PROFILE),
+        _stored(CONFIG_PAYLOAD_KEY, engine.PAYLOAD_LOGO),
+        int(_stored(CONFIG_SEED_KEY, payload_mgr.DEFAULT_RANDOM_SEED)),
+    )
+    logos = logo_choices()
+    return SharedConfiguration(
+        source_kind=_stored(CONFIG_SOURCE_KIND_KEY, SOURCE_KIND_IMAGE),
+        image=images.get(_stored(CONFIG_IMAGE_KEY, ""), DEFAULT_COVER),
+        folder=folders.get(_stored(CONFIG_FOLDER_KEY, ""), next(iter(folders.values()), None)),
+        payload=payload,
+        logo=logos.get(_stored(CONFIG_LOGO_KEY, ""), engine.DEFAULT_LOGO),
+        plugins=_state_plugin_requests(plugins),
+        attacks=_state_attacks(),
     )
 
 
-def payload_controls(key_prefix: str, default_mode: str = engine.PAYLOAD_LOGO) -> PayloadSettings:
-    """Profil, tryb ładunku i ziarno trybu ``random`` (kontrolki formularza)."""
-    profile = profile_control(f"{key_prefix}-profile")
-    mode = payload_mode_control(f"{key_prefix}-payload", default_mode)
-    seed = payload_seed_control("Ziarno trybu random (seed)", f"{key_prefix}-seed")
-    return PayloadSettings(profile, mode, seed)
+def configuration_preview(config: SharedConfiguration, session: Path) -> None:
+    """Podgląd konfiguracji (``gui.md`` §7.6): konfiguracja wspólna obok konfiguracji sesji ``session`` (``manifest.json``)."""
+    shared_column, session_column = st.columns(2)
+    with shared_column, tile(TILE_INPUT, "configuration-shared", fill_row=True):
+        st.markdown("**Konfiguracja wspólna (następne uruchomienie)**")
+        st.caption(
+            "Embedding, Attack, Lab i Analysis korzystają z tych samych ustawień; zmiana w dowolnej zakładce "
+            "jest widoczna tutaj."
+        )
+        _configuration_lines(
+            [
+                ("Obraz (Embedding, Lab)", f"`{display_path(config.image)}`" if config.image else MISSING_VALUE),
+                ("Folder (Embedding, Analysis)", _folder_text(config.folder)),
+                ("Źródło etapu embed", config.source_kind),
+                ("Ładunek", _payload_text(config.payload, config.logo)),
+            ]
+        )
+        _configuration_plugins(config.plugins)
+        _configuration_attacks(config.attacks)
+    with session_column, tile(TILE_NEUTRAL, "configuration-session", fill_row=True):
+        st.markdown(f"**Konfiguracja sesji {session.name} (manifest.json)**")
+        if not storage_mgr.manifest_path(session).is_file():
+            st.caption("Sesja nie ma manifest.json.")
+            return
+        manifest = storage_mgr.read_manifest(session)
+        created = str(manifest.get("created", "")).replace("T", " ")
+        st.caption(f"Utworzona {created} · tryb analizy: {manifest['mode']}")
+        _configuration_lines(
+            [
+                (f"Obrazy ({len(manifest['images'])})", _image_names_text(manifest_image_names(manifest))),
+                ("Ładunek", f"profil `{manifest['profile']}` · `{format_payload(manifest['payload'])}`"),
+            ]
+        )
+        _configuration_plugins(
+            [(manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest["plugins"]]
+        )
+        _configuration_attacks(manifest_cascades(manifest))
 
 
 def dataset_folder_control(key: str) -> Path | None:
-    """Wybór folderu obrazów z ``workspace/datasets/``; ``None`` (z komunikatem), gdy brak obrazów."""
+    """Wybór folderu obrazów z ``workspace/datasets/`` i ``workspace/uploads/``; ``None`` (z komunikatem), gdy brak obrazów.
+
+    Wybór, którego już nie ma na liście (folder bez obrazów), wraca do pierwszej pozycji.
+    """
     folders = {display_path(folder): folder for folder in dataset_folders()}
     if not folders:
-        st.info("Brak obrazów w workspace/datasets/ i workspace/uploads/. Wczytaj obraz z dysku.")
+        st.info("Brak obrazów w workspace/datasets/ i workspace/uploads/. Wczytaj obraz lub folder z dysku.")
         return None
-    return folders[st.selectbox("Folder obrazów (workspace/datasets/, workspace/uploads/)", list(folders), key=key)]
-
-
-def logo_control(key: str) -> Path:
-    """Wybór pliku logo trybu ``logo`` (``src/logo.png`` lub ``workspace/payloads/``)."""
-    logos = {display_path(logo): logo for logo in logo_files()}
-    return logos[st.selectbox("Plik logo (tryb logo)", list(logos), key=key)]
-
-
-def logo_preview(logo: Path) -> None:
-    """Ładunek logo dla każdego profilu (profil wybiera się w formularzu, więc podgląd obejmuje wszystkie)."""
-    with input_errors():
-        for column, name in zip(st.columns(len(payload_mgr.PROFILES)), payload_mgr.PROFILES, strict=True):
-            side = payload_mgr.PROFILES[name].side
-            with column:
-                logo_image(payload_logo(logo, name), f"Ładunek profilu {name} ({side}x{side})")
+    return choice_control("Folder obrazów (workspace/datasets/, workspace/uploads/)", folders, key)
 
 
 def plugin_param_label(name: str, spec: Mapping[str, Any]) -> str:
     """Etykieta kontrolki parametru: ``symbol (nazwa)`` z ``PLUGIN_CONFIG``, bez symbolu – sama nazwa."""
     symbol = spec.get("symbol")
     return f"{symbol} ({name})" if symbol else name
+
+
+def plugin_param_title(key: str, name: str) -> str:
+    """``plugin_param_label`` parametru wtyczki z rejestru; parametr spoza rejestru – sama nazwa."""
+    return plugin_param_label(name, _plugin_schema(key).get(name, {}))
 
 
 def plugin_param_control(name: str, spec: Mapping[str, Any], key: str) -> Any:
@@ -954,53 +1271,122 @@ def plugin_param_control(name: str, spec: Mapping[str, Any], key: str) -> Any:
     default = spec["default"]
     description = spec.get("description")
     if "choices" in spec:
-        choices = list(spec["choices"])
-        return st.selectbox(label, choices, index=choices.index(default), help=description, key=key)
+        _seed(key, default)
+        return st.selectbox(label, list(spec["choices"]), help=description, key=key)
     declared_type = spec["type"]
     if declared_type == "bool":
-        return st.checkbox(label, value=bool(default), help=description, key=key)
+        _seed(key, bool(default))
+        return st.checkbox(label, help=description, key=key)
     low, high = spec.get("min"), spec.get("max")
     if _is_float_slider(spec):
+        _seed(key, float(default))
         value = st.slider(
-            label,
-            min_value=float(low),
-            max_value=float(high),
-            value=float(default),
-            step=FLOAT_STEP,
-            format=FLOAT_FORMAT,
-            help=description,
-            key=key,
+            label, min_value=float(low), max_value=float(high), step=FLOAT_STEP, format=FLOAT_FORMAT, help=description, key=key
         )
         return _param_value(spec, value)
     if declared_type == "int" and low is not None and high is not None and high - low <= SLIDER_INT_SPAN_MAX:
-        return st.slider(label, min_value=int(low), max_value=int(high), value=int(default), step=1, help=description, key=key)
+        _seed(key, int(default))
+        return st.slider(label, min_value=int(low), max_value=int(high), step=1, help=description, key=key)
     if declared_type in ("int", "float"):
         cast = int if declared_type == "int" else float
+        _seed(key, cast(default))
         value = st.number_input(
             label,
             min_value=_optional(low, cast),
             max_value=_optional(high, cast),
-            value=cast(default),
             step=cast(1) if declared_type == "int" else None,
             help=description,
             key=key,
         )
         return cast(value)
-    return st.text_input(label, value=str(default), help=description, key=key)
+    _seed(key, str(default))
+    return st.text_input(label, help=description, key=key)
 
 
-def plugin_params_controls(info: engine.PluginInfo, key_prefix: str) -> dict[str, Any]:
-    """Parametry wtyczki (wewnątrz ``st.form``): kontrolki sterowalnych, chipy stałych (``plugin.md`` §1.3).
+def plugin_params_controls(
+    info: engine.PluginInfo, key_prefix: str, ranged: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """Parametry wtyczki: kontrolki sterowalnych, chipy stałych (``plugin.md`` §1.3).
 
     Klucz kontrolki to ``<key_prefix>-<nazwa parametru>``. Parametr stały przyjmuje ``default``,
-    więc wynik zawiera komplet ``params`` w kolejności deklaracji.
+    więc wynik zawiera komplet ``params`` w kolejności deklaracji. ``ranged`` – parametry
+    zastąpione tekstem zakresu ``start..stop..step`` (kontrolka zakresu stoi nad blokiem).
     """
     schema: Mapping[str, Mapping[str, Any]] = info.config["params"]
-    tunable = {
-        name: plugin_param_control(name, schema[name], f"{key_prefix}-{name}") for name in info.tunable_params
-    }
+    values: dict[str, Any] = dict(ranged or {})
+    for name in info.tunable_params:
+        if name not in values:
+            values[name] = plugin_param_control(name, schema[name], f"{key_prefix}-{name}")
     fixed_params_badges(info)
-    return {name: tunable.get(name, spec["default"]) for name, spec in schema.items()}
+    return {name: values.get(name, spec["default"]) for name, spec in schema.items()}
+
+
+def plugin_range_params(info: engine.PluginInfo) -> list[str]:
+    """Parametry sterowalne wtyczki dostępne dla zakresu: ``int`` lub ``float`` z granicami ``min`` i ``max``."""
+    schema: Mapping[str, Mapping[str, Any]] = info.config["params"]
+    return [
+        name
+        for name in info.tunable_params
+        if schema[name]["type"] in ("int", "float") and "choices" not in schema[name]
+        and schema[name].get("min") is not None and schema[name].get("max") is not None
+    ]
+
+
+def plugin_range_targets(entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]) -> list[PluginRangeTarget]:
+    """Parametry wpisów listy algorytmów dostępne dla zakresu (``plugin_range_params``) w kolejności listy."""
+    return [
+        PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
+        for number, entry in enumerate(entries, start=1)
+        if entry.plugin in plugins
+        for param in plugin_range_params(plugins[entry.plugin])
+    ]
+
+
+def plugin_range_control(
+    entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]
+) -> tuple[bool, PluginRangeTarget | None]:
+    """Kontrolka zakresu parametru algorytmu (``gui.md`` §6): „Zakres parametru algorytmu” i wybór parametru wpisu.
+
+    Pola ``start``, ``stop``, ``step`` leżą w kafelku wpisu (``plugin_queue_tiles``) w miejscu kontrolki parametru.
+
+    Returns:
+        Czy zakres jest włączony oraz wybrany parametr (``None`` przy wyłączonym zakresie albo braku parametrów).
+    """
+    enabled_key = f"{CONFIG_PLUGIN_RANGE_KEY}-enabled"
+    _seed(enabled_key, False)
+    enabled = st.checkbox(
+        "Zakres parametru algorytmu",
+        key=enabled_key,
+        help="Jeden parametr wpisu listy algorytmów zastąpiony zakresem start..stop..step; silnik tworzy gałąź na każdą wartość.",
+    )
+    if not enabled:
+        return False, None
+    targets = {target.key: target for target in plugin_range_targets(entries, plugins)}
+    if not targets:
+        st.caption("Lista algorytmów nie ma parametru liczbowego z granicami – dodaj algorytm.")
+        return True, None
+    choice = _target_choice(
+        "Parametr zakresu algorytmu", targets, f"{CONFIG_PLUGIN_RANGE_KEY}-target", lambda key: targets[key].label
+    )
+    return True, targets[choice]
+
+
+def plugin_range_bounds_control(info: engine.PluginInfo, param: str, key: str) -> str:
+    """Kontrolka zakresu parametru wtyczki: pola ``start``, ``stop``, ``step`` z granic ``PLUGIN_CONFIG["params"]``.
+
+    Returns:
+        Tekst ``start..stop..step`` przekazywany silnikowi (rozwinięcie i walidację wykonuje ``core``).
+    """
+    spec: Mapping[str, Any] = info.config["params"][param]
+    is_int, decimals, defaults = _plugin_range_domain(spec)
+    low, high = spec["min"], spec["max"]
+    domain = f"{plugin_label(info.key)} {plugin_param_label(param, spec)}"
+    text = _range_bounds_inputs(domain, low, high, is_int, decimals, defaults, f"{key}-{info.key}-{param}")
+    st.caption(
+        f"`{info.key}{engine.ATTACK_NAME_SEPARATOR}{param}={text}` (składnia `--plugin` CLI) – wartości "
+        f"włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
+    )
+    return text
 
 
 def fixed_params_badges(info: engine.PluginInfo) -> None:
@@ -1015,22 +1401,28 @@ def fixed_params_badges(info: engine.PluginInfo) -> None:
 
 
 def queue_entries(key_prefix: str) -> list[QueueEntry]:
-    """Wpisy kolejki algorytmów widoku w kolejności dodania (konfiguracja widoku w ``st.session_state``)."""
+    """Wpisy listy algorytmów w kolejności dodania (definicja przed akcją w ``st.session_state``)."""
     return list(st.session_state.get(_queue_key(key_prefix), []))
 
 
 def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: str) -> list[QueueEntry]:
-    """Kolejka algorytmów poza ``st.form`` (``gui.md`` §6): wybór wtyczki z „Dodaj do kolejki” i lista wpisów.
+    """Lista algorytmów analizy (``gui.md`` §6): wybór wtyczki z „Dodaj do analizy” i lista wpisów.
 
     Ta sama wtyczka może wystąpić kilka razy – każdy wpis to osobna gałąź z własnymi ``params``.
     „Usuń” usuwa wpis po stałym identyfikatorze, więc wartości kontrolek pozostałych wpisów się nie przesuwają.
+    Wpis wtyczki usuniętej z rejestru (wtyczka użytkownika) jest pomijany.
     """
+    choice_key = f"{key_prefix}-queue-choice"
+    if st.session_state.get(choice_key) not in plugins:
+        st.session_state.pop(choice_key, None)
+    if plugins:
+        _seed(choice_key, next(iter(plugins)))
     choice_column, add_column = st.columns([2, 1], vertical_alignment="bottom")
     with choice_column:
-        choice = st.selectbox("Algorytm", list(plugins), format_func=plugin_label, key=f"{key_prefix}-queue-choice")
+        choice = st.selectbox("Algorytm", list(plugins), format_func=plugin_label, key=choice_key)
     with add_column:
         st.button(
-            "Dodaj do kolejki",
+            "Dodaj do analizy",
             key=f"{key_prefix}-queue-add",
             type="secondary",
             width="stretch",
@@ -1038,15 +1430,15 @@ def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: st
             on_click=_add_queue_entry,
             args=(key_prefix,),
         )
-    entries = queue_entries(key_prefix)
+    entries = [entry for entry in queue_entries(key_prefix) if entry.plugin in plugins]
     if not entries:
-        st.caption("Kolejka jest pusta: wybierz algorytm i kliknij „Dodaj do kolejki”.")
+        st.caption("Brak algorytmów w analizie: wybierz algorytm i kliknij „Dodaj do analizy”.")
     for number, entry in enumerate(entries, start=1):
         label_column, remove_column = st.columns([2, 1], vertical_alignment="center")
         label_column.markdown(f"**#{number} · {plugin_label(entry.plugin)}**")
         remove_column.button(
             "Usuń",
-            key=f"{key_prefix}-queue-remove-{entry.entry_id}",
+            key=danger_key(f"{key_prefix}-queue-remove-{entry.entry_id}"),
             type="secondary",
             width="stretch",
             on_click=_remove_queue_entry,
@@ -1056,12 +1448,16 @@ def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: st
 
 
 def plugin_queue_tiles(
-    entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo], key_prefix: str
+    entries: Sequence[QueueEntry],
+    plugins: Mapping[str, engine.PluginInfo],
+    key_prefix: str,
+    plugin_range: PluginRangeTarget | None = None,
 ) -> list[PluginRequest]:
-    """Siatka kafelków wpisów kolejki (wewnątrz ``st.form``, ``gui.md`` §6) jako lista ``(klucz, params)``.
+    """Siatka kafelków wpisów listy algorytmów (``gui.md`` §6) jako lista ``(klucz, params)``.
 
     Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, kontrolki parametrów
     sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>`` i chipy parametrów stałych.
+    Wpis objęty zakresem ``plugin_range`` ma pola ``start``, ``stop``, ``step`` w miejscu kontrolki parametru.
     """
     numbered = list(enumerate(entries, start=1))
     requests: list[PluginRequest] = []
@@ -1072,7 +1468,13 @@ def plugin_queue_tiles(
             with column, tile(TILE_INPUT, f"{key_prefix}-entry-{entry.entry_id}", fill_row=True):
                 st.markdown(f"**#{number} · {plugin_title(info)}**")
                 st.caption(plugin_footer(info))
-                requests.append((entry.plugin, plugin_params_controls(info, _entry_key_prefix(key_prefix, entry))))
+                ranged: dict[str, str] = {}
+                if plugin_range is not None and plugin_range.entry_id == entry.entry_id:
+                    ranged[plugin_range.param] = plugin_range_bounds_control(
+                        info, plugin_range.param, _plugin_range_key(entry.entry_id)
+                    )
+                params = plugin_params_controls(info, _entry_key_prefix(key_prefix, entry), ranged=ranged)
+                requests.append((entry.plugin, params))
     return requests
 
 
@@ -1089,11 +1491,10 @@ def plugin_footer(info: engine.PluginInfo) -> str:
 
 
 def queue_distinct(requests: Sequence[PluginRequest]) -> bool:
-    """Gotowość kolejki (W17): wpisy tej samej wtyczki z identycznymi ``params`` jako ``st.info`` z numerami.
+    """Gotowość listy algorytmów (W17): wpisy tej samej wtyczki z identycznymi ``params`` jako ``st.info`` z numerami.
 
-    ``core`` scaliłby takie wpisy po cichu w jedną gałąź. Wartości kontrolek formularza docierają
-    do skryptu dopiero z kliknięciem, więc przycisk akcji pozostaje aktywny, a kliknięcie przy
-    powtórzeniu nie uruchamia akcji (wynik ``False``).
+    ``core`` scaliłby takie wpisy po cichu w jedną gałąź. Kontrolki konfiguracji wspólnej leżą
+    poza ``st.form``, więc wynik ``False`` wyłącza przycisk akcji w tym samym przebiegu.
     """
     groups = _duplicate_groups(requests)
     for numbers in groups:
@@ -1106,21 +1507,6 @@ def queue_distinct(requests: Sequence[PluginRequest]) -> bool:
     return not groups
 
 
-def queue_state_distinct(key_prefix: str, plugins: Mapping[str, engine.PluginInfo]) -> bool:
-    """``queue_distinct`` bez komunikatu na wartościach z ``st.session_state`` (dla funkcji zwrotnych przycisku akcji)."""
-    requests = [
-        (entry.plugin, _state_params(plugins[entry.plugin], _entry_key_prefix(key_prefix, entry)))
-        for entry in queue_entries(key_prefix)
-    ]
-    return not _duplicate_groups(requests)
-
-
-def collapse_panel_when_queue_distinct(panel_key: str, key_prefix: str, plugins: Mapping[str, engine.PluginInfo]) -> None:
-    """Funkcja zwrotna przycisku akcji z kolejką: zwija panel tylko wtedy, gdy akcja się wykona (``gui.md`` §6)."""
-    if queue_state_distinct(key_prefix, plugins):
-        collapse_panel(panel_key)
-
-
 def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
     """Kontrolka parametru ataku (``gui.md`` §6): granice wyłącznie z ``attack_mgr.PARAM_RANGES``.
 
@@ -1131,26 +1517,23 @@ def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
     """
     label, description = attack_param_texts(attack, name)
     if isinstance(default, bool):
-        return st.checkbox(label, value=default, help=description, key=key)
+        _seed(key, default)
+        return st.checkbox(label, help=description, key=key)
     low, high = attack_mgr.PARAM_RANGES[attack][name]
     range_help = f"{description} Zakres {format_value(low)} … {format_value(high)}."
     if name == SEED_PARAM:
-        return int(
-            st.number_input(
-                label, min_value=int(low), max_value=int(high), value=int(default), step=1, help=range_help, key=key
-            )
-        )
+        _seed(key, int(default))
+        return int(st.number_input(label, min_value=int(low), max_value=int(high), step=1, help=range_help, key=key))
     if isinstance(default, int):
+        _seed(key, default)
         step = KERNEL_STEP if name in attack_mgr.ODD_PARAMS else 1
-        return st.slider(
-            label, min_value=int(low), max_value=int(high), value=default, step=step, help=range_help, key=key
-        )
+        return st.slider(label, min_value=int(low), max_value=int(high), step=step, help=range_help, key=key)
     decimals = attack_float_decimals(low, high)
+    _seed(key, float(default))
     value = st.slider(
         label,
         min_value=float(low),
         max_value=float(high),
-        value=float(default),
         step=10.0**-decimals,
         format=f"%.{decimals}f",
         help=range_help,
@@ -1172,68 +1555,6 @@ def attack_float_decimals(low: float, high: float) -> int:
     return FINE_FLOAT_DECIMALS if high - low <= FINE_FLOAT_SPAN_MAX else COARSE_FLOAT_DECIMALS
 
 
-def attack_entries_control(key_prefix: str) -> list[list[str]]:
-    """Ataki pojedyncze i kreator kaskad (poza ``st.form``); zwraca pozycje listy ataków jako nazwy kroków.
-
-    „Dodaj krok kaskady” dopisuje krok do kaskady w budowie, „Zatwierdź kaskadę” przenosi ją
-    na listę. Stan kreatora (``st.session_state``) to konfiguracja widoku, nie wynik analizy.
-    """
-    draft_key, cascades_key, step_key = _cascade_keys(key_prefix)
-    st.session_state.setdefault(draft_key, [])
-    st.session_state.setdefault(cascades_key, [])
-    singles = st.multiselect("Ataki pojedyncze", attack_mgr.attack_names(), key=f"{key_prefix}-singles")
-    draft: list[str] = st.session_state[draft_key]
-
-    step_column, add_column = st.columns([2, 1], vertical_alignment="bottom")
-    with step_column:
-        st.selectbox("Krok kaskady", attack_mgr.attack_names(), key=step_key)
-    with add_column:
-        st.button(
-            "Dodaj krok kaskady", type="secondary", width="stretch", on_click=_add_cascade_step, args=(key_prefix,)
-        )
-    pending = f" {storage_mgr.CASCADE_SEPARATOR} ".join(draft) if draft else "brak kroków"
-    st.caption(f"Kaskada w budowie (kroki wykonywane po kolei): {pending}")
-    commit_column, reset_column = st.columns(2)
-    with commit_column:
-        st.button(
-            "Zatwierdź kaskadę",
-            type="secondary",
-            width="stretch",
-            disabled=not draft,
-            on_click=_commit_cascade,
-            args=(key_prefix,),
-        )
-    with reset_column:
-        st.button(
-            "Wyczyść kaskady",
-            type="secondary",
-            width="stretch",
-            disabled=not (draft or st.session_state[cascades_key]),
-            on_click=_reset_cascades,
-            args=(key_prefix,),
-        )
-    return [[name] for name in singles] + [list(cascade) for cascade in st.session_state[cascades_key]]
-
-
-def cascade_queue_controls(entries: Sequence[Sequence[str]], key_prefix: str) -> list[AttackCascade]:
-    """Parametry listy ataków i kaskad (wewnątrz ``st.form``), wartości domyślne z ``attack_mgr.resolve_params``."""
-    if not entries:
-        st.caption("Lista ataków jest pusta: wybierz ataki lub zbuduj kaskadę nad formularzem.")
-    cascades: list[AttackCascade] = []
-    for index, names in enumerate(entries, start=1):
-        label = storage_mgr.CASCADE_SEPARATOR.join(names)
-        st.markdown(f"**{index}. {label}**")
-        cascade: AttackCascade = []
-        for step, name in enumerate(names):
-            params = {
-                param: attack_param_control(name, param, default, f"{key_prefix}-{index}-{label}-{step}-{param}")
-                for param, default in attack_mgr.resolve_params(name).items()
-            }
-            cascade.append((name, params))
-        cascades.append(cascade)
-    return cascades
-
-
 def step_role(position: int, name: str) -> str:
     """Nazwa roli obrazu po kroku kaskady (``gui.md`` §4): „Krok k: <atak>”."""
     return f"Krok {position}: {name}"
@@ -1244,25 +1565,41 @@ def step_chip(name: str, params: Mapping[str, Any]) -> str:
     return f"{name}({format_params(params)})"
 
 
-def attack_list_control(key_prefix: str, preview: PreviewSource | None) -> list[AttackCascade]:
-    """Lista kaskad z edytorem kroku ataku (``gui.md`` §6), poza ``st.form``; wspólna dla Attack i Lab.
+def attack_list_control(
+    key_prefix: str,
+    preview: PreviewSource | None,
+    default: Sequence[AttackCascade] = (),
+    grid: DeltaGenerator | None = None,
+) -> list[AttackCascade]:
+    """Lista kaskad z edytorem kroku ataku (``gui.md`` §6); z ``key_prefix = CONFIG_PREFIX`` – lista konfiguracji wspólnej.
 
     Każda pozycja listy (pojedynczy atak to kaskada z jednym krokiem) pokazuje kroki jako chipy
     z przyciskami „Edytuj” i „Usuń”; „Dodaj krok” dopisuje krok do kaskady, „Dodaj atak” tworzy
     nową pozycję. Edytor otwiera się w ``st.dialog`` z podglądem kroku na pliku ``preview``
     (bez pliku edytor jest niedostępny). Stan otwarcia edytora leży w ``st.session_state``, więc
     pełny przebieg skryptu (także w ``AppTest``) nie zamyka okna; zamyka je zatwierdzenie,
-    „Anuluj” albo kliknięcie poza oknem. Lista to definicja widoku, nie wynik analizy.
+    „Anuluj” albo kliknięcie poza oknem. Lista to definicja widoku, nie wynik analizy;
+    ``default`` wypełnia ją przy pierwszym wyświetleniu (pozycje można usunąć).
+
+    Bez ``grid`` kafelki pozycji leżą jeden pod drugim nad przyciskiem „Dodaj atak”. Z ``grid``
+    (kontener wiersza pod kolumną z przyciskiem, planer ``Analysis``) tworzą siatkę
+    ``ATTACK_GRID_COLUMNS`` kolumn wypełnianą od lewej do prawej, z nowym wierszem co
+    ``ATTACK_GRID_COLUMNS`` pozycji.
 
     Returns:
         Kaskady jako listy kroków ``(nazwa, parametry)`` z kompletem parametrów (``attack_mgr.resolve_params``).
     """
+    st.session_state.setdefault(f"{key_prefix}-{ATTACK_LIST_SUFFIX}", [list(cascade) for cascade in default])
     cascades = _attack_list(key_prefix)
     editable = preview is not None
     if not cascades:
         st.caption("Lista ataków jest pusta: „Dodaj atak” otwiera edytor kroku.")
-    for index, cascade in enumerate(cascades):
-        _render_cascade_entry(key_prefix, index, cascade, editable)
+    if grid is None:
+        for index, cascade in enumerate(cascades):
+            _render_cascade_entry(key_prefix, index, cascade, editable)
+    else:
+        with grid:
+            _render_cascade_grid(key_prefix, cascades, editable)
     st.button(
         "Dodaj atak",
         key=f"{key_prefix}-add-attack",
@@ -1305,14 +1642,16 @@ def attack_range_targets(cascades: Sequence[AttackCascade]) -> list[RangeTarget]
 
 
 def attack_range_target_control(cascades: Sequence[AttackCascade], key: str) -> tuple[bool, RangeTarget | None]:
-    """Kontrolka zakresu, część poza ``st.form`` (``gui.md`` §6): „Zakres parametru” i wybór parametru ataku.
+    """Kontrolka zakresu parametru ataku (``gui.md`` §6): „Zakres parametru ataku” i wybór parametru kroku.
 
     Returns:
         Czy zakres jest włączony oraz wybrany parametr (``None`` przy wyłączonym zakresie albo braku parametrów).
     """
+    enabled_key = f"{key}-enabled"
+    _seed(enabled_key, False)
     enabled = st.checkbox(
-        "Zakres parametru",
-        key=f"{key}-enabled",
+        "Zakres parametru ataku",
+        key=enabled_key,
         help="Jeden parametr ataku zastąpiony zakresem start..stop..step; silnik rozwija go do listy ataków.",
     )
     if not enabled:
@@ -1321,47 +1660,22 @@ def attack_range_target_control(cascades: Sequence[AttackCascade], key: str) -> 
     if not targets:
         st.caption("Lista ataków nie ma parametru liczbowego – dodaj atak.")
         return True, None
-    choice_key = f"{key}-target"
-    if st.session_state.get(choice_key) not in targets:
-        st.session_state.pop(choice_key, None)
-    label = st.selectbox(
-        "Parametr zakresu", list(targets), key=choice_key, help="Pozycja listy ataków.krok · atak.parametr"
-    )
+    label = _target_choice("Parametr zakresu ataku", targets, f"{key}-target", str)
     return True, targets[label]
 
 
 def attack_range_bounds_control(target: RangeTarget, key: str) -> str:
-    """Kontrolka zakresu, część w ``st.form``: pola ``start``, ``stop``, ``step`` z granicami ``PARAM_RANGES``.
+    """Kontrolka zakresu parametru ataku: pola ``start``, ``stop``, ``step`` z granicami ``PARAM_RANGES``.
 
     Returns:
         Tekst ``start..stop..step`` przekazywany silnikowi (rozwinięcie i walidację wykonuje ``core``).
     """
     decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
-    cast = int if target.is_int else float
-    unit = cast(10.0**-decimals) if decimals else 1
-    span = cast(target.high - target.low)
-    bounds = {
-        "start": (cast(target.low), cast(target.high)),
-        "stop": (cast(target.low), cast(target.high)),
-        "step": (unit, max(span, unit)),
-    }
-    values: list[int | float] = []
-    domain = f"Dziedzina {target.attack}.{target.param}: {format_value(cast(target.low))} … {format_value(cast(target.high))}."
-    for column, name, default in zip(st.columns(len(RANGE_BOUNDS)), RANGE_BOUNDS, _range_defaults(target), strict=True):
-        low, high = bounds[name]
-        with column:
-            value = st.number_input(
-                name,
-                min_value=low,
-                max_value=high,
-                value=default,
-                step=unit,
-                format=None if target.is_int else f"%.{decimals}f",
-                help=f"{RANGE_BOUND_HELP[name]} {domain}",
-                key=f"{key}-{target.key}-{name}",
-            )
-        values.append(int(value) if target.is_int else round(float(value), decimals))
-    text = engine.RANGE_SEPARATOR.join(str(value) if target.is_int else f"{value:.{decimals}f}" for value in values)
+    domain = f"{target.attack}.{target.param}"
+    defaults = _range_defaults(target)
+    text = _range_bounds_inputs(
+        domain, target.low, target.high, target.is_int, decimals, defaults, f"{key}-{target.key}"
+    )
     st.caption(
         f"`{target.attack}.{target.param}={text}` – wartości włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
     )
@@ -1401,9 +1715,8 @@ def session_caption(manifest: Mapping[str, Any]) -> None:
     """Podpis sekcji wyników: którą sesję prezentuje widok (utworzenie, obrazy, wtyczki z ``manifest.json``)."""
     created = str(manifest.get("created", "")).replace("T", " ")
     images = manifest_image_names(manifest)
-    shown = ", ".join(images[:SESSION_CAPTION_IMAGES]) + ("…" if len(images) > SESSION_CAPTION_IMAGES else "")
     plugins = ", ".join(plugin_label(manifest_plugin_key(plugin)) for plugin in manifest["plugins"])
-    st.caption(f"Bieżąca sesja z {created} · obrazy ({len(images)}): {shown} · algorytmy: {plugins or 'brak'}")
+    st.caption(f"Bieżąca sesja z {created} · obrazy ({len(images)}): {_image_names_text(images)} · algorytmy: {plugins or 'brak'}")
 
 
 def manifest_plugin_key(plugin: Mapping[str, Any]) -> str:
@@ -1702,6 +2015,35 @@ def _logo_import_preview(pending: Sequence[Path]) -> None:
         )
 
 
+def _folder_import_preview(contents: storage_mgr.FolderContents) -> None:
+    images = contents.images
+    st.markdown(
+        f"Folder `{display_path(contents.source)}` → `{display_path(contents.target)}/`: obrazów `{len(images)}`, "
+        "każdy sprowadzany do 512x512 jako kadr środkowy całego obrazu."
+    )
+    if contents.target.exists():
+        st.warning("Folder docelowy już istnieje i zostanie zastąpiony w całości.")
+    skipped = contents.describe_skipped()
+    if skipped:
+        st.caption(f"Pominięto {skipped}.")
+    previews = images[:FOLDER_PREVIEW_IMAGES]
+    for start in range(0, len(previews), FOLDER_PREVIEW_COLUMNS):
+        row = previews[start : start + FOLDER_PREVIEW_COLUMNS]
+        for column, source in zip(st.columns(FOLDER_PREVIEW_COLUMNS), row):
+            with column:
+                cover, description = _region_cover_preview(str(source), source.stat().st_mtime_ns, None)
+                st.image(cover, width="stretch")
+                role_caption(ROLE_IMPORTED, source)
+                st.caption(f"`{description}`")
+    if len(images) > len(previews):
+        st.caption(f"Podgląd {len(previews)} z {len(images)} obrazów.")
+    listed = images[:LISTED_FOLDER_IMAGES_MAX]
+    lines = [f"`{source.name}` → `{display_path(contents.target / source.stem)}.png`" for source in listed]
+    if len(images) > len(listed):
+        lines.append(f"… i {len(images) - len(listed)} kolejnych obrazów")
+    details(lines)
+
+
 def _apply_box_selection(
     field_prefix: str, chart_key: str, preview: image_mgr.Thumbnail, shape: tuple[int, int]
 ) -> None:
@@ -1813,36 +2155,23 @@ def _session_summary(session: str, mtime_ns: int) -> pd.DataFrame:
     return metrics.summarize_results(_session_results(session, mtime_ns))
 
 
-def _cascade_keys(key_prefix: str) -> tuple[str, str, str]:
-    return f"{key_prefix}-cascade-draft", f"{key_prefix}-cascades", f"{key_prefix}-cascade-step"
+def _render_cascade_grid(key_prefix: str, cascades: Sequence[AttackCascade], editable: bool) -> None:
+    for start in range(0, len(cascades), ATTACK_GRID_COLUMNS):
+        row = list(enumerate(cascades))[start : start + ATTACK_GRID_COLUMNS]
+        for column, (index, cascade) in zip(st.columns(ATTACK_GRID_COLUMNS), row):
+            with column:
+                _render_cascade_entry(key_prefix, index, cascade, editable, fill_row=True)
 
 
-def _add_cascade_step(key_prefix: str) -> None:
-    draft_key, _, step_key = _cascade_keys(key_prefix)
-    st.session_state[draft_key] = [*st.session_state[draft_key], st.session_state[step_key]]
-
-
-def _commit_cascade(key_prefix: str) -> None:
-    draft_key, cascades_key, _ = _cascade_keys(key_prefix)
-    st.session_state[cascades_key] = [*st.session_state[cascades_key], st.session_state[draft_key]]
-    st.session_state[draft_key] = []
-
-
-def _reset_cascades(key_prefix: str) -> None:
-    draft_key, cascades_key, _ = _cascade_keys(key_prefix)
-    st.session_state[draft_key] = []
-    st.session_state[cascades_key] = []
-
-
-def _render_cascade_entry(key_prefix: str, index: int, cascade: AttackCascade, editable: bool) -> None:
+def _render_cascade_entry(
+    key_prefix: str, index: int, cascade: AttackCascade, editable: bool, fill_row: bool = False
+) -> None:
     kind = "atak" if len(cascade) == 1 else f"kaskada, {len(cascade)} kroki wykonywane po kolei"
-    with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{index}"):
+    with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{index}", fill_row=fill_row):
         st.markdown(f"**{index + 1}.** {kind}")
         for position, (name, params) in enumerate(cascade):
-            with st.container(horizontal=True, vertical_alignment="center"):
-                st.badge(
-                    f"{position + 1}. {step_chip(name, params)}", color="gray", help=attack_params_help(name, params)
-                )
+            st.badge(f"{position + 1}. {step_chip(name, params)}", color="gray", help=attack_params_help(name, params))
+            with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
                 st.button(
                     "Edytuj",
                     key=f"{key_prefix}-edit-{index}-{position}",
@@ -1853,7 +2182,7 @@ def _render_cascade_entry(key_prefix: str, index: int, cascade: AttackCascade, e
                 )
                 st.button(
                     "Usuń",
-                    key=f"{key_prefix}-remove-{index}-{position}",
+                    key=danger_key(f"{key_prefix}-remove-{index}-{position}"),
                     type="secondary",
                     on_click=_remove_step,
                     args=(key_prefix, index, position),
@@ -1885,7 +2214,7 @@ def _step_editor(target: StepEditorTarget, preview: PreviewSource) -> None:
     position = len(cascade) if target.step is None else target.step
     prior = cascade[:position]
     initial_name, initial_params = cascade[target.step] if target.step is not None else (DEFAULT_EDITOR_ATTACK, {})
-    key = f"{target.prefix}-editor-{target.generation}"
+    key = f"{ATTACK_EDITOR_KEY}-{target.generation}"
     st.caption(f"{_editor_title(target, position)} · podgląd liczony w RAM (attack_mgr.apply_attack), bez zapisu do sesji.")
     names = attack_mgr.attack_names()
     name = st.selectbox("Atak", names, index=names.index(initial_name), key=f"{key}-attack")
@@ -2010,16 +2339,74 @@ def _remove_step(key_prefix: str, cascade: int, step: int) -> None:
 
 
 def _range_defaults(target: RangeTarget) -> tuple[int | float, int | float, int | float]:
-    """Domyślny zakres: cała dziedzina parametru w ``RANGE_DEFAULT_INTERVALS`` krokach (``kernel`` – krok parzysty)."""
-    if not target.is_int:
-        decimals = attack_float_decimals(target.low, target.high)
-        step = max(round((target.high - target.low) / RANGE_DEFAULT_INTERVALS, decimals), 10.0**-decimals)
-        return float(target.low), float(target.high), step
-    low, high = int(target.low), int(target.high)
-    step = max(1, (high - low) // RANGE_DEFAULT_INTERVALS)
+    """Domyślny zakres parametru ataku: ``_default_range``; ``kernel`` – krok parzysty (wartości nieparzyste)."""
+    decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
+    low, high, step = _default_range(target.low, target.high, target.is_int, decimals)
     if target.param in attack_mgr.ODD_PARAMS:
-        step = max(KERNEL_STEP, step // KERNEL_STEP * KERNEL_STEP)
+        step = max(KERNEL_STEP, int(step) // KERNEL_STEP * KERNEL_STEP)
     return low, high, step
+
+
+def _default_range(
+    low: float, high: float, is_int: bool, decimals: int
+) -> tuple[int | float, int | float, int | float]:
+    """Domyślny zakres: cała dziedzina parametru w ``RANGE_DEFAULT_INTERVALS`` krokach."""
+    if not is_int:
+        step = max(round((high - low) / RANGE_DEFAULT_INTERVALS, decimals), 10.0**-decimals)
+        return float(low), float(high), step
+    return int(low), int(high), max(1, (int(high) - int(low)) // RANGE_DEFAULT_INTERVALS)
+
+
+def _range_bounds_inputs(
+    domain: str,
+    low: float,
+    high: float,
+    is_int: bool,
+    decimals: int,
+    defaults: tuple[int | float, int | float, int | float],
+    key_prefix: str,
+) -> str:
+    """Pola ``start``, ``stop``, ``step`` w granicach dziedziny i tekst ``start..stop..step``."""
+    cast = int if is_int else float
+    unit = cast(10.0**-decimals) if decimals else 1
+    bounds = {
+        "start": (cast(low), cast(high)),
+        "stop": (cast(low), cast(high)),
+        "step": (unit, max(cast(high - low), unit)),
+    }
+    domain_help = f"Dziedzina {domain}: {format_value(cast(low))} … {format_value(cast(high))}."
+    values: list[int | float] = []
+    for column, name, default in zip(st.columns(len(RANGE_BOUNDS)), RANGE_BOUNDS, defaults, strict=True):
+        minimum, maximum = bounds[name]
+        key = f"{key_prefix}-{name}"
+        _seed(key, cast(default))
+        with column:
+            value = st.number_input(
+                name,
+                min_value=minimum,
+                max_value=maximum,
+                step=unit,
+                format=None if is_int else f"%.{decimals}f",
+                help=f"{RANGE_BOUND_HELP[name]} {domain_help}",
+                key=key,
+            )
+        values.append(value)
+    return _range_text(values, is_int, decimals)
+
+
+def _range_text(values: Sequence[int | float], is_int: bool, decimals: int) -> str:
+    """Tekst zakresu ``start..stop..step`` w składni ``02_ARCHITECTURE.md`` §2 (``float`` z ``decimals`` miejscami)."""
+    if is_int:
+        return engine.RANGE_SEPARATOR.join(str(int(value)) for value in values)
+    return engine.RANGE_SEPARATOR.join(f"{round(float(value), decimals):.{decimals}f}" for value in values)
+
+
+def _stored_range_text(
+    key_prefix: str, is_int: bool, decimals: int, defaults: tuple[int | float, int | float, int | float]
+) -> str:
+    """Tekst zakresu z wartości pól ``start``, ``stop``, ``step`` w stanie (odpowiednik ``_range_bounds_inputs``)."""
+    values = [_stored(f"{key_prefix}-{name}", default) for name, default in zip(RANGE_BOUNDS, defaults, strict=True)]
+    return _range_text(values, is_int, decimals)
 
 
 @st.cache_data(show_spinner=False, max_entries=ATTACK_PREVIEW_CACHE_ENTRIES)
@@ -2068,6 +2455,127 @@ def _state_params(info: engine.PluginInfo, key_prefix: str) -> dict[str, Any]:
     }
 
 
+def _seed(key: str, default: Any) -> None:
+    """Wartość początkowa kontrolki wpisana do stanu przed jej utworzeniem; kontrolka powstaje bez ``value``/``index``.
+
+    Streamlit 1.67 ostrzega, gdy kontrolka ma wartość domyślną i jednocześnie wartość ustawioną
+    przez Session State API. Klucz konfiguracji wspólnej (``config-*``) trafia do rejestru
+    utrwalanego przez ``persist_configuration``.
+    """
+    if key not in st.session_state:
+        st.session_state[key] = default
+    if key.startswith(f"{CONFIG_PREFIX}-"):
+        st.session_state.setdefault(CONFIG_REGISTRY_KEY, set()).add(key)
+
+
+def _stored(key: str, default: Any) -> Any:
+    return st.session_state.get(key, default)
+
+
+def _forget_keys(prefixes: tuple[str, ...]) -> None:
+    """Usuwa z rejestru i ze stanu klucze konfiguracji wspólnej o podanych prefiksach (np. kontrolki usuniętego wpisu)."""
+    registry: set[str] = st.session_state.get(CONFIG_REGISTRY_KEY, set())
+    for key in [key for key in registry if key.startswith(prefixes)]:
+        registry.discard(key)
+        st.session_state.pop(key, None)
+
+
+def _target_choice(
+    label: str, targets: Mapping[str, Any], key: str, format_func: Callable[[str], str], help_text: str | None = None
+) -> str:
+    """Lista wyboru parametru zakresu; wybór, którego już nie ma (zmiana listy), wraca do pierwszej pozycji."""
+    if st.session_state.get(key) not in targets:
+        st.session_state.pop(key, None)
+    _seed(key, next(iter(targets)))
+    return st.selectbox(label, list(targets), format_func=format_func, help=help_text, key=key)
+
+
+def _plugin_range_key(entry_id: int) -> str:
+    return f"{CONFIG_PLUGIN_RANGE_KEY}-{entry_id}"
+
+
+def _plugin_range_domain(spec: Mapping[str, Any]) -> tuple[bool, int, tuple[int | float, int | float, int | float]]:
+    """Typ, liczba miejsc po przecinku i domyślny zakres (cała dziedzina) parametru wtyczki."""
+    is_int = spec["type"] == "int"
+    decimals = 0 if is_int else FLOAT_DECIMALS
+    return is_int, decimals, _default_range(spec["min"], spec["max"], is_int, decimals)
+
+
+def _state_plugin_range_target(
+    entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]
+) -> PluginRangeTarget | None:
+    if not _stored(f"{CONFIG_PLUGIN_RANGE_KEY}-enabled", False):
+        return None
+    targets = {target.key: target for target in plugin_range_targets(entries, plugins)}
+    if not targets:
+        return None
+    return targets.get(_stored(f"{CONFIG_PLUGIN_RANGE_KEY}-target", ""), next(iter(targets.values())))
+
+
+def _state_plugin_requests(plugins: Mapping[str, engine.PluginInfo]) -> list[PluginRequest]:
+    """Żądania wtyczek konfiguracji wspólnej ze stanu, z tekstem zakresu w miejscu parametru objętego zakresem."""
+    entries = [entry for entry in queue_entries(CONFIG_PREFIX) if entry.plugin in plugins]
+    target = _state_plugin_range_target(entries, plugins)
+    requests: list[PluginRequest] = []
+    for entry in entries:
+        info = plugins[entry.plugin]
+        params = _state_params(info, _entry_key_prefix(CONFIG_PREFIX, entry))
+        if target is not None and target.entry_id == entry.entry_id:
+            is_int, decimals, defaults = _plugin_range_domain(info.config["params"][target.param])
+            bounds_key = f"{_plugin_range_key(entry.entry_id)}-{info.key}-{target.param}"
+            params[target.param] = _stored_range_text(bounds_key, is_int, decimals, defaults)
+        requests.append((entry.plugin, params))
+    return requests
+
+
+def _state_attacks() -> list[AttackCascade]:
+    """Kaskady konfiguracji wspólnej ze stanu, z tekstem zakresu w miejscu parametru objętego zakresem."""
+    cascades = [list(cascade) for cascade in st.session_state.setdefault(SHARED_ATTACK_LIST_KEY, default_attacks())]
+    if not _stored(f"{CONFIG_ATTACK_RANGE_KEY}-enabled", False):
+        return cascades
+    targets = {target.label: target for target in attack_range_targets(cascades)}
+    if not targets:
+        return cascades
+    target = targets.get(_stored(f"{CONFIG_ATTACK_RANGE_KEY}-target", ""), next(iter(targets.values())))
+    decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
+    text = _stored_range_text(f"{CONFIG_ATTACK_RANGE_KEY}-{target.key}", target.is_int, decimals, _range_defaults(target))
+    return with_attack_range(cascades, target, text)
+
+
+def _configuration_lines(lines: Sequence[tuple[str, str]]) -> None:
+    st.markdown("\n".join(f"- {label}: {value}" for label, value in lines))
+
+
+def _configuration_plugins(requests: Sequence[PluginRequest]) -> None:
+    st.markdown(f"**Algorytmy ({len(requests)})**")
+    if not requests:
+        st.caption("Brak algorytmów.")
+    for number, (key, params) in enumerate(requests, start=1):
+        badge_row([(f"#{number}", "gray"), *plugin_badges(key, params)])
+
+
+def _configuration_attacks(cascades: Sequence[AttackCascade]) -> None:
+    """Chipy wariantu ``none`` (wykonywany zawsze) i każdej kaskady listy."""
+    st.markdown(f"**Ataki i kaskady ({len(cascades)} + {metrics.NO_ATTACK})**")
+    badge_row([attack_chip(cascade) for cascade in [[], *cascades]])
+
+
+def _folder_text(folder: Path | None) -> str:
+    if folder is None:
+        return MISSING_VALUE
+    return f"`{display_path(folder)}` ({len(image_files(folder))} obrazów)"
+
+
+def _payload_text(payload: PayloadSettings, logo: Path) -> str:
+    source = f"seed `{payload.seed}`" if payload.mode == engine.PAYLOAD_RANDOM else f"logo `{display_path(logo)}`"
+    return f"profil `{payload.profile}` · tryb `{payload.mode}` · {source}"
+
+
+def _image_names_text(names: Sequence[str]) -> str:
+    shown = ", ".join(names[:SESSION_CAPTION_IMAGES])
+    return shown + ("…" if len(names) > SESSION_CAPTION_IMAGES else "")
+
+
 def _duplicate_groups(requests: Sequence[PluginRequest]) -> list[list[int]]:
     """Numery (od 1) wpisów o tej samej wtyczce i identycznych ``params``; grupy co najmniej dwóch wpisów."""
     groups: dict[str, list[int]] = {}
@@ -2101,6 +2609,7 @@ def _remove_queue_entry(key_prefix: str, entry_id: int) -> None:
     st.session_state[_queue_key(key_prefix)] = [
         entry for entry in queue_entries(key_prefix) if entry.entry_id != entry_id
     ]
+    _forget_keys((f"{key_prefix}-{entry_id}-", f"{_plugin_range_key(entry_id)}-"))
 
 
 @st.cache_resource(show_spinner=False)

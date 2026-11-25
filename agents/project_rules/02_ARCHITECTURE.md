@@ -17,19 +17,19 @@ CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują j
 
 | Funkcja | Wejście | Wyjście |
 |---|---|---|
-| `embed()` | obraz lub folder, profil, tryb ładunku, kolejka wtyczek z `params` | przeniesienie sesji (§3), `0_cover/`, `1_embedded/`, nowy `manifest.json` |
+| `embed()` | obraz lub folder, profil, tryb ładunku, lista algorytmów (wtyczek) z `params` | przeniesienie sesji (§3), `0_cover/`, `1_embedded/`, nowy `manifest.json` |
 | `attack()` | wszystkie pliki z `1_embedded/` bieżącej sesji; lista ataków | `2_attacked/` |
 | `extract()` | wszystkie pliki z `1_embedded/` (jako `none`) i `2_attacked/` | `3_extracted/` (odzyskane logo) |
 | `evaluate()` | `manifest.json` i katalogi etapów | wiersze w `results.csv` |
-| `run()` | jeden obraz, kolejka wtyczek, lista ataków | pełny potok (po przeniesieniu sesji) |
-| `benchmark()` | folder obrazów, kolejka wtyczek, lista ataków | pełny potok dla każdej kombinacji (po przeniesieniu sesji) |
+| `run()` | jeden obraz, lista algorytmów, lista ataków | pełny potok (po przeniesieniu sesji) |
+| `benchmark()` | folder obrazów, lista algorytmów, lista ataków | pełny potok dla każdej kombinacji (po przeniesieniu sesji) |
 | `attack_file()` | plik własny, lista ataków, folder wyjściowy | pliki `<plik>__<atak>-<ha>.png` w folderze wyjściowym; `current/` bez zmian |
 | `extract_file()` | plik własny, wtyczka z `params`, profil, nośnik (dla `is_blind=False`), opcjonalne logo wzorcowe, folder wyjściowy | odzyskany znak `<plik>__<wtyczka>-<hp>.png` w folderze wyjściowym, BER i NCC (puste bez logo wzorcowego); `current/` bez zmian |
 
 * Etap przetwarza zawsze cały katalog etapu poprzedniego, więc po `benchmark()` można osobno uruchomić `attack` z nowym atakiem i `extract`.
 * `extract()` kończy się wywołaniem `evaluate()`, więc pełny potok to trzy komendy użytkownika: `embed`, `attack` (opcjonalnie), `extract`.
 * `extract()` bierze wtyczkę, `params`, ładunek odniesienia i obraz referencyjny (dla `is_blind=False`, z `0_cover/`) z `manifest.json`.
-* **Gałęzie wtyczek:** kolejka wtyczek to niezależne gałęzie jednego nośnika. Każda wtyczka (każdy wariant `params`) osadza znak w tym samym obrazie z `0_cover/`, nigdy w wyniku poprzedniej wtyczki – bez łączenia szeregowego. Gałąź to plik `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/`.
+* **Gałęzie wtyczek:** algorytmy dodane do analizy to niezależne gałęzie jednego nośnika. Każda wtyczka (każdy wariant `params`) osadza znak w tym samym obrazie z `0_cover/`, nigdy w wyniku poprzedniej wtyczki – bez łączenia szeregowego. Gałąź to plik `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/`.
 * **Lista ataków:** każdy element to pojedynczy atak albo kaskada. Składnia CLI: `--attack jpeg:quality=50`, kaskada `--attack jpeg:quality=50+gaussian_noise:sigma=5`; opcja powtarzalna. Ataki, parametry i zakresy: `01_PROJECT_ASSUMPTIONS.md` §4.3.
 * **Zakres parametru `start..stop..step`:** wartość parametru liczbowego wtyczki lub ataku może być zakresem, np. `--attack jpeg:quality=30..90..20` (30, 50, 70, 90), `--attack rotation:angle=-10..10..5`, `--plugin dct:quant_scale=0.5..1.5..0.25`.
   * Wartości `start + k·step` dla `k = 0, 1, …`, dopóki nie przekraczają `stop`; `stop` należy do zakresu, gdy jest osiągalny (wartości włącznie). Wymagane `step > 0` i `start ≤ stop`.
@@ -48,7 +48,7 @@ Stan aplikacji to wyłącznie pliki w `workspace/`.
 workspace/
 ├── datasets/            # zbiory obrazów nośnych (classic/, <nazwa>/)
 ├── payloads/            # pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
-├── uploads/             # obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG)
+├── uploads/             # obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG); foldery jako uploads/<nazwa>/
 ├── plugins/             # wtyczki użytkownika <klucz>_plugin.py przyjęte po test_plugin.py (plugin.md §7)
 ├── current/             # bieżąca sesja
 │   ├── manifest.json
@@ -71,7 +71,7 @@ workspace/
 4. **Przywrócenie** do `current/`: `previous` – zamiana miejscami `current/` i `previous/` (przywrócenie jest odwracalne); `saved/<nazwa>` – przeniesienie `current/` do `previous/` (reguła 1), potem kopia `saved/<nazwa>/` do `current/`; sesja zapisana pozostaje bez zmian.
 5. **Eksport** kopiuje slot (`current`, `previous` albo nazwa sesji zapisanej) do wskazanego folderu jako katalog `<slot>/` albo archiwum `<slot>.zip`; istniejący cel → błąd, bez nadpisywania.
 6. **Czyszczenie** (`storage_mgr.clear_session()`) przenosi `current/` do `previous/` jak nowa analiza (reguła 1) i zostawia pusty `current/`; przywrócenie `previous` cofa czyszczenie, a `saved/` pozostaje bez zmian (decyzja użytkownika 2026-11-23). Usuwanie sesji zapisanej odbywa się osobno, po nazwie.
-7. **Import plików z dysku** (`import`, okna Eksploratora w GUI): plik jest weryfikowany (rozszerzenie z listy obsługiwanych formatów `IMAGE_EXTENSIONS`, poprawne dekodowanie; inaczej `ValueError` i brak zapisu). Plik zastępczy dostawcy chmury, którego zawartość nie została pobrana (np. zdjęcie z telefonu przez Phone Link), daje `ValueError` z osobnym komunikatem „zawartość nie jest dostępna lokalnie” (atrybuty Windows OFFLINE / RECALL albo same zera po odczycie). Obraz jest sprowadzany do 512x512 regułą z `01_PROJECT_ASSUMPTIONS.md` §2 – dla całego obrazu albo dla wskazanego obszaru (`storage_mgr.import_files(…, regions=…)`, jeden obszar na plik) – i zapisywany jako `uploads/<nazwa>.png`; logo (`import --logo`) trafia do `payloads/<nazwa>.png` bez zmiany rozmiaru (dopasowanie do profilu wykonuje `payload_mgr`). Plik o tej samej nazwie jest nadpisywany. `uploads/` nie jest sesją i nie jest czyszczony automatycznie.
+7. **Import plików z dysku** (`import`, okna Eksploratora w GUI): plik jest weryfikowany (rozszerzenie z listy obsługiwanych formatów `IMAGE_EXTENSIONS`, poprawne dekodowanie; inaczej `ValueError` i brak zapisu). Plik zastępczy dostawcy chmury, którego zawartość nie została pobrana (np. zdjęcie z telefonu przez Phone Link), daje `ValueError` z osobnym komunikatem „zawartość nie jest dostępna lokalnie” (atrybuty Windows OFFLINE / RECALL albo same zera po odczycie). Obraz jest sprowadzany do 512x512 regułą z `01_PROJECT_ASSUMPTIONS.md` §2 – dla całego obrazu albo dla wskazanego obszaru (`storage_mgr.import_files(…, regions=…)`, jeden obszar na plik) – i zapisywany jako `uploads/<nazwa>.png`; logo (`import --logo`) trafia do `payloads/<nazwa>.png` bez zmiany rozmiaru (dopasowanie do profilu wykonuje `payload_mgr`). Plik o tej samej nazwie jest nadpisywany. **Folder** (`import <folder>`, przycisk „Wczytaj folder…” w GUI) jest zbiorem do analizy zbiorczej: `storage_mgr.import_folder()` sprowadza każdy obraz leżący bezpośrednio w folderze do 512x512 (cały obraz, bez obszaru) i zapisuje go w `uploads/<nazwa_folderu>/`; podfoldery i pliki o rozszerzeniach spoza `IMAGE_EXTENSIONS` są pomijane i wymienione w wyniku. Obrazy trafiają najpierw do katalogu tymczasowego w `uploads/`, a `uploads/<nazwa_folderu>/` jest zastępowany w całości dopiero po weryfikacji wszystkich obrazów, więc obraz, którego nie da się odczytać, przerywa import bez zapisu i bez zmiany wcześniej wczytanego folderu o tej samej nazwie. Folder bez obrazów → `ValueError`. `uploads/` nie jest sesją i nie jest czyszczony automatycznie.
 8. **Nazwy plików:** `<obraz>__<wtyczka>-<hp>.png` w `1_embedded/` oraz `<obraz>__<wtyczka>-<hp>__<atak>-<ha>.png` w `2_attacked/` i `3_extracted/`, gdzie `<hp>` i `<ha>` to pierwsze 6 znaków SHA-1 z JSON parametrów (klucze posortowane), a `<atak>` to nazwy połączone znakiem `+`. Ta sama wtyczka z różną siłą i ten sam atak z różnymi parametrami nie kolidują.
 9. **Wtyczki użytkownika** (`import --plugin`, przycisk „Załaduj swój algorytm” w `Home`): `engine.install_plugin()` uruchamia `test_plugin.py` w osobnym procesie z limitem czasu (`plugin.md` §7); wtyczka zaliczona jest kopiowana do `workspace/plugins/<klucz>_plugin.py`, niezaliczona nie jest zapisywana. Silnik wykrywa ją obok wtyczek bazowych (klucz wtyczki bazowej ma pierwszeństwo, duplikat trafia do `app_errors.jsonl`), a `manifest.json` zapisuje ścieżkę `workspace/plugins/…`. Plik o tym samym kluczu zastępuje wtyczkę; `engine.remove_plugin()` usuwa kopię. `plugins/` nie jest sesją: przeniesienie `current/` do `previous/` i zapis sesji go nie dotyczą, więc sesja zapisana z wtyczką użytkownika zachowuje wyniki, ale jej etapy można wykonać ponownie tylko póki wtyczka jest wczytana.
 
@@ -116,7 +116,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 | Embedding | `embedding.py` | `embed`, `import`, `logo` | `engine.embed()`; `storage_mgr.import_files()`; `storage_mgr.prepare_logo()` |
 | Attack | `attack.py` | `attack`, `attack --file … --output …` | `engine.attack()`; `engine.attack_file()` |
 | Extraction | `extraction.py` | `extract`, `extract --file … --output …`, `report --pdf` | `engine.extract()`; `engine.extract_file()`; `report_mgr.export_pdf()` |
-| Lab | `lab.py` | `run` | `engine.run()` – analiza pojedyncza z kolejką algorytmów |
+| Lab | `lab.py` | `run` | `engine.run()` – analiza pojedyncza z listą algorytmów |
 | Analysis | `analysis.py` | `benchmark`, `report`, `report --pdf` | `engine.benchmark()` – analiza statystyczna; raport zbiorczy, scenariusze i wykresy z `results.csv`; `report_mgr.export_pdf()` |
 | Session | `session.py` | `session status`, `session save`, `session restore`, `session export`, `session delete`, `session clear`, `session list` | `storage_mgr.session_slots()` (stan slotów), `save_session()`, `restore_session()`, `export_session()`, `delete_saved_session()`, `clear_session()` |
 

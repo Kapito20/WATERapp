@@ -3,7 +3,8 @@
 Uruchomienie z korzenia repozytorium: ``python -m streamlit run gui/app.py``. Układ według
 ``agents/prompts/gui.md`` §5, zakładki i odpowiadające im komendy CLI według
 ``02_ARCHITECTURE.md`` §4. Znacznik sesji pokazuje wyłącznie zawartość plików sesji;
-szczegółowy opis protokołu, progów i komend jest wyłącznie w oknie „Pomoc”.
+szczegółowy opis protokołu, progów i komend jest wyłącznie w oknie „Pomoc”. Przed każdym
+widokiem utrwalana jest konfiguracja wspólna zakładek (W23, ``ui.persist_configuration``).
 """
 
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from pathlib import Path
 import streamlit as st
 
 from core import attack_mgr, image_mgr, metrics, payload_mgr, storage_mgr
+from gui import views as ui
 
 THEME_STYLESHEET: Path = Path(__file__).parent / "theme.css"
 CLI_PREFIX: str = "python -m cli.cli_app"
@@ -55,6 +57,7 @@ TABS: tuple[Tab, ...] = (
             "embed <obraz|folder> --plugin <klucz>[:param=wartość,...] --profile A --payload logo --logo <plik>",
             "embed <obraz|folder> --plugin <klucz> --plugin <klucz> --profile B --payload random --seed 42",
             "import <plik>... [--logo]",
+            "import <folder>",
         ),
         shows_plugin_syntax=True,
     ),
@@ -95,6 +98,7 @@ TABS: tuple[Tab, ...] = (
         "Analysis",
         ":material/monitoring:",
         (
+            "import <folder>",
             "benchmark <folder> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
             "--profile A --payload random --seed 42",
             "report [--session <previous|nazwa>]",
@@ -187,6 +191,7 @@ def main() -> None:
     with help_column.popover("Pomoc", icon=":material/help:"):
         render_help(current_tab)
 
+    ui.persist_configuration(current_tab.title)
     current_page.run()
     marker.page_link(pages[SESSION_TAB_TITLE], label=session_marker())
 

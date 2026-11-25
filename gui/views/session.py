@@ -124,7 +124,9 @@ def _render_delete(saved: Sequence[str]) -> None:
     confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji", key=DELETE_CONFIRM_KEY)
     with st.form("session-delete-form", border=False):
         ready = ui.action_ready([] if confirmed else ["potwierdzenia usunięcia"])
-        submitted = st.form_submit_button("Usuń sesję", type="primary", width="stretch", disabled=not ready)
+        submitted = st.form_submit_button(
+            "Usuń sesję", key=ui.danger_key("session-delete"), type="primary", width="stretch", disabled=not ready
+        )
     if submitted:
         with ui.input_errors():
             storage_mgr.delete_saved_session(name)

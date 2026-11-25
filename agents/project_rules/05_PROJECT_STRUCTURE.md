@@ -76,14 +76,14 @@ WATERapp/
 │       ├── embedding.py         # Etap embed
 │       ├── attack.py            # Etap attack i ataki na pliku własnym
 │       ├── extraction.py        # Etap extract + metryki
-│       ├── lab.py               # Analiza pojedyncza z kolejką algorytmów
+│       ├── lab.py               # Analiza pojedyncza z listą algorytmów
 │       ├── analysis.py          # Analiza statystyczna, raport zbiorczy i wykresy
 │       └── session.py           # Sloty sesji: stan, zapis, przywracanie, eksport, usuwanie, czyszczenie
 │
 ├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
 │   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
 │   ├── payloads/                # Pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
-│   ├── uploads/                 # Obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG)
+│   ├── uploads/                 # Obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG); foldery jako uploads/<nazwa>/
 │   ├── plugins/                 # Wtyczki użytkownika <klucz>_plugin.py przyjęte po test_plugin.py
 │   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
 │   ├── previous/                # Jedna poprzednia sesja (przeniesiona automatycznie przy nowej analizie)

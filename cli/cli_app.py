@@ -96,6 +96,10 @@ PREVIEW_GLYPHS: dict[tuple[bool, bool], str] = {
     (True, True): "█",
 }
 SLOT_HELP = "Slot sesji: current, previous albo nazwa sesji z workspace/saved/."
+IMPORT_FILES_HELP: str = (
+    "Pliki obrazów z dysku albo jeden folder obrazów (kopia do workspace/uploads/<nazwa>/ jako zbiór analizy "
+    "zbiorczej; podfoldery pomijane). Z --plugin: pliki <klucz>_plugin.py."
+)
 PLUGIN_IMPORT_HELP: str = (
     "Pliki wtyczek <klucz>_plugin.py: testy test_plugin.py w osobnym procesie, po zaliczeniu kopia do "
     "workspace/plugins/ (plugin.md §7)."
@@ -314,12 +318,17 @@ def report_command(
 
 @app.command("import")
 def import_command(
-    files: Annotated[list[Path], typer.Argument(help="Pliki obrazów z dysku (z --plugin: pliki <klucz>_plugin.py).")],
+    files: Annotated[list[Path], typer.Argument(help=IMPORT_FILES_HELP)],
     logo: Annotated[bool, typer.Option("--logo", help="Pliki logo: do workspace/payloads/ bez zmiany rozmiaru.")] = False,
     region: Annotated[str | None, typer.Option("--region", help=REGION_HELP)] = None,
     plugin: Annotated[bool, typer.Option("--plugin", help=PLUGIN_IMPORT_HELP)] = False,
 ) -> None:
-    """Wczytuje pliki z dysku: obrazy do workspace/uploads/ (reguła 512x512), logo do workspace/payloads/, wtyczki do workspace/plugins/."""
+    """Wczytuje pliki z dysku: obrazy do workspace/uploads/ (reguła 512x512), folder obrazów do workspace/uploads/<nazwa>/, logo do workspace/payloads/, wtyczki do workspace/plugins/."""
+    if any(path.is_dir() for path in files):
+        if len(files) != 1 or logo or region is not None or plugin:
+            raise typer.BadParameter("Folder wczytuje się jako jedyny argument, bez --logo, --region i --plugin.")
+        _import_folder(files[0])
+        return
     if plugin:
         if logo or region is not None:
             raise typer.BadParameter("Opcja --plugin wyklucza --logo i --region.")
@@ -653,6 +662,16 @@ def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() == "true"
     return bool(value)
+
+
+def _import_folder(folder: Path) -> None:
+    """Folder obrazów jako zbiór ``workspace/uploads/<nazwa>/`` z paskiem postępu i listą pominięć."""
+    with _user_errors(), _progress_bar(f"Wczytywanie folderu {folder.name}") as on_progress:
+        imported = storage_mgr.import_folder(folder, on_progress=on_progress)
+    console.print(f"Wczytano folder {imported.contents.source} → {imported.target}: {imported.describe()}")
+    skipped = imported.contents.describe_skipped()
+    if skipped:
+        console.print(f"[yellow]Pominięto[/yellow] {skipped}")
 
 
 def _import_plugins(files: Sequence[Path]) -> None:
