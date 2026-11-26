@@ -124,17 +124,15 @@ def _render_session_controls() -> bool:
             ]
         )
         st.caption("Wtyczki z params i profil pochodzą z manifestu sesji; wtyczki nieślepe otrzymują obraz oryginalny.")
-        with st.form("extraction-form", border=False):
-            ready = ui.action_ready([] if embedded else ["obrazów ze znakiem w bieżącej sesji (zakładka Embedding)"])
-            submitted = st.form_submit_button(
-                "Wyodrębnij i oceń",
-                type="primary",
-                width="stretch",
-                disabled=not ready,
-                on_click=ui.collapse_panel,
-                args=(PANEL_KEY,),
-            )
-    return submitted
+    ready = ui.action_ready([] if embedded else ["obrazów ze znakiem w bieżącej sesji (zakładka Embedding)"])
+    return st.button(
+        "Wyodrębnij i oceń",
+        type="primary",
+        width="stretch",
+        disabled=not ready,
+        on_click=ui.collapse_panel,
+        args=(PANEL_KEY,),
+    )
 
 
 def _run_session_extraction() -> None:
@@ -183,8 +181,9 @@ def _render_session_results() -> None:
 def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[dict[str, Any]]:
     plugins = list(dict.fromkeys(results["plugin"]))
     attacks = list(dict.fromkeys(results["attack"]))
+    multi_image = len(ui.manifest_image_names(manifest)) > 1
     with ui.tile(ui.TILE_NEUTRAL, "extraction-filter"):
-        plugin_column, attack_column, image_column = st.columns(3)
+        plugin_column, attack_column, *image_column = st.columns(3 if multi_image else 2)
         with plugin_column:
             chosen_plugins = st.multiselect(
                 "Algorytmy",
@@ -197,10 +196,11 @@ def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[d
             chosen_attacks = st.multiselect(
                 "Ataki", attacks, default=attacks, key=ui.options_key(FILTER_ATTACKS_KEY, attacks)
             )
-        with image_column:
-            image_name = ui.preview_image_name(manifest, key=FILTER_IMAGE_KEY, label="Obraz")
+        if multi_image:
+            with image_column[0]:
+                image_name = ui.preview_image_name(manifest, key=FILTER_IMAGE_KEY, label="Obraz")
     mask = results["plugin"].isin(chosen_plugins) & results["attack"].isin(chosen_attacks)
-    if len(ui.manifest_image_names(manifest)) > 1:
+    if multi_image:
         mask &= results["image"] == image_name
     return results[mask].to_dict(orient="records")
 
@@ -263,8 +263,7 @@ def _render_own_file_controls() -> OwnFileRequest | None:
         logo, output = _render_own_output_step(profile)
 
     with st.form("extraction-own-form", border=False):
-        _, params_column, _ = st.columns(3)
-        with params_column, ui.tile(ui.TILE_INPUT, "extraction-own-params"):
+        with ui.tile(ui.TILE_INPUT, "extraction-own-params"):
             st.markdown(f"**{ui.plugin_title(info)}**")
             if not info.config["params"]:
                 st.caption("Wtyczka nie ma hiperparametrów.")

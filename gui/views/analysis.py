@@ -670,7 +670,8 @@ def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mg
                 key=METRIC_KEY,
                 help="Oś Y kafelków odporności na atak, degradacji obrazu po ataku i przebiegu parametru ataku.",
             )
-        series_column, attack_column, image_column = st.columns(3)
+        multi_image = len(images) > 1
+        series_column, attack_column, *image_column = st.columns(3 if multi_image else 2)
         with series_column:
             series = st.multiselect(
                 "Algorytmy",
@@ -688,16 +689,15 @@ def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mg
                 key=ui.options_key(CHART_ATTACKS_KEY, attack_options),
                 help=f"Nazwy ataków (kaskada – nazwa z +) na wykresach; wariant {metrics.NO_ATTACK} pozostaje zawsze.",
             )
-        with image_column:
-            image = _mark_image_control(images)
+        image = images[0] if images else None
+        if multi_image:
+            with image_column[0]:
+                image = _mark_image_control(images)
     return ChartSelection(view, tuple(series), tuple(attacks), metric, image)
 
 
-def _mark_image_control(images: Sequence[str]) -> str | None:
-    """Obraz macierzy znaków odzyskanych; lista wyboru tylko przy wielu obrazach sesji."""
-    if len(images) <= 1:
-        st.caption(f"Obraz macierzy znaków: {images[0] if images else ui.MISSING_VALUE}")
-        return images[0] if images else None
+def _mark_image_control(images: Sequence[str]) -> str:
+    """Obraz macierzy znaków odzyskanych – lista wyboru sesji wieloobrazowej (trzecia kolumna filtrów)."""
     if st.session_state.get(CHART_IMAGE_KEY) not in images:
         st.session_state.pop(CHART_IMAGE_KEY, None)
     return st.selectbox(
@@ -1072,19 +1072,26 @@ def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: Ch
     images = list(dict.fromkeys(frame[report_mgr.IMAGE_COLUMN]))
     image = context.image if context.image in images else images[0]
     rows = frame[frame[report_mgr.IMAGE_COLUMN] == image]
-    _reference_mark_row(context.session, image)
+    grid_columns = _mark_grid_columns(rows)
+    _reference_mark_row(context.session, image, grid_columns)
     for series, points in rows.groupby(SERIES_COLUMN, sort=False):
         ui.badge_row([(str(series), "blue")])
         records = points.sort_values("attack", key=report_mgr.attack_rank, kind="stable").to_dict("records")
-        for start in range(0, len(records), MARK_GRID_COLUMNS):
-            for column, row in zip(st.columns(MARK_GRID_COLUMNS), records[start : start + MARK_GRID_COLUMNS]):
+        for start in range(0, len(records), grid_columns):
+            for column, row in zip(st.columns(grid_columns), records[start : start + grid_columns]):
                 with column:
                     _recovered_mark_cell(context.session, row)
 
 
-def _reference_mark_row(session: Path, image: str) -> None:
-    """Znak wzorcowy obrazu (``ui.reference_mark``) w pierwszej komórce siatki."""
-    with st.columns(MARK_GRID_COLUMNS)[0]:
+def _mark_grid_columns(rows: pd.DataFrame) -> int:
+    """Liczba kolumn siatki znaków: najwięcej wariantów ataku jednego algorytmu, najwyżej ``MARK_GRID_COLUMNS``."""
+    variants = rows.groupby(SERIES_COLUMN, sort=False).size()
+    return min(MARK_GRID_COLUMNS, max(1, int(variants.max()) if not variants.empty else 1))
+
+
+def _reference_mark_row(session: Path, image: str, grid_columns: int) -> None:
+    """Znak wzorcowy obrazu (``ui.reference_mark``) w pierwszej komórce siatki o ``grid_columns`` kolumnach."""
+    with st.columns(grid_columns)[0]:
         try:
             mark, source = ui.reference_mark(storage_mgr.read_manifest(session), image)
         except (OSError, ValueError, KeyError):

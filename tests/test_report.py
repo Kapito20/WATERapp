@@ -778,7 +778,7 @@ def test_geometric_note_names_geometric_attacks_also_inside_cascades() -> None:
 
     assert report_mgr.geometric_note(["jpeg", "gaussian_noise", "jpeg+median"]) == ""
     assert "(rotation, cropping)" in note
-    assert "03_TOOLS_AND_ENV.md §3.1" in note
+    assert ".md" not in note and "§" not in note
 
 
 def test_thresholds_and_random_guess_label_come_from_metrics_constants() -> None:

@@ -1361,8 +1361,6 @@ REJECTED_PLUGINS: dict[str, tuple[str, dict[str, str], str]] = {
         {"np.random.default_rng(self.seed).permutation(BLOCK_COUNT)": "np.random.permutation(BLOCK_COUNT)"},
         "Losowość wyłącznie",
     ),
-    "builtin_key": ("dct", {}, "Klucz różny od kluczy wtyczek bazowych"),
-    "builtin_name": (TEMPLATE_KEY, {'"name": "QIM"': '"name": "dct"'}, "name różne"),
     "unknown_profile": (TEMPLATE_KEY, {'["Profile_A", "Profile_B"]': '["Profile_A", "Profile_X"]'}, "supported_profiles"),
     "float_output": (
         TEMPLATE_KEY,
@@ -1737,12 +1735,56 @@ def test_install_plugin_with_same_key_updates_user_plugin(tmp_path: Path) -> Non
     assert engine.discover_plugins(workspace)[TEMPLATE_KEY].default_params()["delta"] == 15.0
 
     updated = _user_plugin_file(
-        tmp_path / "second", replacements={'"default": 15.0': '"default": 9.5', "delta: float = 15.0": "delta: float = 9.5"}
+        tmp_path / "second",
+        replacements={
+            '"name": "QIM"': '"name": "DCT"',
+            '"default": 15.0': '"default": 9.5',
+            "delta: float = 15.0": "delta: float = 9.5",
+        },
     )
     report = engine.install_plugin(updated, workspace)
 
     assert report.passed
     assert engine.discover_plugins(workspace)[TEMPLATE_KEY].default_params()["delta"] == 9.5
+    assert report_mgr.plugin_name(TEMPLATE_KEY, workspace) == f"DCT ({TEMPLATE_KEY})"
+
+
+def test_install_plugin_resolves_builtin_key_and_name_conflicts(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    first_source = _user_plugin_file(tmp_path / "first", "dct", {'"name": "QIM"': '"name": "dct"'})
+    second_source = _user_plugin_file(tmp_path / "second", "dct", {'"name": "QIM"': '"name": "DCT"'})
+
+    first = engine.install_plugin(first_source, workspace)
+    second = engine.install_plugin(second_source, workspace)
+    discovered = engine.discover_plugins(workspace)
+    pipeline = engine.run(EXAMPLE_IMAGE, [first.key], ENGINE_ATTACKS, workspace=workspace)
+
+    assert first.passed and first.key == "dct_2"
+    assert first.installed == storage_mgr.plugins_dir(workspace) / "dct_2_plugin.py"
+    assert any("dct_2" in warning for warning in first.warnings)
+    assert any("dct (dct_2)" in warning for warning in first.warnings)
+    assert second.passed and second.key == "dct_3"
+    assert second.installed == storage_mgr.plugins_dir(workspace) / "dct_3_plugin.py"
+    assert not discovered["dct"].user and discovered["dct"].display_name == "DCT"
+    assert discovered["dct_2"].user and discovered["dct_2"].display_name == "dct (dct_2)"
+    assert discovered["dct_3"].user and discovered["dct_3"].display_name == "DCT (dct_3)"
+    assert report_mgr.plugin_name("dct", workspace) == "DCT"
+    assert report_mgr.plugin_name("dct_2", workspace) == "dct (dct_2)"
+    assert report_mgr.plugin_name("dct_3", workspace) == "DCT (dct_3)"
+    assert not pipeline.errors and list(pipeline.results["attack"]) == ["none", "jpeg"]
+
+
+def test_discover_plugins_disambiguates_duplicate_user_plugin_names(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    _user_plugin_file(storage_mgr.plugins_dir(workspace), "alpha_qim")
+    _user_plugin_file(storage_mgr.plugins_dir(workspace), "beta_qim")
+
+    discovered = engine.discover_plugins(workspace)
+
+    assert discovered["alpha_qim"].display_name == "QIM (alpha_qim)"
+    assert discovered["beta_qim"].display_name == "QIM (beta_qim)"
+    assert report_mgr.plugin_name("alpha_qim", workspace) == "QIM (alpha_qim)"
+    assert report_mgr.plugin_name("beta_qim", workspace) == "QIM (beta_qim)"
 
 
 def test_remove_plugin_deletes_only_user_plugins(tmp_path: Path) -> None:
@@ -1796,7 +1838,7 @@ def test_cli_import_plugin_and_remove(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(engine, "remove_plugin", functools.partial(engine.remove_plugin, workspace=workspace))
     runner = CliRunner()
     accepted = _user_plugin_file(tmp_path / "source")
-    rejected = _user_plugin_file(tmp_path / "bad", "bad_qim", {'"name": "QIM"': '"name": "LSB"'})
+    rejected = _user_plugin_file(tmp_path / "bad", "bad_qim", REJECTED_PLUGINS["print"][1])
 
     imported = runner.invoke(cli_app.app, ["import", "--plugin", str(accepted)])
     refused = runner.invoke(cli_app.app, ["import", "--plugin", str(rejected)])

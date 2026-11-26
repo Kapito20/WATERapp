@@ -154,7 +154,7 @@ def list_plugins(
         config = info.config
         table.add_row(
             key,
-            str(config["name"]),
+            info.display_name,
             PLUGIN_ORIGIN_USER if info.user else PLUGIN_ORIGIN_BUILTIN,
             info.path,
             str(config["domain"]),

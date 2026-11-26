@@ -179,7 +179,10 @@ def render_help(tab: Tab) -> None:
         f"- PSNR `≥ {metrics.PSNR_MIN_DB}` dB, SSIM `≥ {metrics.SSIM_MIN}`, NCC `≥ {metrics.NCC_MIN}`\n"
         f"- BER `≤ {metrics.BER_MAX_ATTACKED}` po ataku, BER `≤ {metrics.BER_MAX_UNATTACKED}` bez ataku "
         f"(`{metrics.NO_ATTACK}`)\n"
-        "- `passed = tak`, gdy spełnione są wszystkie progi naraz."
+        "- `passed = tak`, gdy spełnione są wszystkie progi naraz.\n"
+        f"- Spójność bazowa: wiersz z atakiem może mieć `passed = tak` wyłącznie wtedy, gdy wiersz bazowy "
+        f"`{metrics.NO_ATTACK}` tej samej kombinacji obraz × wtyczka × `params` ma `passed = tak`; "
+        "wtyczkę niezaliczoną bez ataku porównuje się metrykami ciągłymi (BER, NCC)."
     )
     st.markdown(f"**Komendy CLI zakładki {tab.title}**")
     st.code("\n".join(f"{CLI_PREFIX} {command}" for command in tab.cli_commands), language="bash")

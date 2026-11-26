@@ -244,11 +244,12 @@ Przeczytaj `gui.md` §3, §6, §7.1, §7.2, §7.3, §7.4, §7.5, §7.6, §7.7 i 
   * W `Session` (`gui/views/session.py`, `_render_export()`) zestaw przycisk `Wybierz folder…` (`width="stretch"`) bezpośrednio z polem tylko do odczytu `Folder docelowy` (bez rozdzielania przez `st.form`, zachowując uruchomienie `storage_mgr.export_session` wyłącznie w gałęzi `if st.button("Eksportuj sesję"):`).
 Weryfikacja: `pytest tests/` zielony; `check_docs.py` OK; `pre-commit run --all-files` OK; `AppTest` w kopii izolowanej (usunięcie wpisu z kafelka `plugin_queue_tiles`, brak duplikatów na `Home`/`Extraction`/`Analysis`/`Attack`, tryb `Folder` z jednym przyciskiem `Wczytaj folder…`, Szablon 4 bez `TPR@FPR` bez siatki ataków, brak zmian w `workspace/` bez kliknięcia przycisku akcji) i przegląd wizualny; wpis w `logs/dev_journal.md`.
 
-13.6. (Priorytet P2) Szlify spójności UI, drobne rozjazdy specyfikacji i kosmetyka widoków.
-Przeczytaj `gui.md` §4, §5, §6, §7.2, §7.4, §7.5, §7.6, §7.7 i §10. Zmieniaj wyłącznie `gui/app.py`, `gui/views/__init__.py`, `gui/views/embedding.py`, `gui/views/extraction.py`, `gui/views/lab.py`, `gui/views/analysis.py` i `gui/views/session.py`:
-* (1) **Zgodność tekstów UI ze specyfikacją (`gui/app.py`, `gui/views/__init__.py`):**
+13.6. (Priorytet P2) Szlify spójności UI, drobne rozjazdy specyfikacji i kosmetyka widoków. [wykonane]
+Przeczytaj `gui.md` §4, §5, §6, §7.2, §7.4, §7.5, §7.6, §7.7 i §10. Zmieniaj wyłącznie `gui/app.py`, `gui/views/__init__.py`, `gui/views/embedding.py`, `gui/views/extraction.py`, `gui/views/lab.py`, `gui/views/analysis.py`, `gui/views/session.py`, `core/report_mgr.py` i `tests/test_report.py`:
+* (1) **Zgodność tekstów UI ze specyfikacją (`gui/app.py`, `gui/views/__init__.py`, `core/report_mgr.py`):**
   * W `gui/app.py` (`render_help()`, sekcja „Progi kolumny `passed`”) dopisz warunek spójności bazowej z `03_TOOLS_AND_ENV.md` §3.2 (wiersz z atakiem wymaga zaliczonego wiersza bazowego `none`), wymagany przez `gui.md` §5.
   * W `gui/views/__init__.py` usuń wyciek wewnętrznej nazwy dokumentu (`01_PROJECT_ASSUMPTIONS.md §4.3`) ze stałej `CROP_MODE_HELP`.
+  * W `core/report_mgr.py` (`geometric_note()`) usuń wyciek nazwy dokumentu (`03_TOOLS_AND_ENV.md §3.1`) z zastrzeżenia o ataku geometrycznym widocznego w `Analysis` i w raporcie PDF; test w `tests/test_report.py` sprawdza brak `.md`/`§` (decyzja użytkownika 2026-11-26 – wyciek wykryty przez `AppTest` etapu).
 * (2) **Kosmetyka `Embedding`, `Extraction` i podglądu logo:**
   * W `gui/views/__init__.py` (`payload_step()`) wyświetlaj podgląd logo w kompaktowej, stałej szerokości (`LOGO_PREVIEW_SIZE`), aby przełączenie `logo ↔ random` nie rozciągało gwałtownie wysokości kafelka i sąsiadów.
   * ~~W `gui/views/embedding.py` (`_render_comparison()`) umieść dwa przejścia (`Attack` i `Pomiń ataki – przejdź do zakładki Extraction`) w jednym symetrycznym wierszu `st.columns(2)`.~~ Wykonane w `13.4` (5) (`ui.stage_links`).

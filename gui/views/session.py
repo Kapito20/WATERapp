@@ -183,10 +183,13 @@ def _render_current_session(current: Mapping[str, Any]) -> None:
     if manifest is None:
         st.info("Brak aktywnej sesji – zacznij od zakładki Embedding, Lab albo Analysis.")
         return
-    with st.container(horizontal=True):
-        st.badge(str(manifest.get("mode")), color="gray")
-        st.badge(f"profil {manifest.get('profile')}", color="gray")
-        st.badge(ui.format_payload(manifest.get("payload", {})), color="gray")
+    ui.badge_row(
+        [
+            (str(manifest.get("mode")), "gray"),
+            (f"profil {manifest.get('profile')}", "gray"),
+            (ui.format_payload(manifest.get("payload", {})), "gray"),
+        ]
+    )
     st.markdown(f"Utworzona: `{manifest.get('created')}` · etapy: `{STAGE_ARROW.join(manifest.get('stages_done', []))}`")
     images = [Path(image).name for image in manifest.get("images", [])]
     with st.expander(f"Obrazy ({len(images)})"):
@@ -215,8 +218,7 @@ def _render_slots(slots: Sequence[Mapping[str, Any]]) -> None:
 
 def _slot_row(slot: Mapping[str, Any]) -> dict[str, Any]:
     manifest = slot["manifest"]
-    name = slot["slot"]
-    label = name if name in storage_mgr.RESERVED_SESSION_NAMES else f"{storage_mgr.SAVED_DIR_NAME}/{name}"
+    label = ui.session_slot_label(slot["slot"])
     if manifest is None:
         return {"slot": label, "created": EMPTY_SLOT, "mode": "", "profile": "", "obrazy": 0, "wiersze results.csv": 0}
     return {

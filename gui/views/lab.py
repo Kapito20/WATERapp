@@ -21,6 +21,7 @@ from gui import views as ui
 VIEW_KEY: str = "lab"
 PANEL_KEY: str = "lab-panel"
 PREVIEW_IMAGE_KEY: str = "lab-preview-image"
+NO_ATTACK_PLACEHOLDER: str = f"Bez ataku (wariant {metrics.NO_ATTACK})"
 
 
 def render() -> None:
@@ -137,7 +138,6 @@ def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | 
     attacked = ui.row_attacked_file(row)
     extracted = ui.extracted_file(row)
     no_attack = row["attack"] == metrics.NO_ATTACK
-    verified_role = ui.ROLE_EMBEDDED if no_attack else ui.ROLE_ATTACKED
     plugin_params = json.loads(row["params"])
     params = ui.format_plugin_params(row["plugin"], plugin_params)
     attack = ui.attack_label(row)
@@ -158,23 +158,33 @@ def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | 
                 ui.ImageCell(ui.TILE_INPUT, ui.ROLE_ORIGINAL, cover),
                 ui.ImageCell(ui.TILE_NEUTRAL, ui.ROLE_EMBEDDED, embedded),
                 ui.difference_cell(cover, embedded, ui.ROLE_EMBEDDING_MAP, zmax=shared_zmax),
-                ui.ImageCell(ui.TILE_NEUTRAL, verified_role, attacked),
+                _attacked_cell(attacked, no_attack),
                 ui.ImageCell(ui.TILE_RESULT, ui.ROLE_RECOVERED_MARK, recovered, ui.display_path(extracted)),
             ],
             key=identifier,
         )
-        if no_attack:
-            st.caption("Wariant none: ekstrakcja z obrazu ze znakiem.")
+        attacked_line = [] if no_attack else [f"{ui.ROLE_ATTACKED} → `{ui.display_path(attacked)}`"]
         ui.details(
             [
                 f"{ui.ROLE_ORIGINAL} → `{ui.display_path(cover)}`",
                 f"{ui.ROLE_EMBEDDED} → `{ui.display_path(embedded)}`",
-                f"{verified_role} → `{ui.display_path(attacked)}`",
+                *attacked_line,
                 f"{ui.ROLE_RECOVERED_MARK} → `{ui.display_path(extracted)}`",
                 f"Algorytm {ui.plugin_label(row['plugin'])} · params `{params}` · atak `{attack}` · "
                 f"profil `{row['profile']}`",
             ]
         )
+
+
+def _attacked_cell(attacked: Path, no_attack: bool) -> ui.ImageCell:
+    """Czwarta komórka siatki: obraz po ataku albo komórka zastępcza wariantu ``none``.
+
+    Wariant ``none`` nie ma osobnego obrazu po ataku (ekstrakcja z obrazu ze znakiem), więc
+    komórka nie powtarza obrazu ze znakiem z kolumny 2, a wiersz zachowuje 5 kolumn.
+    """
+    if no_attack:
+        return ui.ImageCell(ui.TILE_NEUTRAL, ui.ROLE_ATTACKED, None, ui.NO_ATTACK_HELP, placeholder=NO_ATTACK_PLACEHOLDER)
+    return ui.ImageCell(ui.TILE_NEUTRAL, ui.ROLE_ATTACKED, attacked)
 
 
 render()

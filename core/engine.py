@@ -128,6 +128,8 @@ class PluginInfo:
     """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG`` i klasa.
 
     ``user`` – wtyczka użytkownika z ``workspace/plugins/`` (``plugin.md`` §7), a nie bazowa z ``plugins/``.
+    ``display_name`` – etykieta do wyświetlenia w GUI, CLI i raportach: ``PLUGIN_CONFIG["name"]``,
+    a przy kolizji nazwy u wtyczki użytkownika rozróżniona kluczem ``<name> (<klucz>)`` (``plugin.md`` §1.3, §7).
     """
 
     key: str
@@ -135,6 +137,11 @@ class PluginInfo:
     config: Mapping[str, Any]
     plugin_class: type[BasePlugin]
     user: bool = False
+    display_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.display_name:
+            object.__setattr__(self, "display_name", str(self.config["name"]))
 
     @property
     def description(self) -> str:
@@ -399,7 +406,7 @@ def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
             storage_mgr.log_error(error, {"stage": "discover", "plugin": display_path(path)}, workspace)
             continue
         discovered[info.key] = info
-    return discovered
+    return _resolve_display_names(discovered)
 
 
 def plugin_keys(workspace: Path = WORKSPACE_DIR) -> list[str]:
@@ -407,9 +414,68 @@ def plugin_keys(workspace: Path = WORKSPACE_DIR) -> list[str]:
     return list(dict.fromkeys(_plugin_key(path) for path in _plugin_files(workspace)))
 
 
+def plugin_registry_signature(workspace: Path = WORKSPACE_DIR) -> tuple[tuple[str, int, int], ...]:
+    """Sygnatura plików rejestru ``(klucz, mtime_ns, rozmiar)`` bez importu modułów (pamięć nazw)."""
+    signature: list[tuple[str, int, int]] = []
+    seen: set[str] = set()
+    for path in _plugin_files(workspace):
+        key = _plugin_key(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        status = path.stat()
+        signature.append((key, status.st_mtime_ns, status.st_size))
+    return tuple(signature)
+
+
 def builtin_plugin_keys() -> list[str]:
     """Klucze wtyczek bazowych z ``plugins/<podkatalog>/`` (zastrzeżone dla wtyczek użytkownika)."""
     return [_plugin_key(path) for path in _builtin_plugin_files()]
+
+
+def format_disambiguated_name(name: str, key: str) -> str:
+    """Etykieta wtyczki o powtórzonej nazwie ``PLUGIN_CONFIG["name"]`` (``plugin.md`` §1.3, §7)."""
+    return f"{name} ({key})"
+
+
+def resolve_install_key(key: str, workspace: Path = WORKSPACE_DIR) -> str:
+    """Docelowy klucz wtyczki użytkownika w ``workspace/plugins/`` (``plugin.md`` §7).
+
+    Klucz wolny lub należący już do wtyczki użytkownika pozostaje bez zmian (nowa wtyczka albo
+    aktualizacja). Konflikt z kluczem wtyczki bazowej jest rozwiązywany pierwszym wolnym sufiksem
+    ``<klucz>_2``, ``<klucz>_3``, … spoza zajętych kluczy rejestru.
+    """
+    if key not in builtin_plugin_keys():
+        return key
+    occupied = set(plugin_keys(workspace))
+    suffix = 2
+    while f"{key}_{suffix}" in occupied:
+        suffix += 1
+    return f"{key}_{suffix}"
+
+
+def _resolve_display_names(discovered: Mapping[str, PluginInfo]) -> dict[str, PluginInfo]:
+    """Rozwiązuje kolizje ``PLUGIN_CONFIG["name"]`` (bez rozróżniania wielkości liter).
+
+    Wtyczki bazowe zachowują czystą nazwę z konfiguracji; wtyczki użytkownika dzielące nazwę
+    z inną wtyczką rejestru dostają rozróżnik `` (<klucz>)``, gwarantujący unikalność etykiet
+    w GUI, CLI i raportach (``plugin.md`` §1.3, §7).
+    """
+    counts: dict[str, int] = {}
+    for info in discovered.values():
+        folded = str(info.config["name"]).casefold()
+        counts[folded] = counts.get(folded, 0) + 1
+    used: set[str] = set()
+    resolved: dict[str, PluginInfo] = {}
+    for key, info in discovered.items():
+        raw_name = str(info.config["name"])
+        needs_key = (info.user and counts[raw_name.casefold()] > 1) or raw_name.casefold() in used
+        label = format_disambiguated_name(raw_name, key) if needs_key else raw_name
+        while label.casefold() in used:
+            label = f"{label} [{key}]"
+        used.add(label.casefold())
+        resolved[key] = replace(info, display_name=label)
+    return resolved
 
 
 def is_builtin_plugin(path: PathLike) -> bool:
@@ -445,7 +511,9 @@ def install_plugin(source: PathLike, workspace: Path = WORKSPACE_DIR) -> PluginI
 
     Testy biegną w osobnym procesie z limitem ``PLUGIN_TEST_TIMEOUT_S``, więc zawieszona lub
     przerwana wtyczka nie blokuje GUI ani CLI. Plik o kluczu wtyczki użytkownika już wczytanej
-    zastępuje ją (aktualizacja); wtyczka niezaliczona nie jest zapisywana (``plugin.md`` §7).
+    zastępuje ją (aktualizacja); konflikt z kluczem wtyczki bazowej jest rozwiązywany przy imporcie
+    sufiksem ``_2``, ``_3``, … bez zmiany pliku źródłowego; wtyczka niezaliczona nie jest zapisywana
+    (``plugin.md`` §7).
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
@@ -456,11 +524,12 @@ def install_plugin(source: PathLike, workspace: Path = WORKSPACE_DIR) -> PluginI
     report = _run_plugin_tests(path, workspace)
     if not report.passed:
         return report
-    target = storage_mgr.plugins_dir(workspace) / path.name
+    target_key = resolve_install_key(report.key, workspace)
+    target = storage_mgr.plugins_dir(workspace) / f"{target_key}{PLUGIN_FILE_SUFFIX}"
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.resolve() != path:
         shutil.copyfile(path, target)
-    return replace(report, installed=target)
+    return replace(report, key=target_key, installed=target)
 
 
 def remove_plugin(key: str, workspace: Path = WORKSPACE_DIR) -> Path:

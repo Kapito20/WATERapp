@@ -500,9 +500,9 @@ def row_cascade(row: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 
 
 def plugin_name(key: str, workspace: Path = WORKSPACE_DIR) -> str:
-    """Nazwa algorytmu do wyświetlenia (``gui.md`` §4): ``PLUGIN_CONFIG["name"]`` z rejestru ``workspace``;
+    """Nazwa algorytmu do wyświetlenia (``gui.md`` §4): ``PluginInfo.display_name`` z rejestru ``workspace``;
     wtyczka spoza rejestru – klucz wielkimi literami."""
-    return _registry_names(Path(workspace), tuple(engine.plugin_keys(workspace))).get(key, key.upper())
+    return _registry_names(Path(workspace), engine.plugin_registry_signature(workspace)).get(key, key.upper())
 
 
 def refresh_plugin_names() -> None:
@@ -532,8 +532,7 @@ def geometric_note(attacks: Iterable[str]) -> str:
     return (
         f"Zastrzeżenie: PSNR po ataku geometrycznym ({', '.join(present)}) porównuje piksele w tych samych współrzędnych, "
         "więc obejmuje także przesunięcie treści (utratę synchronizacji), a nie tylko degradację widoczną dla oka. "
-        "Porównuj punkty w obrębie jednego rodzaju ataku, nie między atakami geometrycznymi i sygnałowymi "
-        "(03_TOOLS_AND_ENV.md §3.1)."
+        "Porównuj punkty w obrębie jednego rodzaju ataku, nie między atakami geometrycznymi i sygnałowymi."
     )
 
 
@@ -1122,10 +1121,11 @@ def _plugin_labels(results: pd.DataFrame, workspace: Path) -> dict[tuple[str, st
 
 
 @functools.lru_cache(maxsize=REGISTRY_CACHE_SIZE)
-def _registry_names(workspace: Path, keys: tuple[str, ...]) -> Mapping[str, str]:
-    """Nazwy ``PLUGIN_CONFIG["name"]`` rejestru ``workspace``; ``keys`` (klucze plików wtyczek) należy do klucza
-    pamięci podręcznej, więc nowa albo usunięta wtyczka wymusza ponowny odczyt bez importu modułów przy każdej etykiecie."""
-    return MappingProxyType({key: str(info.config["name"]) for key, info in engine.discover_plugins(workspace).items()})
+def _registry_names(workspace: Path, signature: tuple[tuple[str, int, int], ...]) -> Mapping[str, str]:
+    """Nazwy ``PluginInfo.display_name`` rejestru ``workspace`` (z rozwiązanymi kolizjami ``name``);
+    ``signature`` (klucze, czasy modyfikacji i rozmiary plików) wymusza ponowny odczyt przy dodaniu,
+    aktualizacji lub usunięciu wtyczki bez importu modułów przy każdej etykiecie."""
+    return MappingProxyType({key: info.display_name for key, info in engine.discover_plugins(workspace).items()})
 
 
 def _whisker_lengths(table: pd.DataFrame, metric: str, low_suffix: str, high_suffix: str) -> tuple[pd.Series, pd.Series]:

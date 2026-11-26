@@ -192,7 +192,7 @@ PAYLOAD_SEED_HELP: str = (
 )
 CROP_MODE_HELP: str = (
     "Fragment zaznaczony myszą staje się nowym obrazem 512x512; bez obszaru atak zeruje brzeg obrazu "
-    "(wariant fraction, 01_PROJECT_ASSUMPTIONS.md §4.3)."
+    "obejmujący ułamek `fraction` powierzchni (wariant `fraction`)."
 )
 RANGE_BOUND_HELP: Mapping[str, str] = {
     "start": "Pierwsza wartość parametru w zakresie.",
@@ -243,7 +243,8 @@ class ImageCell:
 
     ``image`` to plik, tablica ``uint8`` 512x512 albo ``None`` (brak pliku). ``source`` – treść
     dymku podpisu (dla pliku domyślnie jego ścieżka). ``scale_max`` – górna granica paska
-    skali mapy różnic; ``None`` dla obrazów bez skali.
+    skali mapy różnic; ``None`` dla obrazów bez skali. ``placeholder`` – treść komórki
+    zastępczej wyświetlanej zamiast obrazu celowo pominiętego (np. wariant ``none`` w Lab).
     """
 
     tile_role: str
@@ -251,6 +252,7 @@ class ImageCell:
     image: Path | np.ndarray | None
     source: str = ""
     scale_max: int | None = None
+    placeholder: str = ""
 
     @property
     def help_text(self) -> str:
@@ -1197,7 +1199,7 @@ def payload_step(view: str) -> PayloadSettings:
     logo = choice_control("Plik logo", logo_choices(), CONFIG_LOGO_KEY)
     side = payload_mgr.PROFILES[profile].side
     with input_errors():
-        st.image(payload_logo(logo, profile), width="stretch")
+        logo_preview(payload_logo(logo, profile))
         st.caption(ROLE_REFERENCE_MARK, help=display_path(logo))
         details(
             [
@@ -1868,9 +1870,12 @@ def session_logo(path: Path, size: int = MARK_DISPLAY_SIZE) -> np.ndarray:
     return _session_logo(str(path), path.stat().st_mtime_ns, size)
 
 
-def logo_image(logo: np.ndarray, caption: str) -> None:
-    """Powiększone logo binarne w stałej szerokości podglądu ``LOGO_PREVIEW_SIZE``."""
-    st.image(logo, caption=caption, width=LOGO_PREVIEW_SIZE)
+def logo_preview(logo: np.ndarray) -> None:
+    """Kompaktowy podgląd logo o stałej szerokości ``LOGO_PREVIEW_SIZE``.
+
+    Stała wysokość podglądu nie rozciąga kafelka ładunku i jego sąsiadów przy przełączaniu ``logo ↔ random``.
+    """
+    st.image(logo, width=LOGO_PREVIEW_SIZE)
 
 
 def enlarge_logo(logo: np.ndarray, size: int = MARK_DISPLAY_SIZE) -> np.ndarray:
@@ -2050,7 +2055,9 @@ def _region_chart(
 
 
 def _render_image_cell(cell: ImageCell) -> None:
-    if cell.available:
+    if cell.placeholder:
+        st.info(cell.placeholder)
+    elif cell.available:
         st.image(str(cell.image) if isinstance(cell.image, Path) else cell.image, width="stretch")
     else:
         st.caption("Brak obrazu")

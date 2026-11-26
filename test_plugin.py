@@ -10,9 +10,11 @@ Kolejne grupy kontroli; grupa niezaliczona zatrzymuje następne:
    ``numpy.random`` (``plugin.md`` §3, §6), ``PLUGIN_CONFIG`` i klasa ``WatermarkPlugin`` na poziomie
    modułu. Wywołanie jest oceniane według obiektu: metody obiektu wtyczki (``self.save()``) są dozwolone.
 3. Import i rejestr: import modułu, klucze ``PLUGIN_CONFIG`` wymagane przez silnik, klasa dziedzicząca
-   po ``BasePlugin``, klucz różny od kluczy wtyczek bazowych, ``name`` różne od ``name`` pozostałych
-   wtyczek z ``--workspace`` (wtyczka użytkownika o tym samym kluczu jest aktualizowana). Plik wtyczki
-   bazowej z ``plugins/<podkatalog>/`` jest weryfikowany ponownie bez kontroli unikalności.
+   po ``BasePlugin`` oraz rozwiązanie ewentualnych konfliktów rejestru przy imporcie: klucz pliku
+   pokrywający się z wtyczką bazową otrzymuje pierwszy wolny sufiks (``<klucz>_2``, …), a powtórzone
+   ``name`` jest rozróżniane etykietą ``<name> (<klucz>)`` w GUI, CLI i raportach (z ostrzeżeniem,
+   bez odrzucenia; wtyczka użytkownika o tym samym kluczu jest aktualizowana). Plik wtyczki bazowej
+   z ``plugins/<podkatalog>/`` jest weryfikowany ponownie bez zmian rejestru.
 4. Kontrakt: profile z ``payload_mgr.PROFILES``, ``test.verify_plugin`` dla każdego zadeklarowanego
    profilu (``plugin.md`` §5), spójność ``effective_capacity_bits()`` z ``max_capacity_bits`` i z
    ``embed()``/``extract()`` (także dla niestandardowych ``params``, gdy wtyczka nadpisuje tę metodę),
@@ -22,10 +24,11 @@ Kolejne grupy kontroli; grupa niezaliczona zatrzymuje następne:
    ``engine.run`` na ``src/example.png`` z 8 atakami dla każdego profilu: bez błędów, wiersz ``none``
    i wiersz każdego ataku w ``results.csv``.
 
-PSNR i SSIM profilu A poza progami kalibracji (39–41 dB, SSIM ≥ 0.95; poza domeną ``Spatial``) oraz
-BER wiersza ``none`` w silniku powyżej ``metrics.BER_MAX_UNATTACKED`` dają ostrzeżenie, nie odrzucenie
-(decyzja użytkownika 2026-11-24). Skan statyczny wymusza izolację Zero I/O, ale nie jest piaskownicą:
-import wtyczki wykonuje jej kod z uprawnieniami użytkownika. Kod wyjścia 0 oznacza przyjęcie wtyczki.
+PSNR i SSIM profilu A poza progami kalibracji (39–41 dB, SSIM ≥ 0.95; poza domeną ``Spatial``),
+BER wiersza ``none`` w silniku powyżej ``metrics.BER_MAX_UNATTACKED`` oraz automatyczne rozwiązanie
+konfliktu klucza z wtyczką bazową albo powtórzonego ``name`` dają ostrzeżenie, nie odrzucenie. Skan
+statyczny wymusza izolację Zero I/O, ale nie jest piaskownicą: import wtyczki wykonuje jej kod
+z uprawnieniami użytkownika. Kod wyjścia 0 oznacza przyjęcie wtyczki.
 """
 
 from __future__ import annotations
@@ -357,16 +360,21 @@ def check_import(report: PluginTestReport, path: Path) -> tuple[dict[str, Any], 
 
 
 def check_registry(report: PluginTestReport, path: Path, config: dict[str, Any], workspace: Path) -> bool:
-    """Grupa 3b: klucz różny od kluczy wtyczek bazowych, ``name`` różne od ``name`` pozostałych wtyczek."""
+    """Grupa 3b: rozwiązanie konfliktów klucza i ``name`` względem rejestru (``plugin.md`` §1.3, §7)."""
     if engine.is_builtin_plugin(path):
         return report.check(GROUP_REGISTRY, "Wtyczka bazowa z plugins/<podkatalog>/ (rejestr bez zmian)", True)
-    builtin_keys = engine.builtin_plugin_keys()
-    unique_key = report.key not in builtin_keys
+    original_key = report.key
+    resolved_key = engine.resolve_install_key(original_key, workspace)
+    if resolved_key != original_key:
+        report.key = resolved_key
+        report.warn(
+            f"Klucz {original_key!r} należy do wtyczki bazowej – przy imporcie użyto klucza {resolved_key!r}."
+        )
     report.check(
         GROUP_REGISTRY,
-        "Klucz różny od kluczy wtyczek bazowych",
-        unique_key,
-        _failure_detail(unique_key, f"klucz {report.key!r}; zajęte: {', '.join(builtin_keys)}"),
+        "Klucz w rejestrze (konflikt z wtyczką bazową rozwiązywany przy imporcie)",
+        True,
+        "" if resolved_key == original_key else f"{original_key!r} → {resolved_key!r}",
     )
     name = str(config.get("name", ""))
     clashes = sorted(
@@ -374,11 +382,17 @@ def check_registry(report: PluginTestReport, path: Path, config: dict[str, Any],
         for key, info in engine.discover_plugins(workspace).items()
         if key != report.key and str(info.config.get("name", "")).casefold() == name.casefold()
     )
+    resolved_name = engine.format_disambiguated_name(name, report.key) if clashes else name
+    if clashes:
+        report.warn(
+            f"Nazwa {name!r} występuje już w rejestrze ({', '.join(clashes)}) – "
+            f"w GUI, CLI i raportach wyświetlana jako {resolved_name!r}."
+        )
     report.check(
         GROUP_REGISTRY,
-        "name różne od name pozostałych wtyczek (wielkość liter bez znaczenia)",
-        not clashes,
-        _failure_detail(not clashes, f"name {name!r} ma już wtyczka: {', '.join(clashes)}"),
+        "Nazwa w rejestrze (konflikt name rozwiązywany etykietą przy imporcie)",
+        True,
+        "" if not clashes else f"{name!r} → {resolved_name!r} (wspólna z: {', '.join(clashes)})",
     )
     return report.passed
 
@@ -417,7 +431,7 @@ def check_engine(report: PluginTestReport, path: Path, profiles: list[str]) -> N
     with tempfile.TemporaryDirectory(prefix="waterapp-plugin-") as temp:
         workspace = Path(temp) / "workspace"
         if not builtin:
-            target = storage_mgr.plugins_dir(workspace) / path.name
+            target = storage_mgr.plugins_dir(workspace) / f"{report.key}{PLUGIN_SUFFIX}"
             target.parent.mkdir(parents=True)
             shutil.copyfile(path, target)
         info = engine.discover_plugins(workspace).get(report.key)
