@@ -189,16 +189,17 @@ Przeczytaj `02_ARCHITECTURE.md` §4 oraz `gui.md` §3, §5, §7.1 i §7.3. Zmien
   * Wydziel w `core/image_mgr.py` wspólny pomocnik bezpiecznego dekodowania pliku ze świadomością plików zastępczych w chmurze (`_is_unavailable_locally`) i użyj go w `payload_mgr.load_logo()` oraz `load_logo_rgb()` (usuwając jednocześnie podwójny odczyt z dysku dla plików bez kanału alfa w `load_logo_rgb()`).
 Weryfikacja: `pytest tests/` zielony (w tym test regresyjny `manifest_plugins()` dla usuniętej wtyczki użytkownika oraz spójności sortowania obrazów); przegląd ręczny lub `AppTest` dla okna „Pomoc”, `Home` i `Attack` oraz test wyjścia CLI `run` / `report`.
 
-13.2. Poprawki logiki generowania raportów PDF (`core/report_mgr.py`).
+13.2. Poprawki logiki generowania raportów PDF (`core/report_mgr.py`). [wykonane]
 Przeczytaj `02_ARCHITECTURE.md` §3 oraz `gui.md` §8. Zmieniaj `core/report_mgr.py` i `tests/test_report.py`:
 * (1) **Paginacja `_text_page()`:** dodaj automatyczne dzielenie długich bloków tekstowych (szczególnie listy 100 obrazów w sekcji manifestu z `E.3`) na kolejne strony A4 bez obcinania linii poza dolnym marginesem.
 * (2) **Spójność kolorów i kolejności z `workspace`:** przekazuj argument `workspace` (lub ścieżkę katalogu roboczego) do `plugin_order()` i `plugin_color()`, aby wtyczki użytkownika w raportach PDF i testach izolowanych zawsze otrzymywały deterministyczne kolory.
 * (3) **Spójne wykrywanie wariantów osadzonych (`_embedded_branches`):** odczytuj pary `(plugin_key, params)` z `manifest.json` sesji (z bezpiecznym fallbackiem dla starszych sesji), spójnie z `gui/views/attack.py`, zamiast dzielenia nazw plików z `1_embedded/` po prefiksie (uniknięcie kolizji przy podkreśleniach w nazwach obrazów lub krótkich kluczach typu `dwt` vs `dwt_svd`).
-Weryfikacja: dopisz testy w `tests/test_report.py` dla manifestu ze 100 obrazami (weryfikacja wielostronicowości bez utraty treści), wtyczki użytkownika w izolowanym `workspace` oraz wykrywania gałęzi dla nazwy obrazu z podkreśleniami; uruchom `pytest tests/test_report.py`.
+* (4) **Odczyt flagi `passed` (uzupełnienie po `13.1` (6)):** zastąp `report_mgr._is_true` wspólną funkcją `storage_mgr.as_bool` (tekst `true` bez względu na wielkość liter, pusta komórka `NaN` to `False`), spójnie z CLI i GUI.
+Weryfikacja: dopisz testy w `tests/test_report.py` dla manifestu ze 100 obrazami (weryfikacja wielostronicowości bez utraty treści), wtyczki użytkownika w izolowanym `workspace`, wykrywania gałęzi dla nazwy obrazu z podkreśleniami oraz udziału `passed` dla flag tekstowych i pustej komórki; uruchom `pytest tests/test_report.py`.
 
 13.3. Weryfikacja regresyjna i równoważność GUI ↔ CLI (dwa przebiegi).
 Przeczytaj `02_ARCHITECTURE.md` §4 i `gui.md` §10. Etap wykonywany jest **dwukrotnie**:
-* **Przebieg 1 (po `13.2`, przed `11.1`):**
+* **Przebieg 1 (po `13.2`, przed `11.1`):** [wykonane]
   * Wykonaj kompleksowy test `streamlit.testing.v1.AppTest` (skrypt jednorazowy w `agents/scratchpad/`, niezatwierdzany w repozytorium) obejmujący wszystkie 7 zakładek po refaktoryzacji `9` + `13.1` + `13.2`: brak wyjątków, zachowanie konfiguracji wspólnej, gotowość przycisków W17, brak zapisu do `workspace/` przy zmianie kontrolek bez kliknięcia, szablony planera (w tym FPR i porównanie dwóch sesji z `9.4`) oraz okno „Pomoc”.
   * Zweryfikuj równoważność potoku `embed → attack → extract` wykonanego w GUI i w CLI na tym samym obrazie dla metod klasycznych (identyczne metryki `psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`, `passed`).
   * Po zaliczeniu oznacz przebieg 1 w `logs/dev_journal.md` (punkt `13` w `instrukcje.md` pozostaje otwarty do przebiegu 2).

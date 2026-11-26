@@ -13,6 +13,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.colors import to_hex
+from matplotlib.figure import Figure
 from scipy import stats
 from typer.testing import CliRunner
 
@@ -340,6 +342,21 @@ def test_ber_matrix_table_has_mean_ber_and_passed_share(results: pd.DataFrame) -
     assert _row(table, plugin="lsb", attack="none")["ber_mean"] == pytest.approx(0.01)
 
 
+def test_ber_matrix_passed_share_reads_csv_flags(results: pd.DataFrame) -> None:
+    """Komórka ``passed`` jako tekst CSV (``true``/``False``) lub pusta (``NaN``) – pusta to ``nie``."""
+    flags = results.copy()
+    flags["passed"] = flags["passed"].astype(object)
+    lsb_none = (flags["plugin"] == "lsb") & (flags["attack"] == metrics.NO_ATTACK)
+    flags.loc[lsb_none, "passed"] = [" true ", math.nan]
+    dct_none = (flags["params"] == '{"quant_scale": 1.5, "seed": 42}') & (flags["attack"] == metrics.NO_ATTACK)
+    flags.loc[dct_none, "passed"] = ["TRUE", "False"]
+
+    table = report_mgr.scenario_table(flags, _scenario(flags, report_mgr.SCENARIO_BER_MATRIX))
+
+    assert _row(table, plugin="lsb", attack="none")["passed_share"] == pytest.approx(0.5)
+    assert _row(table, params='{"quant_scale": 1.5, "seed": 42}', attack="none")["passed_share"] == pytest.approx(0.5)
+
+
 def test_marks_table_has_one_row_per_result(results: pd.DataFrame) -> None:
     table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_MARKS))
 
@@ -476,6 +493,137 @@ def test_export_pdf_without_results(tmp_path: Path, caplog: pytest.LogCaptureFix
 
     assert document.startswith(b"%PDF")
     assert _page_count(document) == 4
+
+
+E3_IMAGE_COUNT = 100
+METADATA_TITLE = "Raport sesji WATERapp"
+STAGE_TITLE = "Obrazy etapów"
+USER_PLUGIN_KEY = "demo_qim"
+USER_PLUGIN_NAME = "QIM"
+PLUGIN_TEMPLATE = PROJECT_ROOT / "plugins" / "plugin_template.py"
+
+
+def _write_manifest(session: Path, images: list[str]) -> None:
+    """``manifest.json`` analizy zbiorczej bez plików etapów (raport z samych metadanych)."""
+    session.mkdir(parents=True)
+    manifest = {
+        "created": "2026-11-26T10:00:00",
+        "mode": "benchmark",
+        "images": images,
+        "profile": "A",
+        "payload": {"mode": engine.PAYLOAD_RANDOM, "seed": 42, "logo": None},
+        "plugins": [{"path": "plugins/classic/dct_plugin.py", "params": {"quant_scale": 1.0, "seed": 42}}],
+        "attacks": [[{"name": "jpeg", "params": {"quality": quality}}] for quality in range(10, 100, 10)],
+        "environment": {"python": "3.12", "os": "Windows"},
+        "stages_done": ["embed"],
+    }
+    storage_mgr.manifest_path(session).write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _page_title(page: Figure) -> str:
+    """Tytuł strony: nagłówek strony tekstowej albo ``suptitle`` strony z wykresem lub obrazami."""
+    return page.get_suptitle() or page.texts[0].get_text()
+
+
+def _footer_line(page: Figure) -> bool:
+    return any(text.get_position()[1] < report_mgr.TEXT_BOTTOM and "strona" in text.get_text() for text in page.texts)
+
+
+def test_metadata_of_100_images_spans_pages_without_losing_lines(tmp_path: Path) -> None:
+    session = tmp_path / "sesja_e3"
+    image_names = [f"obraz_{index:03d}.png" for index in range(E3_IMAGE_COUNT)]
+    _write_manifest(session, [f"workspace/datasets/e3/{name}" for name in image_names])
+
+    pages = report_mgr.report_pages(session, tmp_path)
+
+    metadata = [page for page in pages if _page_title(page).startswith(METADATA_TITLE)]
+    lines = [text.get_text() for page in metadata for text in page.texts]
+    assert len(metadata) >= 2
+    assert [_page_title(page) for page in metadata] == [METADATA_TITLE] + [f"{METADATA_TITLE} (cd.)"] * (len(metadata) - 1)
+    assert [line for line in lines if line in set(image_names)] == image_names
+    assert f"Obrazy ({E3_IMAGE_COUNT}) (cd.)" in lines
+    assert not [line for line in lines if "i jeszcze" in line]
+    assert "Ataki (9; none oceniany zawsze)" in lines
+    assert "python: 3.12" in lines
+    for page in pages:
+        below_margin = [text for text in page.texts if text.get_position()[1] < report_mgr.TEXT_BOTTOM]
+        assert len(below_margin) == 1 and _footer_line(page), [text.get_text() for text in below_margin]
+    assert _page_count(report_mgr.export_pdf(session, tmp_path)) == len(pages)
+
+
+def _install_user_plugin(workspace: Path) -> None:
+    """Szablon wtyczki jako wtyczka użytkownika ``workspace/plugins/demo_qim_plugin.py`` (``PLUGIN_CONFIG["name"]`` = QIM)."""
+    target = storage_mgr.plugins_dir(workspace) / f"{USER_PLUGIN_KEY}{engine.PLUGIN_FILE_SUFFIX}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PLUGIN_TEMPLATE, target)
+
+
+def test_user_plugin_of_isolated_workspace_has_registry_color_order_and_name(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    _install_user_plugin(workspace)
+    registry = engine.plugin_keys(workspace)
+    report = engine.run(EXAMPLE_IMAGE, [USER_PLUGIN_KEY, "lsb"], ["jpeg"], workspace=workspace)
+    assert report.errors == []
+    session = storage_mgr.current_dir(workspace)
+    user_color = report_mgr.PLUGIN_PALETTE[registry.index(USER_PLUGIN_KEY) % len(report_mgr.PLUGIN_PALETTE)]
+
+    pages = report_mgr.report_pages(session, workspace)
+
+    assert registry[-1] == USER_PLUGIN_KEY
+    assert report_mgr.plugin_order([USER_PLUGIN_KEY, "lsb", "dct"], workspace) == ["dct", "lsb", USER_PLUGIN_KEY]
+    assert report_mgr.plugin_color(USER_PLUGIN_KEY, workspace) == user_color
+    assert report_mgr.plugin_name(USER_PLUGIN_KEY, workspace) == USER_PLUGIN_NAME
+    quality = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_QUALITY))
+    assert f"Algorytmy: LSB, {USER_PLUGIN_NAME}" in quality.get_suptitle()
+    for axis in quality.axes:
+        assert [to_hex(bar.get_facecolor()) for bar in axis.patches] == [report_mgr.plugin_color("lsb", workspace), user_color]
+    tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
+    assert {series.get_label(): to_hex(series.lines[0].get_color()) for series in tradeoff.axes[0].containers} == {
+        "LSB": report_mgr.plugin_color("lsb", workspace),
+        USER_PLUGIN_NAME: user_color,
+    }
+
+
+def _stage_page(session: Path, workspace: Path) -> Figure:
+    pages = [page for page in report_mgr.report_pages(session, workspace) if _page_title(page).startswith(STAGE_TITLE)]
+    assert len(pages) == 1
+    return pages[0]
+
+
+def _branch_labels(page: Figure) -> list[str]:
+    return [axis.get_ylabel() for axis in page.axes if axis.get_ylabel()]
+
+
+def test_stage_branches_come_from_manifest_for_image_names_with_underscores(tmp_path: Path) -> None:
+    folder = tmp_path / "obrazy"
+    folder.mkdir()
+    for name in ("kot.png", "kot_.png"):
+        shutil.copyfile(EXAMPLE_IMAGE, folder / name)
+    workspace = tmp_path / "workspace"
+    report = engine.benchmark(folder, ["dwt", "dwt_svd"], workspace=workspace)
+    assert report.errors == []
+    embedded = [path.name for path in storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE, workspace)]
+    prefix_of_first = f"kot{storage_mgr.NAME_SEPARATOR}"
+
+    page = _stage_page(storage_mgr.current_dir(workspace), workspace)
+
+    assert len([name for name in embedded if name.startswith(prefix_of_first)]) == 4
+    assert page.get_suptitle() == f"{STAGE_TITLE}: kot.png – gałęzie 1–2 z 2"
+    assert [label.split("\n")[0] for label in _branch_labels(page)] == ["DWT", "DWT-SVD"]
+
+
+def test_stage_branches_of_manifest_without_matching_files_fall_back_to_file_names(tmp_path: Path) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb", "dct"], workspace=tmp_path)
+    session = storage_mgr.current_dir(tmp_path)
+    manifest = storage_mgr.read_manifest(session)
+    for plugin in manifest["plugins"]:
+        plugin["params"] = {}
+    storage_mgr.manifest_path(session).write_text(json.dumps(manifest), encoding="utf-8")
+
+    page = _stage_page(session, tmp_path)
+
+    assert page.get_suptitle() == f"{STAGE_TITLE}: example.png – gałęzie 1–2 z 2"
+    assert [label.split("-")[0] for label in _branch_labels(page)] == ["dct", "lsb"]
 
 
 def _synthetic_fpr_results() -> pd.DataFrame:

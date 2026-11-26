@@ -7,8 +7,12 @@ wykresów (warianty wtyczek i ataki), ``detect_scenarios`` wykrywa scenariusze w
 (``metrics.summarize_results`` z 95% CI oraz statystykami min i max), ``fpr_tables`` – wartości kafelka
 planu analizy FPR z ``fpr_results.csv`` (cel 9), ``compare_sessions`` – zestawienie dwóch sesji
 (np. Profil A vs B), a ``export_pdf`` składa raport PDF dowolnego slotu sesji (``matplotlib`` bez
-``pyplot``). Moduł jest jedynym źródłem progów, kolejności ataków, nazw algorytmów, etykiet i
-formatowania liczb dla CLI, PDF i zakładki Analysis. Moduł wyłącznie czyta sesję.
+``pyplot``; strony jako figury – ``report_pages``). Moduł jest jedynym źródłem progów, kolejności ataków,
+nazw algorytmów, etykiet i formatowania liczb dla CLI, PDF i zakładki Analysis. Moduł wyłącznie czyta sesję.
+
+Kolejność, kolory i nazwy wtyczek wynikają z rejestru wtyczek katalogu roboczego (argument ``workspace``,
+domyślnie ``workspace/`` repozytorium): wtyczka użytkownika z ``workspace/plugins/`` ma w raporcie PDF
+sesji izolowanej ten sam kolor, kolejność i nazwę co w rejestrze tego katalogu.
 
 Koszt czasowy liczony jest z wierszy ``attack = none``: każde osadzenie występuje w nich
 dokładnie raz, a w wierszach z atakiem ten sam czas ``embed()`` jest powtórzony. Wąsy wykresów
@@ -39,6 +43,7 @@ from matplotlib.patches import Patch
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
 from core.metrics import METRIC_DECIMALS, NO_ATTACK, SUMMARY_COUNT_COLUMN, SUMMARY_GROUP_COLUMNS, SUMMARY_VALUE_COLUMNS
+from core.storage_mgr import WORKSPACE_DIR
 
 SCENARIO_QUALITY: str = "quality"
 SCENARIO_ROBUSTNESS: str = "robustness"
@@ -187,7 +192,7 @@ PLUGIN_PALETTE: tuple[str, ...] = (
     "#9c755f",
     "#bab0ac",
 )
-"""Paleta wtyczek: kolor przypisany według kolejności rejestru (``engine.plugin_keys``)."""
+"""Paleta wtyczek: kolor przypisany według kolejności rejestru (``engine.plugin_keys(workspace)``)."""
 
 VARIANT_HATCHES: tuple[str, ...] = ("", "//", "..", "xx", "\\\\")
 VARIANT_MARKERS: tuple[str, ...] = ("o", "s", "^", "D", "v")
@@ -249,12 +254,20 @@ TEXT_TOP: float = 0.93
 TEXT_LINE_STEP: float = 0.016
 TEXT_HEADING_STEP: float = 0.024
 TEXT_SECTION_GAP: float = 0.012
+TEXT_FIRST_LINE: float = TEXT_TOP - TEXT_HEADING_STEP
+TEXT_BOTTOM: float = 0.06
+"""Najniższa linia tekstu strony A4: nad stopką (``FOOTER_HEIGHT``), na wysokości dolnej krawędzi tabel."""
 TEXT_WRAP: int = 95
-METADATA_LIST_LIMIT: int = 6
+TEXT_TITLE_SIZE: float = 15.0
+TEXT_HEADING_SIZE: float = 10.5
+TEXT_LINE_SIZE: float = 8.5
+CONTINUED_SUFFIX: str = " (cd.)"
+"""Dopisek tytułu strony i nagłówka sekcji kontynuowanej na kolejnej stronie A4."""
 
 STAGE_BRANCHES_PER_PAGE: int = 4
 MAX_STAGE_BRANCHES: int = 8
 STAGE_COLUMN_TITLES: tuple[str, ...] = ("Nośnik", "Obraz ze znakiem", "Mapa osadzenia |Δ|", "Znak odzyskany (none)")
+STAGE_LABEL_WRAP: int = 28
 
 SUMMARY_LINES_PER_PAGE: int = 54
 SUMMARY_ROW_PADDING: float = 0.35
@@ -319,6 +332,9 @@ FPR_JITTER_WIDTH: float = 0.25
 FPR_AXIS_MARGIN: float = 0.05
 TABLE_LEGEND_TOP: float = 0.05
 
+REGISTRY_CACHE_SIZE: int = 8
+"""Najwięcej rejestrów nazw wtyczek w pamięci (``workspace/`` aplikacji i katalogi izolowane testów)."""
+
 MAX_MARK_ROWS: int = 10
 MAX_MARK_COLUMNS: int = 12
 """Najwięcej wariantów wtyczek (wierszy) i wariantów ataku (kolumn) macierzy znaków na stronie PDF."""
@@ -360,8 +376,8 @@ class FprTables:
     tpr: pd.DataFrame
 
 
-def detect_scenarios(results: pd.DataFrame) -> list[Scenario]:
-    """Scenariusze analizy w kolejności tabeli ``gui.md`` §8.
+def detect_scenarios(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> list[Scenario]:
+    """Scenariusze analizy w kolejności tabeli ``gui.md`` §8 (przebiegi w kolejności rejestru wtyczek ``workspace``).
 
     Jakość osadzenia i koszt czasowy wymagają wierszy ``none``; odporność – jeden scenariusz
     na nazwę ataku (kaskada to jedna nazwa z ``+``); degradacja obrazu po ataku – wiersz
@@ -386,8 +402,8 @@ def detect_scenarios(results: pd.DataFrame) -> list[Scenario]:
         scenarios.append(Scenario(SCENARIO_DEGRADATION, TITLE_DEGRADATION))
     if has_baseline and attacked:
         scenarios.append(Scenario(SCENARIO_TRADEOFF, TITLE_TRADEOFF))
-    scenarios.extend(_attack_param_scenarios(results, attacked))
-    scenarios.extend(_plugin_param_scenarios(results))
+    scenarios.extend(_attack_param_scenarios(results, attacked, workspace))
+    scenarios.extend(_plugin_param_scenarios(results, workspace))
     if attacked:
         scenarios.append(Scenario(SCENARIO_BER_MATRIX, TITLE_BER_MATRIX))
     scenarios.append(Scenario(SCENARIO_MARKS, TITLE_MARKS))
@@ -396,8 +412,10 @@ def detect_scenarios(results: pd.DataFrame) -> list[Scenario]:
     return scenarios
 
 
-def scenario_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+def scenario_table(results: pd.DataFrame, scenario: Scenario, workspace: Path = WORKSPACE_DIR) -> pd.DataFrame:
     """Wartości wykresu scenariusza: grupy raportu zbiorczego z etykietami wtyczki i ataku.
+
+    Wiersze w kolejności rejestru wtyczek ``workspace``, etykiety z nazwami algorytmów tego rejestru.
 
     Grupowanie po ``plugin, params, profile, payload, attack, attack_params``
     (``02_ARCHITECTURE.md`` §3); dla każdej metryki scenariusza średnia (``_mean``),
@@ -411,7 +429,7 @@ def scenario_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
     Raises:
         ValueError: Nieznany rodzaj scenariusza.
     """
-    builders: Mapping[str, Callable[[pd.DataFrame, Scenario], pd.DataFrame]] = {
+    builders: Mapping[str, Callable[[pd.DataFrame, Scenario, Path], pd.DataFrame]] = {
         SCENARIO_QUALITY: _baseline_table,
         SCENARIO_ROBUSTNESS: _robustness_table,
         SCENARIO_DEGRADATION: _degradation_table,
@@ -424,7 +442,7 @@ def scenario_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
     }
     if scenario.kind not in builders:
         raise ValueError(f"Nieznany rodzaj scenariusza {scenario.kind!r}; dozwolone: {sorted(builders)}.")
-    return builders[scenario.kind](results, scenario)
+    return builders[scenario.kind](results, scenario, workspace)
 
 
 def select_results(
@@ -448,15 +466,15 @@ def select_results(
     return results[mask].reset_index(drop=True)
 
 
-def series_keys(results: pd.DataFrame) -> list[SeriesKey]:
-    """Warianty wtyczek wyników w kolejności rejestru i wartości ``params``."""
+def series_keys(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> list[SeriesKey]:
+    """Warianty wtyczek wyników w kolejności rejestru ``workspace`` i wartości ``params``."""
     pairs = results[["plugin", "params"]].drop_duplicates()
-    return [(str(plugin), str(params)) for plugin, params in _sorted(pairs, ("plugin", "params")).itertuples(index=False)]
+    return [(str(plugin), str(params)) for plugin, params in _sorted(pairs, ("plugin", "params"), workspace).itertuples(index=False)]
 
 
-def series_labels(results: pd.DataFrame) -> dict[SeriesKey, str]:
+def series_labels(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> dict[SeriesKey, str]:
     """Etykieta wariantu wtyczki: nazwa algorytmu, a przy kilku wariantach także parametry różniące warianty."""
-    return _plugin_labels(results)
+    return _plugin_labels(results, workspace)
 
 
 def attack_names(results: pd.DataFrame) -> list[str]:
@@ -481,9 +499,10 @@ def row_cascade(row: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     return _cascade(str(row["attack"]), str(row["attack_params"]))
 
 
-def plugin_name(key: str) -> str:
-    """Nazwa algorytmu do wyświetlenia (``gui.md`` §4): ``PLUGIN_CONFIG["name"]``; wtyczka spoza rejestru – klucz wielkimi literami."""
-    return _registry_names(tuple(engine.plugin_keys())).get(key, key.upper())
+def plugin_name(key: str, workspace: Path = WORKSPACE_DIR) -> str:
+    """Nazwa algorytmu do wyświetlenia (``gui.md`` §4): ``PLUGIN_CONFIG["name"]`` z rejestru ``workspace``;
+    wtyczka spoza rejestru – klucz wielkimi literami."""
+    return _registry_names(Path(workspace), tuple(engine.plugin_keys(workspace))).get(key, key.upper())
 
 
 def refresh_plugin_names() -> None:
@@ -491,12 +510,12 @@ def refresh_plugin_names() -> None:
     _registry_names.cache_clear()
 
 
-def scenario_title(scenario: Scenario, robustness_metric: str | None = None) -> str:
+def scenario_title(scenario: Scenario, robustness_metric: str | None = None, workspace: Path = WORKSPACE_DIR) -> str:
     """Tytuł kafelka scenariusza; przebieg parametru ataku nazywa wybraną metrykę odporności (``None`` – BER i NCC jak w PDF)."""
     if scenario.kind != SCENARIO_ATTACK_PARAM or robustness_metric is None:
         return scenario.title
     return _attack_param_title(
-        str(scenario.plugin), str(scenario.attack), str(scenario.param), scenario.fixed_params, (robustness_metric,)
+        str(scenario.plugin), str(scenario.attack), str(scenario.param), scenario.fixed_params, (robustness_metric,), workspace
     )
 
 
@@ -583,12 +602,13 @@ class SessionComparison:
     attacks: pd.DataFrame
 
 
-def compare_sessions(first: pd.DataFrame, second: pd.DataFrame) -> SessionComparison:
+def compare_sessions(first: pd.DataFrame, second: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> SessionComparison:
     """Zestawienie wyników dwóch sesji o tym samym zbiorze obrazów, np. Profil A vs Profil B.
 
     Args:
         first: Wiersze ``results.csv`` sesji 1.
         second: Wiersze ``results.csv`` sesji 2.
+        workspace: Katalog roboczy rejestru wtyczek (kolejność wierszy i nazwy algorytmów).
 
     Raises:
         ValueError: Pusta sesja albo różne zbiory obrazów (zestawienie porównuje te same nośniki).
@@ -602,7 +622,7 @@ def compare_sessions(first: pd.DataFrame, second: pd.DataFrame) -> SessionCompar
             f"tylko w sesji 1: {sorted(first_images - second_images) or MISSING_VALUE}; "
             f"tylko w sesji 2: {sorted(second_images - first_images) or MISSING_VALUE}."
         )
-    labels = _plugin_labels(pd.concat([first, second], ignore_index=True))
+    labels = _plugin_labels(pd.concat([first, second], ignore_index=True), workspace)
     overview = _paired(
         _comparison_overview(first), _comparison_overview(second), COMPARISON_KEY_COLUMNS, COMPARISON_OVERVIEW_METRICS
     )
@@ -611,7 +631,7 @@ def compare_sessions(first: pd.DataFrame, second: pd.DataFrame) -> SessionCompar
     overview[PLUGIN_LABEL_COLUMN] = [labels[key] for key in zip(overview["plugin"], overview["params"])]
     attacks[PLUGIN_LABEL_COLUMN] = [labels[key] for key in zip(attacks["plugin"], attacks["params"])]
     attacks[ATTACK_LABEL_COLUMN] = [attack_label(attack, params) for attack, params in zip(attacks["attack"], attacks["attack_params"])]
-    return SessionComparison(_sorted(overview, COMPARISON_KEY_COLUMNS), _sorted(attacks, attack_keys))
+    return SessionComparison(_sorted(overview, COMPARISON_KEY_COLUMNS, workspace), _sorted(attacks, attack_keys, workspace))
 
 
 def format_comparison(table: pd.DataFrame, measures: Sequence[str], line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
@@ -642,26 +662,27 @@ def format_comparison(table: pd.DataFrame, measures: Sequence[str], line_separat
     return text.reset_index(drop=True)
 
 
-def fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None = None) -> FprTables:
+def fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None = None, workspace: Path = WORKSPACE_DIR) -> FprTables:
     """Wartości kafelka planu FPR z ``fpr_results.csv`` i opcjonalnie ``results.csv`` tej samej sesji.
 
     Args:
         fpr_results: Wiersze ``fpr_results.csv`` (obrazy nieznakowane).
         results: Wiersze ``results.csv`` (obrazy ze znakiem) – zestawienie ``TPR@FPR``; ``None`` albo
             pusta ramka – tabela ``tpr`` pusta.
+        workspace: Katalog roboczy rejestru wtyczek (kolejność wierszy i nazwy algorytmów).
     """
-    labels = _plugin_labels(fpr_results) if not fpr_results.empty else {}
-    rows = _sorted(fpr_results, ("plugin", "params", IMAGE_COLUMN)) if not fpr_results.empty else fpr_results
+    labels = _plugin_labels(fpr_results, workspace) if not fpr_results.empty else {}
+    rows = _sorted(fpr_results, ("plugin", "params", IMAGE_COLUMN), workspace) if not fpr_results.empty else fpr_results
     rows = rows.assign(**{PLUGIN_LABEL_COLUMN: [labels[key] for key in zip(rows["plugin"], rows["params"])]})
     summary = metrics.summarize_fpr(fpr_results)
     if not summary.empty:
-        summary = _sorted(summary, ("plugin", "params"))
+        summary = _sorted(summary, ("plugin", "params"), workspace)
     summary = summary.assign(**{PLUGIN_LABEL_COLUMN: [labels[key] for key in zip(summary["plugin"], summary["params"])]})
     tpr = pd.DataFrame(columns=[*metrics.TPR_SUMMARY_COLUMNS, PLUGIN_LABEL_COLUMN, ATTACK_LABEL_COLUMN])
     if results is not None and not results.empty and not fpr_results.empty:
         paired = metrics.summarize_tpr_at_fpr(results, fpr_results)
         if not paired.empty:
-            tpr = _sorted(_with_labels(paired, results), ("plugin", "params", "attack", "attack_params"))
+            tpr = _sorted(_with_labels(paired, results, workspace), ("plugin", "params", "attack", "attack_params"), workspace)
     return FprTables(rows, summary, _fpr_curve(fpr_results, summary), tpr)
 
 
@@ -719,12 +740,32 @@ def format_log10_probability(value: Any) -> str:
     return f"{mantissa:.1f}e{exponent:+03d}"
 
 
-def export_pdf(session: str | Path) -> bytes:
+def export_pdf(session: str | Path, workspace: Path = WORKSPACE_DIR) -> bytes:
     """Raport PDF sesji (dowolny slot) jako bajty; sesja pozostaje bez zmian.
 
-    Strony A4: metadane i środowisko, progi ``passed``, obrazy etapów pierwszego obrazu
-    (do ``MAX_STAGE_BRANCHES`` gałęzi), raport zbiorczy, wykres każdego scenariusza oraz – gdy
-    sesja zawiera ``fpr_results.csv`` – sekcja planu FPR (wykresy, tabela FPR i ``TPR@FPR``).
+    Strony ``report_pages``; ``workspace`` – katalog roboczy, którego rejestr wtyczek ustala
+    kolejność, kolory i nazwy algorytmów (wtyczki użytkownika z ``workspace/plugins/``).
+
+    Raises:
+        FileNotFoundError: Sesja nie ma ``manifest.json``.
+    """
+    session_dir = Path(session)
+    buffer = io.BytesIO()
+    with matplotlib.rc_context(dict(PDF_RC_PARAMS)):
+        pages = report_pages(session_dir, workspace)
+        with PdfPages(buffer, metadata={"Title": f"Raport sesji {session_dir.name}", "Creator": "WATERapp"}) as pdf:
+            for page in pages:
+                pdf.savefig(page)
+    return buffer.getvalue()
+
+
+def report_pages(session: str | Path, workspace: Path = WORKSPACE_DIR) -> list[Figure]:
+    """Strony A4 raportu PDF sesji jako figury ``matplotlib`` ze stopką numeru strony, bez zapisu.
+
+    Kolejno: metadane i środowisko (pełne listy obrazów, algorytmów i ataków, dzielone na strony),
+    progi ``passed``, obrazy etapów pierwszego obrazu (gałęzie wtyczek z ``manifest.json``, do
+    ``MAX_STAGE_BRANCHES``), raport zbiorczy, wykres każdego scenariusza oraz – gdy sesja zawiera
+    ``fpr_results.csv`` – sekcja planu FPR (wykresy, tabela FPR i ``TPR@FPR``).
 
     Raises:
         FileNotFoundError: Sesja nie ma ``manifest.json``.
@@ -733,21 +774,20 @@ def export_pdf(session: str | Path) -> bytes:
     manifest = storage_mgr.read_manifest(session_dir)
     results = _read_optional_results(session_dir)
     fpr_results = _read_optional_fpr_results(session_dir)
-    buffer = io.BytesIO()
     with matplotlib.rc_context(dict(PDF_RC_PARAMS)):
         pages = [
-            _metadata_page(session_dir, manifest),
-            _thresholds_page(),
-            *_stage_pages(session_dir, manifest),
-            *_summary_pages(results),
-            *(_scenario_page(results, scenario, session_dir, manifest) for scenario in detect_scenarios(results)),
-            *_fpr_pages(fpr_results, results),
+            *_metadata_pages(session_dir, manifest, workspace),
+            *_thresholds_pages(),
+            *_stage_pages(session_dir, manifest, workspace),
+            *_summary_pages(results, workspace),
+            *(
+                _scenario_page(results, scenario, session_dir, manifest, workspace)
+                for scenario in detect_scenarios(results, workspace)
+            ),
+            *_fpr_pages(fpr_results, results, workspace),
         ]
         _add_footers(pages, session_dir.name)
-        with PdfPages(buffer, metadata={"Title": f"Raport sesji {session_dir.name}", "Creator": "WATERapp"}) as pdf:
-            for page in pages:
-                pdf.savefig(page)
-    return buffer.getvalue()
+    return pages
 
 
 def format_summary(summary: pd.DataFrame, line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
@@ -772,12 +812,12 @@ def format_summary(summary: pd.DataFrame, line_separator: str = CELL_LINE_SEPARA
     return text.reset_index(drop=True)
 
 
-def with_plugin_names(table: pd.DataFrame) -> pd.DataFrame:
+def with_plugin_names(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> pd.DataFrame:
     """Kopia tabeli do wyświetlenia z nazwą algorytmu (``plugin_name``) w kolumnie ``plugin`` – PDF i GUI.
 
     CLI pokazuje klucze, bo klucz to składnia opcji ``--plugin`` (``gui.md`` §4).
     """
-    return table.assign(plugin=[plugin_name(str(key)) for key in table["plugin"]])
+    return table.assign(plugin=[plugin_name(str(key), workspace) for key in table["plugin"]])
 
 
 def format_mean_std(metric: str, mean: Any, std: Any) -> str:
@@ -816,20 +856,24 @@ def attack_label(attack: str, attack_params: str) -> str:
     return " + ".join(f"{name}({_format_params(params)})" for name, params in _cascade(attack, attack_params))
 
 
-def plugin_order(plugins: Iterable[str]) -> list[str]:
-    """Klucze wtyczek w kolejności rejestru; nieznane na końcu, alfabetycznie."""
-    registry = engine.plugin_keys()
+def plugin_order(plugins: Iterable[str], workspace: Path = WORKSPACE_DIR) -> list[str]:
+    """Klucze wtyczek w kolejności rejestru ``workspace`` (bazowe, potem użytkownika); nieznane na końcu, alfabetycznie."""
+    registry = engine.plugin_keys(workspace)
     return sorted(set(plugins), key=lambda key: (registry.index(key), "") if key in registry else (len(registry), key))
 
 
-def plugin_color(plugin: str) -> str:
-    """Stały kolor wtyczki we wszystkich wykresach (``PLUGIN_PALETTE`` według kolejności rejestru)."""
-    registry = engine.plugin_keys()
+def plugin_color(plugin: str, workspace: Path = WORKSPACE_DIR) -> str:
+    """Stały kolor wtyczki we wszystkich wykresach: ``PLUGIN_PALETTE`` według pozycji w rejestrze ``workspace``.
+
+    Wtyczka spoza rejestru (np. usunięta po analizie) dostaje kolor z sumy kodów znaków klucza – ten sam
+    przy każdym wywołaniu dla tego samego rejestru.
+    """
+    registry = engine.plugin_keys(workspace)
     index = registry.index(plugin) if plugin in registry else len(registry) + sum(map(ord, plugin))
     return PLUGIN_PALETTE[index % len(PLUGIN_PALETTE)]
 
 
-def _attack_param_scenarios(results: pd.DataFrame, attacked: Sequence[str]) -> list[Scenario]:
+def _attack_param_scenarios(results: pd.DataFrame, attacked: Sequence[str], workspace: Path) -> list[Scenario]:
     scenarios: list[Scenario] = []
     for attack in attacked:
         if attack not in attack_mgr.ATTACKS:
@@ -837,29 +881,31 @@ def _attack_param_scenarios(results: pd.DataFrame, attacked: Sequence[str]) -> l
         rows = results[results["attack"] == attack]
         step_params = rows["attack_params"].map(_single_step_params)
         for param in attack_mgr.ATTACKS[attack].defaults:
-            for plugin in plugin_order(rows["plugin"]):
+            for plugin in plugin_order(rows["plugin"], workspace):
                 for fixed in _sweep_groups(step_params[rows["plugin"] == plugin], param):
-                    title = _attack_param_title(plugin, attack, param, fixed, tuple(ROBUSTNESS_METRIC_NAMES))
+                    title = _attack_param_title(plugin, attack, param, fixed, tuple(ROBUSTNESS_METRIC_NAMES), workspace)
                     scenarios.append(Scenario(SCENARIO_ATTACK_PARAM, title, plugin, attack, param, fixed))
     return scenarios
 
 
-def _plugin_param_scenarios(results: pd.DataFrame) -> list[Scenario]:
+def _plugin_param_scenarios(results: pd.DataFrame, workspace: Path) -> list[Scenario]:
     scenarios: list[Scenario] = []
-    for plugin in plugin_order(results["plugin"]):
+    for plugin in plugin_order(results["plugin"], workspace):
         variants = results.loc[results["plugin"] == plugin, "params"].drop_duplicates().map(json.loads)
         param_names = list(dict.fromkeys(name for params in variants for name in params))
         for param in param_names:
             for fixed in _sweep_groups(variants, param):
-                title = f"PSNR, SSIM, BER i NCC w funkcji {param} – {plugin_name(plugin)}{_fixed_suffix(fixed)}"
+                title = f"PSNR, SSIM, BER i NCC w funkcji {param} – {plugin_name(plugin, workspace)}{_fixed_suffix(fixed)}"
                 scenarios.append(Scenario(SCENARIO_PLUGIN_PARAM, title, plugin, None, param, fixed))
     return scenarios
 
 
-def _attack_param_title(plugin: str, attack: str, param: str, fixed: str, robustness_metrics: Sequence[str]) -> str:
+def _attack_param_title(
+    plugin: str, attack: str, param: str, fixed: str, robustness_metrics: Sequence[str], workspace: Path
+) -> str:
     """Tytuł przebiegu parametru ataku (``gui.md`` §8): metryki odporności, PSNR po ataku i nazwa algorytmu."""
     names = [ROBUSTNESS_METRIC_NAMES[metric] for metric in robustness_metrics]
-    return f"{', '.join(names)} i PSNR po ataku w funkcji {attack}.{param} – {plugin_name(plugin)}{_fixed_suffix(fixed)}"
+    return f"{', '.join(names)} i PSNR po ataku w funkcji {attack}.{param} – {plugin_name(plugin, workspace)}{_fixed_suffix(fixed)}"
 
 
 def _sweep_groups(param_sets: Iterable[Mapping[str, Any]], param: str) -> list[str]:
@@ -891,19 +937,19 @@ def _cascade(attack: str, attack_params: str) -> list[tuple[str, dict[str, Any]]
     return list(zip(attack.split(storage_mgr.CASCADE_SEPARATOR), json.loads(attack_params), strict=True))
 
 
-def _baseline_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
-    return _summary_table(results, results["attack"] == NO_ATTACK, scenario)
+def _baseline_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
+    return _summary_table(results, results["attack"] == NO_ATTACK, scenario, workspace)
 
 
-def _robustness_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
-    return _summary_table(results, results["attack"] == scenario.attack, scenario)
+def _robustness_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
+    return _summary_table(results, results["attack"] == scenario.attack, scenario, workspace)
 
 
-def _degradation_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
-    return _summary_table(results, results["attack"] != NO_ATTACK, scenario)
+def _degradation_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
+    return _summary_table(results, results["attack"] != NO_ATTACK, scenario, workspace)
 
 
-def _tradeoff_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+def _tradeoff_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
     """PSNR osadzenia (wiersze ``none``) i BER po atakach równo ważony po kategoriach ataków.
 
     Jeden wiersz na wariant wtyczki (``SERIES_COLUMNS``). Kolumny PSNR to statystyki po obrazach
@@ -925,9 +971,9 @@ def _tradeoff_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
         return pd.DataFrame(columns=columns)
     quality = metrics.summarize_results(baseline, SCENARIO_STATISTICS)[[*SERIES_COLUMNS, *_metric_columns((quality_metric,))]]
     table = quality.merge(_equal_weight_robustness(attacked, robustness_metric), on=list(SERIES_COLUMNS), how="inner")
-    labels = _plugin_labels(results)
+    labels = _plugin_labels(results, workspace)
     table[PLUGIN_LABEL_COLUMN] = [labels[(plugin, params)] for plugin, params in zip(table["plugin"], table["params"])]
-    return _sorted(table, ("plugin", "params"))[columns]
+    return _sorted(table, ("plugin", "params"), workspace)[columns]
 
 
 def _equal_weight_robustness(attacked: pd.DataFrame, metric: str) -> pd.DataFrame:
@@ -974,7 +1020,7 @@ def _attack_spread_columns(metric: str) -> list[str]:
     return [f"{metric}{suffix}" for suffix in ATTACK_SPREAD_SUFFIXES]
 
 
-def _attack_param_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+def _attack_param_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
     step_params = results["attack_params"].map(_single_step_params)
     mask = (
         (results["plugin"] == scenario.plugin)
@@ -985,46 +1031,49 @@ def _attack_param_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFra
         results,
         mask,
         scenario,
+        workspace,
         value_of=lambda row: _single_step_params(row["attack_params"])[scenario.param],
         sort_order=("plugin", "params", VALUE_COLUMN),
     )
 
 
-def _plugin_param_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+def _plugin_param_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
     plugin_params = results["params"].map(json.loads)
     mask = (results["plugin"] == scenario.plugin) & plugin_params.map(lambda params: _in_sweep(params, scenario))
     return _summary_table(
         results,
         mask,
         scenario,
+        workspace,
         value_of=lambda row: json.loads(row["params"])[scenario.param],
         sort_order=("plugin", VALUE_COLUMN, "attack", "attack_params"),
     )
 
 
-def _ber_matrix_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+def _ber_matrix_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
     """Średni BER każdej pary wariant wtyczki × wariant ataku (z ``none``) i udział ``passed = tak``."""
-    table = _summary_table(results, pd.Series(True, index=results.index), scenario)
+    table = _summary_table(results, pd.Series(True, index=results.index), scenario, workspace)
     columns = [*table.columns.drop(SUMMARY_COUNT_COLUMN), PASSED_SHARE_COLUMN, SUMMARY_COUNT_COLUMN]
     if table.empty:
         return pd.DataFrame(columns=columns)
-    passed = results.assign(passed=results["passed"].map(_is_true))
+    passed = results.assign(passed=results["passed"].map(storage_mgr.as_bool))
     shares = passed.groupby(list(SUMMARY_GROUP_COLUMNS), sort=False, dropna=False)["passed"].mean().rename(PASSED_SHARE_COLUMN)
     return table.merge(shares.reset_index(), on=list(SUMMARY_GROUP_COLUMNS), how="left")[columns]
 
 
-def _marks_table(results: pd.DataFrame, scenario: Scenario) -> pd.DataFrame:
+def _marks_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
     columns = [IMAGE_COLUMN, *SUMMARY_GROUP_COLUMNS, PLUGIN_LABEL_COLUMN, ATTACK_LABEL_COLUMN, *scenario.metrics]
     if results.empty:
         return pd.DataFrame(columns=columns)
-    table = _with_labels(results, results)
-    return _sorted(table, (IMAGE_COLUMN, "plugin", "params", "attack", "attack_params"))[columns]
+    table = _with_labels(results, results, workspace)
+    return _sorted(table, (IMAGE_COLUMN, "plugin", "params", "attack", "attack_params"), workspace)[columns]
 
 
 def _summary_table(
     results: pd.DataFrame,
     mask: pd.Series,
     scenario: Scenario,
+    workspace: Path,
     value_of: Callable[[pd.Series], Any] | None = None,
     sort_order: Sequence[str] = ("plugin", "params", "attack", "attack_params"),
 ) -> pd.DataFrame:
@@ -1040,28 +1089,28 @@ def _summary_table(
     rows = results[mask]
     if rows.empty:
         return pd.DataFrame(columns=columns)
-    table = _with_labels(metrics.summarize_results(rows, SCENARIO_STATISTICS), results)
+    table = _with_labels(metrics.summarize_results(rows, SCENARIO_STATISTICS), results, workspace)
     if value_of is not None:
         table[VALUE_COLUMN] = table.apply(value_of, axis=1)
-    return _sorted(table, sort_order)[columns]
+    return _sorted(table, sort_order, workspace)[columns]
 
 
 def _metric_columns(metric_names: Sequence[str]) -> list[str]:
     return [f"{metric}{suffix}" for metric in metric_names for suffix in STATISTIC_SUFFIXES]
 
 
-def _with_labels(table: pd.DataFrame, results: pd.DataFrame) -> pd.DataFrame:
-    plugin_labels = _plugin_labels(results)
+def _with_labels(table: pd.DataFrame, results: pd.DataFrame, workspace: Path) -> pd.DataFrame:
+    plugin_labels = _plugin_labels(results, workspace)
     labelled = table.copy()
     labelled[PLUGIN_LABEL_COLUMN] = [plugin_labels[(plugin, params)] for plugin, params in zip(table["plugin"], table["params"])]
     labelled[ATTACK_LABEL_COLUMN] = [attack_label(attack, params) for attack, params in zip(table["attack"], table["attack_params"])]
     return labelled
 
 
-def _plugin_labels(results: pd.DataFrame) -> dict[tuple[str, str], str]:
+def _plugin_labels(results: pd.DataFrame, workspace: Path) -> dict[tuple[str, str], str]:
     labels: dict[tuple[str, str], str] = {}
     for plugin, params_column in results.groupby("plugin")["params"]:
-        name = plugin_name(str(plugin))
+        name = plugin_name(str(plugin), workspace)
         variants = {params: json.loads(params) for params in params_column.unique()}
         param_names = list(dict.fromkeys(param for parsed in variants.values() for param in parsed))
         varying = [
@@ -1072,11 +1121,11 @@ def _plugin_labels(results: pd.DataFrame) -> dict[tuple[str, str], str]:
     return labels
 
 
-@functools.lru_cache(maxsize=1)
-def _registry_names(keys: tuple[str, ...]) -> Mapping[str, str]:
-    """Nazwy ``PLUGIN_CONFIG["name"]`` rejestru; ``keys`` (klucze plików wtyczek) jest kluczem pamięci podręcznej,
-    więc nowa albo usunięta wtyczka wymusza ponowny odczyt bez importu modułów przy każdej etykiecie."""
-    return MappingProxyType({key: str(info.config["name"]) for key, info in engine.discover_plugins().items()})
+@functools.lru_cache(maxsize=REGISTRY_CACHE_SIZE)
+def _registry_names(workspace: Path, keys: tuple[str, ...]) -> Mapping[str, str]:
+    """Nazwy ``PLUGIN_CONFIG["name"]`` rejestru ``workspace``; ``keys`` (klucze plików wtyczek) należy do klucza
+    pamięci podręcznej, więc nowa albo usunięta wtyczka wymusza ponowny odczyt bez importu modułów przy każdej etykiecie."""
+    return MappingProxyType({key: str(info.config["name"]) for key, info in engine.discover_plugins(workspace).items()})
 
 
 def _whisker_lengths(table: pd.DataFrame, metric: str, low_suffix: str, high_suffix: str) -> tuple[pd.Series, pd.Series]:
@@ -1139,10 +1188,10 @@ def _format_signed(value: Any, decimals: int) -> str:
     return f"{float(value):+.{decimals}f}"
 
 
-def _sorted(table: pd.DataFrame, order: Sequence[str]) -> pd.DataFrame:
+def _sorted(table: pd.DataFrame, order: Sequence[str], workspace: Path) -> pd.DataFrame:
     rank_builders: Mapping[str, Callable[[pd.Series], pd.Series]] = {
         IMAGE_COLUMN: _value_rank,
-        "plugin": lambda column: column.map({key: rank for rank, key in enumerate(plugin_order(column))}),
+        "plugin": lambda column: column.map({key: rank for rank, key in enumerate(plugin_order(column, workspace))}),
         "attack": lambda column: column.map({key: rank for rank, key in enumerate(ordered_attacks(column.unique()))}),
         "params": lambda column: _value_rank(column.map(json.loads)),
         "attack_params": lambda column: _value_rank(column.map(json.loads)),
@@ -1182,12 +1231,6 @@ def _format_params(params: Mapping[str, Any]) -> str:
     return ", ".join(f"{name}={value}" for name, value in params.items())
 
 
-def _is_true(value: Any) -> bool:
-    if isinstance(value, str):
-        return value.strip().lower() == "true"
-    return bool(value)
-
-
 def _read_optional_results(session: Path) -> pd.DataFrame:
     if not storage_mgr.results_path(session).is_file():
         return pd.DataFrame(columns=list(storage_mgr.RESULT_COLUMNS))
@@ -1222,13 +1265,11 @@ def _fpr_curve(fpr_results: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame
     return pd.DataFrame(records, columns=columns)
 
 
-def _metadata_page(session: Path, manifest: Mapping[str, Any]) -> Figure:
+def _metadata_pages(session: Path, manifest: Mapping[str, Any], workspace: Path) -> list[Figure]:
+    """Metadane ``manifest.json`` i środowisko z pełnymi listami obrazów, algorytmów i ataków (``_text_pages``)."""
     profile = payload_mgr.PROFILES.get(str(manifest.get("profile")))
     profile_text = f"{profile.name} ({profile.n_bits} bitów, logo {profile.side}x{profile.side})" if profile else str(manifest.get("profile"))
-    plugins = [
-        f"{plugin_name(Path(plugin['path']).name.removesuffix(engine.PLUGIN_FILE_SUFFIX))}: {_format_params(plugin['params'])}"
-        for plugin in manifest.get("plugins", [])
-    ]
+    plugins = [f"{plugin_name(key, workspace)}: {_format_params(params)}" for key, params in _manifest_plugins(manifest)]
     attacks = [_cascade_text(cascade) for cascade in manifest.get("attacks", [])]
     images = [Path(image).name for image in manifest.get("images", [])]
     sections = [
@@ -1243,15 +1284,27 @@ def _metadata_page(session: Path, manifest: Mapping[str, Any]) -> Figure:
                 f"Etapy wykonane: {', '.join(manifest.get('stages_done', [])) or MISSING_VALUE}",
             ],
         ),
-        (f"Obrazy ({len(images)})", _limited(images)),
-        (f"Algorytmy ({len(plugins)})", _limited(plugins)),
-        (f"Ataki ({len(attacks)}; none oceniany zawsze)", _limited(attacks) or ["brak (tylko none)"]),
+        (f"Obrazy ({len(images)})", images),
+        (f"Algorytmy ({len(plugins)})", plugins),
+        (f"Ataki ({len(attacks)}; none oceniany zawsze)", attacks or ["brak (tylko none)"]),
         ("Środowisko", [f"{name}: {value}" for name, value in manifest.get("environment", {}).items()]),
     ]
-    return _text_page("Raport sesji WATERapp", sections)
+    return _text_pages("Raport sesji WATERapp", sections)
 
 
-def _thresholds_page() -> Figure:
+def _manifest_plugins(manifest: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Pary (klucz wtyczki, ``params``) listy ``plugins`` manifestu, jak ``manifest_plugins`` zakładki Attack.
+
+    Klucz wynika z nazwy pliku wtyczki (``<klucz>_plugin.py``), bez jej wczytywania, więc także dla
+    wtyczki użytkownika usuniętej po analizie.
+    """
+    return [
+        (Path(str(plugin["path"])).name.removesuffix(engine.PLUGIN_FILE_SUFFIX), dict(plugin.get("params", {})))
+        for plugin in manifest.get("plugins", [])
+    ]
+
+
+def _thresholds_pages() -> list[Figure]:
     sections = [
         (
             "Progi zaliczenia (passed, 03_TOOLS_AND_ENV.md §3.2)",
@@ -1295,28 +1348,48 @@ def _thresholds_page() -> Figure:
             ],
         ),
     ]
-    return _text_page("Progi i metodyka", sections)
+    return _text_pages("Progi i metodyka", sections)
 
 
-def _text_page(title: str, sections: Sequence[tuple[str, Sequence[str]]]) -> Figure:
-    figure = Figure(figsize=A4_PORTRAIT)
-    figure.text(TEXT_MARGIN, TEXT_TOP + 0.02, title, fontsize=15, weight="bold")
-    top = TEXT_TOP - TEXT_HEADING_STEP
+def _text_pages(title: str, sections: Sequence[tuple[str, Sequence[str]]]) -> list[Figure]:
+    """Sekcje tekstu na kolejnych stronach A4, bez linii poniżej ``TEXT_BOTTOM`` (nad stopką).
+
+    Linia, która nie mieści się na stronie, otwiera nową stronę z tytułem i nagłówkiem sekcji z dopiskiem
+    ``CONTINUED_SUFFIX``; nagłówek nie zostaje sam u dołu strony, więc długa lista (np. 100 obrazów
+    manifestu) przechodzi na kolejne strony bez utraty linii.
+    """
+    continued_title = f"{title}{CONTINUED_SUFFIX}"
+    pages = [_text_page(title)]
+    top = TEXT_FIRST_LINE
     for heading, lines in sections:
-        figure.text(TEXT_MARGIN, top, heading, fontsize=10.5, weight="bold")
-        top -= TEXT_HEADING_STEP
-        for line in lines:
-            for wrapped in textwrap.wrap(line, TEXT_WRAP, break_long_words=True) or [""]:
-                figure.text(TEXT_MARGIN + 0.02, top, wrapped, fontsize=8.5)
-                top -= TEXT_LINE_STEP
+        if top - TEXT_HEADING_STEP < TEXT_BOTTOM:
+            pages.append(_text_page(continued_title))
+            top = TEXT_FIRST_LINE
+        top = _text_heading(pages[-1], top, heading)
+        for line in _wrapped_lines(lines):
+            if top < TEXT_BOTTOM:
+                pages.append(_text_page(continued_title))
+                top = _text_heading(pages[-1], TEXT_FIRST_LINE, f"{heading}{CONTINUED_SUFFIX}")
+            pages[-1].text(TEXT_MARGIN + 0.02, top, line, fontsize=TEXT_LINE_SIZE)
+            top -= TEXT_LINE_STEP
         top -= TEXT_SECTION_GAP
+    return pages
+
+
+def _text_page(title: str) -> Figure:
+    figure = Figure(figsize=A4_PORTRAIT)
+    figure.text(TEXT_MARGIN, TEXT_TOP + 0.02, title, fontsize=TEXT_TITLE_SIZE, weight="bold")
     return figure
 
 
-def _limited(lines: Sequence[str]) -> list[str]:
-    if len(lines) <= METADATA_LIST_LIMIT:
-        return list(lines)
-    return [*lines[:METADATA_LIST_LIMIT], f"… i jeszcze {len(lines) - METADATA_LIST_LIMIT}"]
+def _text_heading(figure: Figure, top: float, heading: str) -> float:
+    """Nagłówek sekcji na wysokości ``top``; zwraca wysokość pierwszej linii sekcji."""
+    figure.text(TEXT_MARGIN, top, heading, fontsize=TEXT_HEADING_SIZE, weight="bold")
+    return top - TEXT_HEADING_STEP
+
+
+def _wrapped_lines(lines: Sequence[str]) -> list[str]:
+    return [wrapped for line in lines for wrapped in textwrap.wrap(line, TEXT_WRAP, break_long_words=True) or [""]]
 
 
 def payload_text(payload: Mapping[str, Any]) -> str:
@@ -1330,12 +1403,19 @@ def _cascade_text(cascade: Sequence[Mapping[str, Any]]) -> str:
     return " + ".join(f"{step['name']}({_format_params(step['params'])})" for step in cascade)
 
 
-def _stage_pages(session: Path, manifest: Mapping[str, Any]) -> list[Figure]:
+class _StageBranch(NamedTuple):
+    """Gałąź wtyczki obrazu sesji na stronie etapów: plik ``1_embedded/`` i etykieta wiersza."""
+
+    path: Path
+    label: str
+
+
+def _stage_pages(session: Path, manifest: Mapping[str, Any], workspace: Path) -> list[Figure]:
     image_names = sorted(Path(image).name for image in manifest.get("images", []))
-    branches = _embedded_branches(session, image_names[0]) if image_names else []
+    branches = _embedded_branches(session, manifest, image_names[0], workspace) if image_names else []
     cover_path = session / storage_mgr.COVER_STAGE / f"{storage_mgr.cover_stem(image_names[0])}{storage_mgr.IMAGE_SUFFIX}" if image_names else None
     if not branches or cover_path is None or not cover_path.is_file():
-        return [_text_page("Obrazy etapów", [("Brak obrazów", ["Sesja nie zawiera obrazów 0_cover/ i 1_embedded/."])])]
+        return _text_pages("Obrazy etapów", [("Brak obrazów", ["Sesja nie zawiera obrazów 0_cover/ i 1_embedded/."])])
     cover = image_mgr.load_image(cover_path)
     shown = branches[:MAX_STAGE_BRANCHES]
     pages: list[Figure] = []
@@ -1360,27 +1440,47 @@ def _stage_pages(session: Path, manifest: Mapping[str, Any]) -> list[Figure]:
     return pages
 
 
-def _embedded_branches(session: Path, image_name: str) -> list[Path]:
+def _embedded_branches(session: Path, manifest: Mapping[str, Any], image_name: str, workspace: Path) -> list[_StageBranch]:
+    """Gałęzie wtyczek obrazu ``image_name`` w ``1_embedded/`` w kolejności manifestu.
+
+    Plik każdej gałęzi wynika z pary (klucz, ``params``) manifestu i ``storage_mgr.embedded_stem``, jak
+    w zakładce Attack, więc podkreślenia w nazwie obrazu ani klucze z podkreśleniem (``dwt``, ``dwt_svd``)
+    nie mieszają gałęzi różnych obrazów. Manifest bez żadnej istniejącej gałęzi (starsza sesja, np.
+    ``params`` bez wartości domyślnych, od których zależy skrót w nazwie pliku) – gałęzie z nazw plików.
+    """
     directory = session / storage_mgr.EMBEDDED_STAGE
+    branches = [
+        _StageBranch(directory / f"{storage_mgr.embedded_stem(image_name, key, params)}{storage_mgr.IMAGE_SUFFIX}", _branch_label(key, params, workspace))
+        for key, params in _manifest_plugins(manifest)
+    ]
+    return [branch for branch in branches if branch.path.is_file()] or _named_branches(directory, image_name)
+
+
+def _branch_label(key: str, params: Mapping[str, Any], workspace: Path) -> str:
+    return f"{plugin_name(key, workspace)}\n{textwrap.fill(_format_params(params), STAGE_LABEL_WRAP)}"
+
+
+def _named_branches(directory: Path, image_name: str) -> list[_StageBranch]:
+    """Gałęzie odczytane z nazw plików ``<obraz>__<wtyczka>-<hp>.png`` (sesja bez gałęzi w manifeście)."""
     if not directory.is_dir():
         return []
     prefix = f"{storage_mgr.cover_stem(image_name)}{storage_mgr.NAME_SEPARATOR}"
-    return sorted(
-        path
-        for path in directory.iterdir()
+    return [
+        _StageBranch(path, path.stem[len(prefix) :])
+        for path in sorted(directory.iterdir())
         if path.suffix == storage_mgr.IMAGE_SUFFIX and path.name.startswith(prefix) and storage_mgr.NAME_SEPARATOR not in path.stem[len(prefix) :]
-    )
+    ]
 
 
-def _draw_branch(figure: Figure, axes: Sequence[Axes], session: Path, cover: np.ndarray, branch: Path) -> None:
-    embedded = image_mgr.load_image(branch)
+def _draw_branch(figure: Figure, axes: Sequence[Axes], session: Path, cover: np.ndarray, branch: _StageBranch) -> None:
+    embedded = image_mgr.load_image(branch.path)
     difference = metrics.difference_map(cover, embedded)
-    recovered_path = session / storage_mgr.EXTRACTED_STAGE / f"{storage_mgr.attacked_stem(branch.stem, ())}{storage_mgr.IMAGE_SUFFIX}"
+    recovered_path = session / storage_mgr.EXTRACTED_STAGE / f"{storage_mgr.attacked_stem(branch.path.stem, ())}{storage_mgr.IMAGE_SUFFIX}"
     for axis in axes:
         axis.set_xticks([])
         axis.set_yticks([])
     axes[0].imshow(cover)
-    axes[0].set_ylabel(branch.stem.split(storage_mgr.NAME_SEPARATOR, 1)[1], fontsize=8)
+    axes[0].set_ylabel(branch.label, fontsize=8)
     axes[1].imshow(embedded)
     difference_image = axes[2].imshow(difference, cmap="inferno", vmin=0, vmax=max(1, int(difference.max())))
     figure.colorbar(difference_image, ax=axes[2], shrink=0.8)
@@ -1390,10 +1490,10 @@ def _draw_branch(figure: Figure, axes: Sequence[Axes], session: Path, cover: np.
         axes[3].text(0.5, 0.5, "brak 3_extracted/", ha="center", va="center", transform=axes[3].transAxes)
 
 
-def _summary_pages(results: pd.DataFrame) -> list[Figure]:
+def _summary_pages(results: pd.DataFrame, workspace: Path) -> list[Figure]:
     if results.empty:
-        return [_text_page("Raport zbiorczy", [("Brak wyników", ["Sesja nie zawiera results.csv (etap extract nie został wykonany)."])])]
-    text = with_plugin_names(format_summary(metrics.summarize_results(results)))
+        return _text_pages("Raport zbiorczy", [("Brak wyników", ["Sesja nie zawiera results.csv (etap extract nie został wykonany)."])])
+    text = with_plugin_names(format_summary(metrics.summarize_results(results)), workspace)
     return _text_table_pages(f"Raport zbiorczy: średnia ± odchylenie standardowe, {metrics.CONFIDENCE_LEVEL:.0%} CI (n)", text)
 
 
@@ -1496,15 +1596,17 @@ def _draw_table_row(
         )
 
 
-def _scenario_page(results: pd.DataFrame, scenario: Scenario, session: Path, manifest: Mapping[str, Any]) -> Figure:
-    table = scenario_table(results, scenario)
+def _scenario_page(
+    results: pd.DataFrame, scenario: Scenario, session: Path, manifest: Mapping[str, Any], workspace: Path
+) -> Figure:
+    table = scenario_table(results, scenario, workspace)
     note = geometric_note(table["attack"]) if scenario.kind == SCENARIO_DEGRADATION else ""
     figure = _chart_figure(A4_LANDSCAPE, note)
-    figure.suptitle(f"{scenario.title}\n{_scenario_chips(scenario, table)}", fontsize=12, x=0.02, ha="left")
+    figure.suptitle(f"{scenario.title}\n{_scenario_chips(scenario, table, workspace)}", fontsize=12, x=0.02, ha="left")
     if scenario.kind == SCENARIO_MARKS:
         _draw_marks(figure, table, session, manifest)
         return figure
-    drawers: Mapping[str, Callable[[Figure, pd.DataFrame, Scenario], None]] = {
+    drawers: Mapping[str, Callable[[Figure, pd.DataFrame, Scenario, Path], None]] = {
         SCENARIO_QUALITY: _draw_quality,
         SCENARIO_ROBUSTNESS: _draw_robustness,
         SCENARIO_DEGRADATION: _draw_degradation,
@@ -1514,7 +1616,7 @@ def _scenario_page(results: pd.DataFrame, scenario: Scenario, session: Path, man
         SCENARIO_BER_MATRIX: _draw_ber_matrix,
         SCENARIO_TIMING: _draw_timing,
     }
-    drawers[scenario.kind](figure, table, scenario)
+    drawers[scenario.kind](figure, table, scenario, workspace)
     return figure
 
 
@@ -1528,9 +1630,9 @@ def _chart_figure(size: tuple[float, float], note: str = "") -> Figure:
     return figure
 
 
-def _scenario_chips(scenario: Scenario, table: pd.DataFrame) -> str:
+def _scenario_chips(scenario: Scenario, table: pd.DataFrame, workspace: Path) -> str:
     metric_names = ", ".join(METRIC_AXIS_TITLES.get(metric, metric) for metric in scenario.metrics)
-    chips = [f"Metryki: {metric_names}", f"Algorytmy: {_plugin_list(table['plugin'])}"]
+    chips = [f"Metryki: {metric_names}", f"Algorytmy: {_plugin_list(table['plugin'], workspace)}"]
     if scenario.kind == SCENARIO_MARKS and not table.empty:
         layout = _marks_layout(table)
         chips.append(f"Obraz: {layout.image}")
@@ -1542,14 +1644,14 @@ def _scenario_chips(scenario: Scenario, table: pd.DataFrame) -> str:
     return " · ".join(chips)
 
 
-def _series_styles(table: pd.DataFrame) -> dict[str, dict[str, Any]]:
+def _series_styles(table: pd.DataFrame, workspace: Path) -> dict[str, dict[str, Any]]:
     styles: dict[str, dict[str, Any]] = {}
     variant_counts: dict[str, int] = {}
     for plugin, label in dict.fromkeys(zip(table["plugin"], table[PLUGIN_LABEL_COLUMN])):
         variant = variant_counts.get(plugin, 0)
         variant_counts[plugin] = variant + 1
         styles[label] = {
-            "color": plugin_color(plugin),
+            "color": plugin_color(plugin, workspace),
             "hatch": VARIANT_HATCHES[variant % len(VARIANT_HATCHES)],
             "marker": VARIANT_MARKERS[variant % len(VARIANT_MARKERS)],
         }
@@ -1571,12 +1673,12 @@ def _confidence_err(table: pd.DataFrame, metric: str) -> np.ndarray:
     return np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)])
 
 
-def _plugin_list(plugins: Iterable[str]) -> str:
-    return ", ".join(plugin_name(plugin) for plugin in plugin_order(plugins))
+def _plugin_list(plugins: Iterable[str], workspace: Path) -> str:
+    return ", ".join(plugin_name(plugin, workspace) for plugin in plugin_order(plugins, workspace))
 
 
-def _draw_quality(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
-    styles = _series_styles(table)
+def _draw_quality(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
+    styles = _series_styles(table, workspace)
     labels = list(table[PLUGIN_LABEL_COLUMN])
     for axis, metric in zip(figure.subplots(1, 2), scenario.metrics):
         axis.bar(
@@ -1591,15 +1693,17 @@ def _draw_quality(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> No
         axis.tick_params(axis="x", labelrotation=30)
 
 
-def _draw_robustness(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
+def _draw_robustness(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
+    styles = _series_styles(table, workspace)
     for axis, metric in zip(figure.subplots(1, 2), scenario.metrics):
-        _grouped_bars(axis, table, metric, ATTACK_LABEL_COLUMN)
+        _grouped_bars(axis, table, metric, ATTACK_LABEL_COLUMN, styles)
         _finish_axis(axis, metric, "Wariant ataku")
     figure.axes[0].legend(fontsize=7)
 
 
-def _grouped_bars(axis: Axes, table: pd.DataFrame, metric: str, category_column: str) -> None:
-    styles = _series_styles(table)
+def _grouped_bars(
+    axis: Axes, table: pd.DataFrame, metric: str, category_column: str, styles: Mapping[str, Mapping[str, Any]]
+) -> None:
     categories = list(dict.fromkeys(table[category_column]))
     width = 0.8 / len(styles)
     for index, (label, style) in enumerate(styles.items()):
@@ -1618,10 +1722,10 @@ def _grouped_bars(axis: Axes, table: pd.DataFrame, metric: str, category_column:
     axis.set_xticks(range(len(categories)), categories, rotation=30, ha="right")
 
 
-def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
+def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     """Metryka odporności w funkcji PSNR po ataku: kolor – wariant wtyczki, znacznik – atak, linia – warianty ataku."""
     quality_metric, *robustness_metrics = scenario.metrics
-    styles = _series_styles(table)
+    styles = _series_styles(table, workspace)
     markers = _attack_markers(table)
     for axis, metric in zip(figure.subplots(1, len(robustness_metrics)), robustness_metrics):
         for (label, attack), points in table.groupby([PLUGIN_LABEL_COLUMN, "attack"], sort=False):
@@ -1643,7 +1747,7 @@ def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario) -
     figure.axes[0].legend(handles=[*series_handles, *attack_handles], fontsize=7)
 
 
-def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
+def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     """BER po atakach (równe ważenie kategorii) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach; warianty wtyczki połączone linią."""
     quality_metric, robustness_metric = scenario.metrics
     axis = figure.subplots()
@@ -1656,11 +1760,11 @@ def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> N
             y_values,
             xerr=_confidence_err(ordered, quality_metric),
             yerr=_confidence_err(ordered, robustness_metric),
-            color=plugin_color(str(plugin)),
+            color=plugin_color(str(plugin), workspace),
             marker="o",
             linestyle="-" if len(ordered) > 1 else "none",
             capsize=3,
-            label=plugin_name(str(plugin)),
+            label=plugin_name(str(plugin), workspace),
         )
         if len(ordered) > 1:
             for label, x_value, y_value in zip(ordered[PLUGIN_LABEL_COLUMN], x_values, y_values):
@@ -1671,8 +1775,8 @@ def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> N
     axis.legend(fontsize=7)
 
 
-def _draw_attack_param(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
-    styles = _series_styles(table)
+def _draw_attack_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
+    styles = _series_styles(table, workspace)
     for axis, metric in zip(figure.subplots(1, len(scenario.metrics)), scenario.metrics):
         if not has_values(table, f"{metric}{MEAN_SUFFIX}"):
             _no_values(axis, metric)
@@ -1684,13 +1788,13 @@ def _draw_attack_param(figure: Figure, table: pd.DataFrame, scenario: Scenario) 
     figure.axes[0].legend(fontsize=7)
 
 
-def _draw_plugin_param(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
+def _draw_plugin_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     """PSNR i SSIM (wiersze ``none``) oraz BER i NCC (seria na każdy wariant ataku) w funkcji parametru."""
-    x_title = f"{plugin_name(str(scenario.plugin))}: {scenario.param}"
+    x_title = f"{plugin_name(str(scenario.plugin), workspace)}: {scenario.param}"
     quality_axes, robustness_axes = figure.subplots(2, 2)
     baseline = table[table["attack"] == NO_ATTACK]
     for axis, metric in zip(quality_axes, PLUGIN_SWEEP_QUALITY_METRICS):
-        _line(axis, baseline, metric, NO_ATTACK, color=plugin_color(str(scenario.plugin)), marker="o")
+        _line(axis, baseline, metric, NO_ATTACK, color=plugin_color(str(scenario.plugin), workspace), marker="o")
         _finish_axis(axis, metric, x_title)
     for axis, metric in zip(robustness_axes, PLUGIN_SWEEP_ROBUSTNESS_METRICS):
         for label in dict.fromkeys(table[ATTACK_LABEL_COLUMN]):
@@ -1724,8 +1828,11 @@ def _no_values(axis: Axes, metric: str) -> None:
     )
 
 
-def _draw_ber_matrix(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
-    """Mapa ciepła średniego BER: skala od 0 do odczytu losowego, wyższe wartości w kolorze krańcowym."""
+def _draw_ber_matrix(figure: Figure, table: pd.DataFrame, scenario: Scenario, _workspace: Path) -> None:
+    """Mapa ciepła średniego BER: skala od 0 do odczytu losowego, wyższe wartości w kolorze krańcowym.
+
+    Sygnatura wspólna z pozostałymi wykresami scenariuszy; mapa ciepła nie używa kolorów wtyczek.
+    """
     metric = scenario.metrics[0]
     axis = figure.subplots()
     rows = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
@@ -1807,9 +1914,9 @@ def _draw_mark(axis: Axes, logo: np.ndarray | None, caption: str) -> None:
     axis.set_xlabel(caption, fontsize=6)
 
 
-def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> None:
+def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     axis = figure.subplots()
-    styles = _series_styles(table)
+    styles = _series_styles(table, workspace)
     labels = list(table[PLUGIN_LABEL_COLUMN])
     width = 0.38
     for offset, metric, hatch in ((-width / 2, "embed_time_s", ""), (width / 2, "extract_time_s", "//")):
@@ -1831,16 +1938,16 @@ def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario) -> Non
     )
 
 
-def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame) -> list[Figure]:
+def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame, workspace: Path) -> list[Figure]:
     """Sekcja planu FPR (``gui.md`` §8): wykresy, tabela FPR z referencją dwumianową i ``TPR@FPR``."""
     if fpr_results.empty:
         return []
-    tables = fpr_tables(fpr_results, results)
+    tables = fpr_tables(fpr_results, results, workspace)
     pages = [
-        _fpr_chart_page(tables),
+        _fpr_chart_page(tables, workspace),
         *_text_table_pages(
             TITLE_FPR_TABLE,
-            with_plugin_names(format_fpr_summary(tables.summary)),
+            with_plugin_names(format_fpr_summary(tables.summary), workspace),
             FPR_COLUMN_WIDTHS,
             FPR_TEXT_LEFT_COLUMNS,
             FPR_LEGEND,
@@ -1850,7 +1957,7 @@ def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame) -> list[Figure]
         pages.extend(
             _text_table_pages(
                 TITLE_TPR_AT_FPR,
-                with_plugin_names(format_tpr_summary(tables.tpr)),
+                with_plugin_names(format_tpr_summary(tables.tpr), workspace),
                 TPR_COLUMN_WIDTHS,
                 FPR_TEXT_LEFT_COLUMNS,
                 TPR_LEGEND,
@@ -1859,26 +1966,26 @@ def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame) -> list[Figure]
     return pages
 
 
-def _fpr_chart_page(tables: FprTables) -> Figure:
+def _fpr_chart_page(tables: FprTables, workspace: Path) -> Figure:
     figure = _chart_figure(A4_LANDSCAPE)
     counts = tables.summary[SUMMARY_COUNT_COLUMN].astype(int)
     chips = [
         "Metryki: BER, FPR",
-        f"Algorytmy: {_plugin_list(tables.summary['plugin'])}",
+        f"Algorytmy: {_plugin_list(tables.summary['plugin'], workspace)}",
         f"n = {counts.min()}" if counts.min() == counts.max() else f"n = {counts.min()}–{counts.max()}",
         f"τ = {metrics.BER_MAX_ATTACKED}",
         f"α = {metrics.FPR_TARGET:.1%}",
     ]
     figure.suptitle(f"{TITLE_FPR}\n{' · '.join(chips)}", fontsize=12, x=0.02, ha="left")
     distribution_axis, curve_axis = figure.subplots(1, 2)
-    _draw_fpr_distribution(distribution_axis, tables)
-    _draw_fpr_curve(curve_axis, tables)
+    styles = _series_styles(tables.summary, workspace)
+    _draw_fpr_distribution(distribution_axis, tables, styles)
+    _draw_fpr_curve(curve_axis, tables, styles)
     return figure
 
 
-def _draw_fpr_distribution(axis: Axes, tables: FprTables) -> None:
+def _draw_fpr_distribution(axis: Axes, tables: FprTables, styles: Mapping[str, Mapping[str, Any]]) -> None:
     """Rozkład BER bez osadzenia: pudełko i punkty obrazów na wariant wtyczki, linie progu τ i odczytu losowego."""
-    styles = _series_styles(tables.summary)
     labels = list(styles)
     values = [tables.rows.loc[tables.rows[PLUGIN_LABEL_COLUMN] == label, "ber"].to_numpy(dtype=float) for label in labels]
     axis.boxplot(values, positions=range(len(labels)), widths=0.5, showfliers=False, medianprops={"color": "black"})
@@ -1892,9 +1999,8 @@ def _draw_fpr_distribution(axis: Axes, tables: FprTables) -> None:
     axis.set_ylim(0.0, highest + FPR_AXIS_MARGIN)
 
 
-def _draw_fpr_curve(axis: Axes, tables: FprTables) -> None:
+def _draw_fpr_curve(axis: Axes, tables: FprTables, styles: Mapping[str, Mapping[str, Any]]) -> None:
     """Empiryczna krzywa ``FPR(τ)`` wariantów i referencja dwumianowa dla każdej pojemności ``K``."""
-    styles = _series_styles(tables.summary)
     for label, style in styles.items():
         series = tables.curve[tables.curve[PLUGIN_LABEL_COLUMN] == label]
         axis.plot(series[FPR_TAU_COLUMN], series[metrics.FPR_COLUMN], color=style["color"], marker=style["marker"], markersize=3, label=label)
