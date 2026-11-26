@@ -588,7 +588,7 @@ def recovered_mark_path(session: Path, row: Mapping[str, Any]) -> Path:
 
 @dataclass(frozen=True)
 class SessionComparison:
-    """Zestawienie dwóch sesji (szablon 5 planera, ``report --compare``; ``02_ARCHITECTURE.md`` §3).
+    """Zestawienie dwóch sesji (zakładka Analiza, ``report --compare``; ``02_ARCHITECTURE.md`` §3).
 
     ``overview`` – wiersz na wariant wtyczki (``COMPARISON_KEY_COLUMNS``): ``capacity_bits``, ``bpp``,
     ``psnr_mean`` osadzenia i ``ber_mean`` po atakach równo ważony po kategoriach (jak wykres kompromisu),

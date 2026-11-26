@@ -1,4 +1,4 @@
-"""Zakładka Session: bieżąca sesja, sloty current/previous/saved i akcje na sesjach.
+"""Zakładka Sesja: bieżąca sesja, sloty current/previous/saved i akcje na sesjach.
 
 Odpowiedniki CLI (``02_ARCHITECTURE.md`` §4): ``session status``, ``session save``, ``session restore``,
 ``session export``, ``session delete``, ``session clear``, ``session list``. Reguły slotów:
@@ -31,7 +31,7 @@ STAGE_ARROW: str = " → "
 def render() -> None:
     """Kafelki stanu (wypełniane po akcjach, więc pokazują stan po kliknięciu) i kafelki akcji."""
     ui.page_header(
-        "Session – Sesja robocza",
+        "Sesja robocza",
         "Stan bieżącej sesji, sloty current, previous i saved oraz zapis, przywracanie, eksport i usuwanie sesji.",
     )
     current_column, slots_column = st.columns(2)
@@ -181,7 +181,7 @@ def _render_current_session(current: Mapping[str, Any]) -> None:
     st.markdown("**Bieżąca sesja**")
     manifest = current["manifest"]
     if manifest is None:
-        st.info("Brak aktywnej sesji – zacznij od zakładki Embedding, Lab albo Analysis.")
+        st.info("Brak aktywnej sesji – zacznij od zakładki Osadzanie, Lab albo Analiza.")
         return
     ui.badge_row(
         [

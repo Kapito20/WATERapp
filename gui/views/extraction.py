@@ -1,4 +1,4 @@
-"""Zakładka Extraction: etap extract z oceną – znak odzyskany i results.csv bieżącej sesji.
+"""Zakładka Ekstrakcja: etap extract z oceną – znak odzyskany i results.csv bieżącej sesji.
 
 Odpowiedniki CLI: ``extract``, ``extract --file`` i ``report --pdf`` (``02_ARCHITECTURE.md`` §4), funkcje
 ``engine.extract()``, ``engine.extract_file()`` i ``report_mgr.export_pdf()``. Układ: ``agents/prompts/gui.md`` §7.4.
@@ -64,7 +64,7 @@ class OwnFileResult:
 def render() -> None:
     """Nagłówek z „Eksport PDF”, panel sterowania (źródło, akcja) i wyniki sesji albo wynik funkcji na pliku własnym."""
     actions = ui.page_header(
-        "Extraction – Studio ekstrakcji i weryfikacji",
+        "Studio ekstrakcji i weryfikacji",
         "Etap extract odczytuje znak z obrazów ze znakiem i po ataku, a ocena porównuje go ze znakiem wzorcowym "
         "(BER, NCC, passed).",
     )
@@ -95,7 +95,7 @@ def render() -> None:
 
 
 def _apply_image_query() -> None:
-    """Obraz z przejścia ``Embedding`` z pominięciem ataków ustawia filtr wyników jednorazowo.
+    """Obraz z przejścia ``Osadzanie`` z pominięciem ataków ustawia filtr wyników jednorazowo.
 
     Parametr jest usuwany z adresu, więc późniejsza zmiana filtru nie jest nadpisywana przy kolejnym przebiegu.
     """
@@ -124,7 +124,7 @@ def _render_session_controls() -> bool:
             ]
         )
         st.caption("Wtyczki z params i profil pochodzą z manifestu sesji; wtyczki nieślepe otrzymują obraz oryginalny.")
-    ready = ui.action_ready([] if embedded else ["obrazów ze znakiem w bieżącej sesji (zakładka Embedding)"])
+    ready = ui.action_ready([] if embedded else ["obrazów ze znakiem w bieżącej sesji (zakładka Osadzanie)"])
     return st.button(
         "Wyodrębnij i oceń",
         type="primary",
@@ -148,12 +148,12 @@ def _render_session_results() -> None:
     manifest = ui.current_manifest()
     results = ui.session_results(storage_mgr.current_dir())
     if manifest is None:
-        st.info("Brak aktywnej sesji – zacznij od zakładki Embedding.")
+        st.info("Brak aktywnej sesji – zacznij od zakładki Osadzanie.")
         return
     if results is None or results.empty:
         st.info(
             "Brak wyników oceny – kliknij „Wyodrębnij i oceń” w panelu sterowania; obrazy ze znakiem tworzy "
-            "zakładka Embedding, a obrazy po ataku – zakładka Attack."
+            "zakładka Osadzanie, a obrazy po ataku – zakładka Atak."
         )
         return
     ui.session_caption(manifest)
@@ -171,7 +171,7 @@ def _render_session_results() -> None:
         [
             ui.StageLink(
                 ANALYSIS_PAGE,
-                "Przejdź do zakładki Analysis (Analiza statystyczna)",
+                "Przejdź do zakładki Analiza",
                 {SESSION_QUERY: storage_mgr.CURRENT_DIR_NAME},
             )
         ]
@@ -352,7 +352,7 @@ def _render_own_file_result() -> None:
     result = st.session_state.get(OWN_RESULT_KEY)
     if result is None:
         st.info(
-            "Brak wyniku – wybierz obraz, algorytm i folder zapisu w panelu sterowania zakładki Extraction "
+            "Brak wyniku – wybierz obraz, algorytm i folder zapisu w panelu sterowania zakładki Ekstrakcja "
             "i kliknij „Odczytaj znak”."
         )
         return

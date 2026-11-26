@@ -73,13 +73,13 @@ WATERapp/
 │   │   └── config.toml          # Motyw ciemny i konfiguracja lokalna (gui.md §2); Streamlit wczytuje go z katalogu skryptu gui/app.py
 │   └── views/
 │       ├── __init__.py          # Wspólne komponenty widoków (kafelki, okna Eksploratora, kontrolki, tabele, podglądy)
-│       ├── home.py              # Idea i założenia protokołu, wtyczki, metryki
-│       ├── embedding.py         # Etap embed
-│       ├── attack.py            # Etap attack i ataki na pliku własnym
-│       ├── extraction.py        # Etap extract + metryki
-│       ├── lab.py               # Analiza pojedyncza z listą algorytmów
-│       ├── analysis.py          # Analiza statystyczna, raport zbiorczy i wykresy
-│       └── session.py           # Sloty sesji: stan, zapis, przywracanie, eksport, usuwanie, czyszczenie
+│       ├── home.py              # Zakładka Menu: idea i założenia protokołu, wtyczki, metryki i opis testu FPR
+│       ├── embedding.py         # Zakładka Osadzanie: etap embed
+│       ├── attack.py            # Zakładka Atak: etap attack i ataki na pliku własnym
+│       ├── extraction.py        # Zakładka Ekstrakcja: etap extract + metryki
+│       ├── lab.py               # Zakładka Lab: planer analiz (analiza pojedyncza, badanie statystyczne, FPR)
+│       ├── analysis.py          # Zakładka Analiza: podgląd wyników sesji, raport zbiorczy i wykresy
+│       └── session.py           # Zakładka Sesja: sloty sesji (stan, zapis, przywracanie, eksport, usuwanie, czyszczenie)
 │
 ├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
 │   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/

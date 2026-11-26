@@ -1,18 +1,17 @@
-"""Zakładka Analysis: planer badania, kafelki scenariuszy i raport zbiorczy z ``results.csv`` slotu sesji.
+"""Zakładka Analiza: podgląd wyników sesji – konfiguracja, kafelki scenariuszy i raport zbiorczy z ``results.csv``.
 
-Odpowiedniki CLI: ``benchmark``, ``benchmark --fpr``, ``fpr``, ``report``, ``report --pdf`` i
-``report --compare`` (``02_ARCHITECTURE.md`` §4), funkcje ``engine.benchmark()``, ``engine.evaluate_fpr()``,
-``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``, ``report_mgr.fpr_tables()``,
+Odpowiedniki CLI: ``report``, ``report --pdf`` i ``report --compare`` (``02_ARCHITECTURE.md`` §4),
+funkcje ``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``, ``report_mgr.fpr_tables()``,
 ``report_mgr.compare_sessions()``, ``report_mgr.export_pdf()`` i ``metrics.summarize_results()``. Źródłem
-wyników jest slot ``current``, ``previous`` albo sesja zapisana. Układ: ``agents/prompts/gui.md`` §7.6,
-kafelki scenariuszy i wykresy §8. Planer korzysta z konfiguracji wspólnej z Embedding, Attack i Lab
-(W23), pokazuje odpowiednik CLI szablonu, a podgląd pokazuje konfigurację wspólną obok konfiguracji
-wybranej sesji. „Konfiguracja wykresów” (W24) wybiera widok (porównanie algorytmów albo wpływ
-parametru), warianty algorytmów i ataki (``report_mgr.select_results``). Wykresy prezentują wyłącznie
-wartości ``scenario_table`` (średnia, 95% CI, min, max, ``n``), wąsy ``report_mgr.whiskers`` albo
-``report_mgr.confidence_whiskers`` oraz progi, kolejność ataków i nazwy algorytmów z ``report_mgr``;
-GUI nie liczy statystyk. Kafelek planu analizy FPR (szablon 4 planera) prezentuje ``report_mgr.fpr_tables``
-z ``fpr_results.csv``, a szablon 5 – zestawienie dwóch sesji ``report_mgr.compare_sessions``.
+wyników jest slot ``current``, ``previous`` albo sesja zapisana; widok nie wywołuje silnika – badania
+planuje i uruchamia zakładka Lab. Układ: ``agents/prompts/gui.md`` §7.6, kafelki scenariuszy i wykresy
+§8. „Źródło wyników” pokazuje konfigurację sesji z ``manifest.json`` i opcjonalne zestawienie z drugą
+sesją (``report_mgr.compare_sessions``). „Konfiguracja wykresów” (W24) wybiera widok (porównanie
+algorytmów albo wpływ parametru), warianty algorytmów i ataki (``report_mgr.select_results``). Wykresy
+prezentują wyłącznie wartości ``scenario_table`` (średnia, 95% CI, min, max, ``n``), wąsy
+``report_mgr.whiskers`` albo ``report_mgr.confidence_whiskers`` oraz progi, kolejność ataków i nazwy
+algorytmów z ``report_mgr``; GUI nie liczy statystyk. Kafelek planu analizy FPR prezentuje
+``report_mgr.fpr_tables`` z ``fpr_results.csv``.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -26,60 +25,20 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from core import engine, metrics, report_mgr, storage_mgr
+from core import metrics, report_mgr, storage_mgr
 from gui import views as ui
 
-VIEW_KEY: str = "analysis"
 SOURCE_KEY: str = "analysis-source"
-PANEL_KEY: str = "analysis-planner"
-TEMPLATE_KEY: str = "analysis-template"
 METRIC_KEY: str = "analysis-metric"
 
 SESSION_QUERY: str = "session"
-PLAN_QUERY: str = "plan"
-PLAN_OPEN: str = "1"
+LAB_PAGE: str = "views/lab.py"
+LAB_PLAN_QUERY: Mapping[str, str] = {"plan": "1"}
 
-TEMPLATE_COMPARE: str = "Porównanie algorytmów"
-TEMPLATE_ATTACK_SWEEP: str = "Odporność w funkcji parametru ataku"
-TEMPLATE_PLUGIN_SWEEP: str = "Kompromis parametr wtyczki – jakość"
-TEMPLATE_FPR: str = "Analiza FPR (obrazy nieznakowane)"
-TEMPLATE_SESSIONS: str = "Porównanie pojemności (Profil A vs B)"
-TEMPLATES: tuple[str, ...] = (TEMPLATE_COMPARE, TEMPLATE_ATTACK_SWEEP, TEMPLATE_PLUGIN_SWEEP, TEMPLATE_FPR, TEMPLATE_SESSIONS)
-TEMPLATE_DESCRIPTIONS: Mapping[str, str] = {
-    TEMPLATE_COMPARE: (
-        "Każdy algorytm z listy (także ten sam algorytm z innymi parametrami) przetwarza ten sam folder i tę samą "
-        "listę ataków; lista startuje od 8 ataków z parametrami domyślnymi."
-    ),
-    TEMPLATE_ATTACK_SWEEP: (
-        "Algorytmy z listy i lista ataków, w której jeden parametr ataku przyjmuje wartości z zakresu "
-        "start..stop..step („Zakres parametru ataku”): kafelek porównawczy dla ataku i osobny kafelek przebiegu "
-        "dla każdego algorytmu (co najmniej 3 wartości)."
-    ),
-    TEMPLATE_PLUGIN_SWEEP: (
-        "Algorytm z listy z zakresem jednego parametru („Zakres parametru algorytmu”): PSNR i SSIM (wariant none) "
-        "oraz BER na liście ataków w funkcji wartości parametru (co najmniej 3 wartości)."
-    ),
-    TEMPLATE_FPR: (
-        "Odczyt ładunku każdym algorytmem z listy z nieznakowanych obrazów folderu (bez osadzania i ataków): "
-        "fałszywe alarmy BER ≤ τ, krzywa FPR(τ) i referencja dwumianowa w fpr_results.csv. Przełącznik dołącza "
-        "benchmark z listą ataków na tych samych obrazach – zestawienie TPR@FPR."
-    ),
-    TEMPLATE_SESSIONS: (
-        "Zestawienie dwóch sesji o tym samym zbiorze obrazów (np. tych samych algorytmów w Profilu A i B): pojemność, "
-        "PSNR osadzenia i BER po atakach (równo ważony po kategoriach ataków oraz dla każdego wariantu ataku) obok "
-        "siebie, bez uruchamiania silnika. Sesja 1 to „Źródło wyników” powyżej."
-    ),
-}
-FPR_BENCHMARK_KEY: str = "analysis-fpr-benchmark"
-FPR_ONLY_ATTACKS_NOTE: str = (
-    "Plan FPR odczytuje znak z obrazów nieznakowanych bez ataków: lista ataków nie jest używana, "
-    "dopóki przełącznik „Dołącz benchmark z listą ataków (TPR@FPR)” jest wyłączony."
-)
+COMPARE_TOGGLE_KEY: str = "analysis-compare"
 COMPARE_SESSION_KEY: str = "analysis-compare-session"
 SESSION_COLUMN: str = "session"
 COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po atakach (równe ważenie kategorii)"
-COMPARE_MIN_PLUGINS: int = 2
-PLANNER_GRID_COLUMNS: int = 4
 
 ROBUSTNESS_METRICS: Mapping[str, str] = report_mgr.ROBUSTNESS_METRIC_NAMES
 QUALITY_METRICS: tuple[str, ...] = ("psnr", "ssim")
@@ -179,7 +138,7 @@ FPR_TAU_HELP: str = "Fałszywy alarm: ekstrakcja z obrazu nieznakowanego daje BE
 FPR_TARGET_HELP: str = "Docelowy FPR dla TPR@FPR i progu dwumianowego (WAVES: TPR@0.1%FPR)."
 FPR_NO_TPR_TEXT: str = (
     f"TPR@FPR wymaga {storage_mgr.RESULTS_NAME} w tej samej sesji: przełącznik „Dołącz benchmark z listą ataków” "
-    "szablonu „Analiza FPR” albo CLI benchmark --fpr."
+    "planu „Analiza FPR” w zakładce Lab albo CLI benchmark --fpr."
 )
 FPR_AXIS_MARGIN: float = 0.05
 BINOMIAL_LINE_COLOR: str = "gray"
@@ -208,49 +167,18 @@ class ChartSelection:
     image: str | None
 
 
-@dataclass(frozen=True)
-class Study:
-    """Argumenty silnika z konfiguracji wspólnej po kliknięciu „Uruchom badanie”.
-
-    ``benchmark`` – ``engine.benchmark()`` (z ``fpr`` – z planem FPR na tych samych nośnikach);
-    bez ``benchmark`` – wyłącznie ``engine.evaluate_fpr()`` (szablon 4 bez przełącznika).
-    """
-
-    folder: Path
-    plugins: list[ui.PluginRequest]
-    attacks: list[ui.AttackCascade]
-    payload: ui.PayloadSettings
-    logo: Path
-    benchmark: bool = True
-    fpr: bool = False
-
-
 def render() -> None:
-    """Źródło wyników, podgląd konfiguracji, planer badania, pasek KPI, kafelki scenariuszy i raport zbiorczy."""
+    """Źródło wyników z konfiguracją sesji i zestawieniem z drugą sesją, pasek KPI, kafelki scenariuszy i raport zbiorczy."""
     actions = ui.page_header(
-        "Analysis – Analiza statystyczna",
-        "Badanie statystyczne przetwarza folder obrazów × algorytmy × ataki; kafelki scenariuszy i raport "
-        "zbiorczy (średnia ± odchylenie, 95% CI, n) pochodzą z results.csv wybranej sesji.",
+        "Analiza statystyczna",
+        "Podgląd wyników wybranej sesji: konfiguracja z manifest.json, kafelki scenariuszy i raport zbiorczy "
+        "(średnia ± odchylenie, 95% CI, n) z results.csv; badania planuje i uruchamia zakładka Lab.",
     )
-    plan_requested = _apply_queries()
-    expanded = plan_requested or not _has_session_results(_selected_session())
-    planner_open = bool(st.session_state.get(PANEL_KEY, expanded))
-    if planner_open:
-        source_column, shared_column = st.container(), None
-    else:
-        source_column, shared_column = st.columns(2)
-    with source_column:
-        session = _render_source(fill_row=not planner_open)
-    plugins = engine.discover_plugins()
-    with ui.panel("Planer badania", PANEL_KEY, expanded=expanded):
-        study = _render_planner(plugins, session)
-    if shared_column is not None:
-        with shared_column:
-            ui.shared_configuration_tile(ui.shared_configuration(plugins))
+    _apply_queries()
     notices = st.container()
-    if study is not None:
-        with notices:
-            _run_study(study)
+    session, second = _render_source()
+    if second is not None:
+        _render_session_comparison(session, second)
 
     results = ui.session_results(session)
     has_fpr = storage_mgr.fpr_results_path(session).is_file()
@@ -259,9 +187,10 @@ def render() -> None:
     elif results is None:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-empty"):
             st.info(
-                f"Brak {storage_mgr.RESULTS_NAME} i {storage_mgr.FPR_RESULTS_NAME} w wybranej sesji – uruchom badanie "
-                "w planerze powyżej (zakładka Analysis) albo analizę pojedynczą w zakładce Lab."
+                f"Brak {storage_mgr.RESULTS_NAME} i {storage_mgr.FPR_RESULTS_NAME} w wybranej sesji – zaplanuj i uruchom "
+                "analizę w zakładce Lab."
             )
+            ui.stage_links([ui.StageLink(LAB_PAGE, "Przejdź do zakładki Lab", LAB_PLAN_QUERY, "Otwiera konfigurację analizy.")])
     else:
         _render_kpis(results)
         selection = _render_scenarios(session, results)
@@ -269,7 +198,6 @@ def render() -> None:
             _render_fpr(session, selection.series)
         _render_summary(session, results)
 
-    # Przycisk nagłówka powstaje po akcji, więc jego stan odpowiada sesji po badaniu.
     with actions:
         export_clicked = st.button(
             "Eksport PDF",
@@ -282,175 +210,71 @@ def render() -> None:
             ui.export_pdf_report(session, f"raport_{session.name}.pdf")
 
 
-def _apply_queries() -> bool:
-    """Parametry przejścia z innej zakładki, stosowane jednorazowo i usuwane z adresu.
-
-    ``session`` (z ``Extraction``) wybiera slot sesji, ``plan=1`` (z ``Home``) otwiera planer.
-
-    Returns:
-        Czy przejście prosi o otwarty planer.
-    """
+def _apply_queries() -> None:
+    """Parametr ``session`` przejścia z ``Ekstrakcja`` albo ``Lab`` wybiera slot sesji; stosowany jednorazowo."""
     slot = st.query_params.get(SESSION_QUERY)
     if slot is not None:
         del st.query_params[SESSION_QUERY]
         st.session_state[SOURCE_KEY] = ui.session_slot_label(slot)
-    plan = st.query_params.get(PLAN_QUERY)
-    if plan is None:
-        return False
-    del st.query_params[PLAN_QUERY]
-    if plan != PLAN_OPEN:
-        return False
-    st.session_state[PANEL_KEY] = True
-    return True
 
 
-def _selected_session() -> Path:
-    """Slot sesji wybrany w „Źródle wyników” przed narysowaniem kontrolki (ta sama reguła co ``ui.choice_control``)."""
-    choices = ui.session_choices()
-    return choices.get(st.session_state.get(SOURCE_KEY), next(iter(choices.values())))
+def _render_source() -> tuple[Path, Path | None]:
+    """Kafelek „Źródło wyników”: slot sesji, jej konfiguracja z ``manifest.json`` i wybór sesji do zestawienia.
 
+    Przełącznik zestawienia z drugą sesją (np. Profil A vs B, ``report --compare``) zmienia wyłącznie
+    prezentację: zestawienie czyta pliki ``results.csv`` obu sesji bez wywołań silnika.
 
-def _has_session_results(session: Path) -> bool:
-    return storage_mgr.results_path(session).is_file() or storage_mgr.fpr_results_path(session).is_file()
-
-
-def _render_source(fill_row: bool) -> Path:
-    """Kafelek „Źródło wyników”: wybór slotu sesji i jej konfiguracja z ``manifest.json`` (``gui.md`` §7.6)."""
-    with ui.tile(ui.TILE_NEUTRAL, "analysis-source", fill_row=fill_row):
+    Returns:
+        Wybrana sesja oraz sesja porównywana (``None`` przy wyłączonym zestawieniu albo braku sesji 2).
+    """
+    with ui.tile(ui.TILE_NEUTRAL, "analysis-source"):
         st.subheader("Źródło wyników")
         session = ui.choice_control(
             "Sesja (results.csv)",
             ui.session_choices(),
             SOURCE_KEY,
-            help_text="Slot sesji: current (bieżąca), previous (poprzednia) albo saved/<nazwa> (zapisana w Session).",
+            help_text="Slot sesji: current (bieżąca), previous (poprzednia) albo saved/<nazwa> (zapisana w zakładce Sesja).",
         )
         ui.session_configuration(session)
-    return session
+        compare = st.toggle(
+            "Zestawienie z drugą sesją (np. Profil A vs B)",
+            key=COMPARE_TOGGLE_KEY,
+            help=(
+                "Pojemność, PSNR osadzenia i BER po atakach dwóch sesji o tym samym zbiorze obrazów obok siebie, "
+                "bez uruchamiania silnika (CLI report --compare)."
+            ),
+        )
+        second = _comparison_session(session) if compare else None
+    return session, second
 
 
-def _render_planner(plugins: Mapping[str, engine.PluginInfo], session: Path) -> Study | None:
-    """Szablon, wspólne kroki konfiguracji, przycisk „Uruchom badanie” i odpowiednik CLI (``gui.md`` §7.6).
-
-    Szablony 1–4 nie zmieniają kontrolek: określają wymagania wobec konfiguracji wspólnej (gotowość W17).
-    Kafelki listy ataków i wpisów listy algorytmów leżą w wierszach pod wierszem wyboru. Szablon 5
-    zastępuje konfigurację wyborem drugiej sesji i zestawieniem bez wywołań silnika.
-    """
-    template = st.segmented_control(
-        "Szablon badania", TEMPLATES, default=TEMPLATE_COMPARE, required=True, key=TEMPLATE_KEY
-    )
-    st.caption(TEMPLATE_DESCRIPTIONS[template])
-    if template == TEMPLATE_SESSIONS:
-        _render_session_comparison(session)
-        return None
-    with_benchmark = template != TEMPLATE_FPR or st.toggle(
-        "Dołącz benchmark z listą ataków (TPR@FPR)",
-        key=FPR_BENCHMARK_KEY,
-        help=(
-            "Wyłączony: wyłącznie odczyt z nieznakowanych obrazów (engine.evaluate_fpr, CLI fpr; lista ataków nieużywana). "
-            "Włączony: osadzenie, lista ataków i ekstrakcja, a potem plan FPR na tych samych nośnikach "
-            "(engine.benchmark z fpr=True, CLI benchmark --fpr)."
-        ),
-    )
-    folder_column, payload_column, plugin_column, attack_column = st.columns(PLANNER_GRID_COLUMNS)
-    with folder_column:
-        st.markdown("**Zbiór obrazów**")
-        folder = ui.image_source_step(VIEW_KEY, (ui.SOURCE_KIND_FOLDER,))
-        _render_folder_summary(folder)
-    with payload_column:
-        st.markdown("**Profil i ładunek**")
-        ui.payload_step(VIEW_KEY)
-    with plugin_column:
-        st.markdown("**Algorytmy**")
-        plugin_choice = ui.plugin_steps(plugins)
-    attack_grid = st.container()
-    with attack_column:
-        st.markdown("**Ataki**")
-        if with_benchmark:
-            attack_choice = ui.attack_steps(_preview_source(folder), grid=attack_grid)
-            st.caption(ui.NONE_VARIANT_NOTE)
-        else:
-            attack_choice = ui.AttackChoice([], False, None)
-            st.caption(FPR_ONLY_ATTACKS_NOTE)
-    ui.plugin_queue_tiles(plugin_choice.entries, plugins, ui.CONFIG_PREFIX, plugin_choice.range_target)
-
-    config = ui.shared_configuration(plugins)
-    distinct = ui.queue_distinct(config.plugins)
-    ready = ui.action_ready(_missing_choices(template, folder, plugin_choice, attack_choice))
-    clicked = st.button(
-        "Uruchom badanie",
-        type="primary",
-        width="stretch",
-        disabled=not (ready and distinct),
-        on_click=_show_study_results,
-    )
-    if config.folder is not None and config.plugins:
-        st.caption(f"Odpowiednik CLI: `{_cli_command(config, with_benchmark, template == TEMPLATE_FPR)}`")
-    if not clicked or config.folder is None:
-        return None
-    return Study(
-        config.folder,
-        config.plugins,
-        config.attacks,
-        config.payload,
-        config.logo,
-        benchmark=with_benchmark,
-        fpr=template == TEMPLATE_FPR,
-    )
-
-
-def _cli_command(config: ui.SharedConfiguration, with_benchmark: bool, fpr: bool) -> str:
-    """Komenda CLI uruchamiająca ten sam plan (``02_ARCHITECTURE.md`` §4): ``benchmark`` (z ``--fpr``) albo ``fpr``.
-
-    Zakresy ``start..stop..step`` trafiają do opcji ``--plugin`` i ``--attack`` w tej samej składni,
-    a profil i ładunek są podane jawnie, bo domyślny ładunek CLI (``random``) różni się od GUI (``logo``).
-    """
-    payload = config.payload
-    source = ["--logo", _cli_argument(ui.display_path(config.logo))] if payload.mode == engine.PAYLOAD_LOGO else ["--seed", str(payload.seed)]
-    parts = [
-        ui.CLI_PREFIX,
-        "benchmark" if with_benchmark else "fpr",
-        _cli_argument(ui.display_path(config.folder)) if config.folder is not None else "",
-        *(f"-p {_cli_argument(engine.format_plugin_spec(*request))}" for request in config.plugins),
-        *(f"-a {_cli_argument(engine.format_attack_spec(cascade))}" for cascade in (config.attacks if with_benchmark else [])),
-        f"--profile {payload.profile} --payload {payload.mode}",
-        *source,
-        "--fpr" if with_benchmark and fpr else "",
-    ]
-    return " ".join(part for part in parts if part)
-
-
-def _cli_argument(text: str) -> str:
-    return f'"{text}"' if " " in text else text
-
-
-def _render_session_comparison(first: Path) -> None:
-    """Szablon 5 (``gui.md`` §7.6): sesja 1 ze „Źródła wyników”, wybór sesji 2 i kafelek zestawienia.
-
-    Zestawienie czyta wyłącznie pliki ``results.csv`` obu sesji (``report_mgr.compare_sessions``),
-    więc nie ma przycisku akcji; brak sesji z wynikami – ``st.info`` (W17).
-    """
+def _comparison_session(first: Path) -> Path | None:
+    """Wybór sesji 2 zestawienia (sloty z ``results.csv`` poza sesją 1); brak którejś sesji – ``st.info`` (W17)."""
     choices = {
         label: path
         for label, path in ui.session_choices().items()
         if path != first and storage_mgr.results_path(path).is_file()
     }
-    first_column, second_column = st.columns(2)
-    with first_column:
-        st.markdown("**Sesja 1**")
-        st.caption(f"`{_slot_label(first)}` – wybrana w „Źródle wyników”.")
-    with second_column:
-        st.markdown("**Sesja 2**")
-        second = ui.choice_control(
-            "Sesja porównywana",
-            choices,
-            COMPARE_SESSION_KEY,
-            help_text="Slot sesji z results.csv (current, previous albo saved/<nazwa>) o tym samym zbiorze obrazów co sesja 1.",
-        )
-    missing = [] if storage_mgr.results_path(first).is_file() else [f"sesji 1 z {storage_mgr.RESULTS_NAME} („Źródło wyników”)"]
+    second = ui.choice_control(
+        "Sesja porównywana",
+        choices,
+        COMPARE_SESSION_KEY,
+        help_text="Slot sesji z results.csv (current, previous albo saved/<nazwa>) o tym samym zbiorze obrazów co sesja 1.",
+    )
+    missing = [] if storage_mgr.results_path(first).is_file() else [f"sesji 1 z {storage_mgr.RESULTS_NAME} („Sesja”)"]
     if second is None:
-        missing.append(f"sesji 2 z {storage_mgr.RESULTS_NAME} (zapisz sesję w zakładce Session)")
-    if not ui.action_ready(missing) or second is None:
-        return
+        missing.append(f"sesji 2 z {storage_mgr.RESULTS_NAME} (zapisz sesję w zakładce Sesja)")
+    if not ui.action_ready(missing):
+        return None
+    return second
+
+
+def _render_session_comparison(first: Path, second: Path) -> None:
+    """Zestawienie dwóch sesji (``gui.md`` §7.6) pod „Źródłem wyników”: odpowiednik CLI i kafelek zestawienia.
+
+    Zestawienie czyta wyłącznie pliki ``results.csv`` obu sesji (``report_mgr.compare_sessions``);
+    różne zbiory obrazów – ``st.error`` z treścią ``ValueError``.
+    """
     st.caption(f"Odpowiednik CLI: `{ui.CLI_PREFIX} report --session {first.name} --compare {second.name}`")
     with ui.input_errors():
         comparison = _session_comparison(
@@ -554,83 +378,6 @@ def _comparison_dataframe(table: pd.DataFrame, measures: Sequence[str]) -> None:
     st.dataframe(report_mgr.with_plugin_names(text), hide_index=True)
 
 
-def _preview_source(folder: Path | None) -> ui.PreviewSource | None:
-    """Pierwszy obraz folderu jako podgląd edytora kroku ataku; bez obrazu edytor jest niedostępny."""
-    images = ui.image_files(folder) if folder is not None else []
-    return ui.PreviewSource(images[0], ui.ROLE_ORIGINAL) if images else None
-
-
-def _render_folder_summary(folder: Path | None) -> None:
-    if folder is None:
-        st.caption("Brak folderu obrazów.")
-        return
-    st.caption(f"{ui.display_path(folder)}: {len(ui.image_files(folder))} obrazów (bez podkatalogów).")
-
-
-def _missing_choices(
-    template: str, folder: Path | None, plugin_choice: ui.PluginChoice, attack_choice: ui.AttackChoice
-) -> list[str]:
-    """Brakujące wybory szablonu (W17): folder, liczba wpisów i zakres wymagany przez szablon."""
-    missing = [] if folder is not None else ["folderu obrazów"]
-    entries = len(plugin_choice.entries)
-    if template == TEMPLATE_COMPARE and entries < COMPARE_MIN_PLUGINS:
-        missing.append(f"co najmniej {COMPARE_MIN_PLUGINS} algorytmów („Dodaj do analizy”)")
-    if template != TEMPLATE_COMPARE and not entries:
-        missing.append("algorytmu („Dodaj do analizy”)")
-    if template == TEMPLATE_ATTACK_SWEEP and not attack_choice.range_enabled:
-        missing.append("zakresu parametru ataku („Zakres parametru ataku” pod listą ataków)")
-    if template == TEMPLATE_PLUGIN_SWEEP and entries and not plugin_choice.range_enabled:
-        missing.append("zakresu parametru algorytmu („Zakres parametru algorytmu” pod listą algorytmów)")
-    return missing + ui.range_missing(plugin_choice, attack_choice)
-
-
-def _show_study_results() -> None:
-    """Funkcja zwrotna „Uruchom badanie”: wyniki trafią do ``current``, więc źródłem staje się ``current``, a planer się zwija."""
-    st.session_state[SOURCE_KEY] = ui.CURRENT_SESSION_LABEL
-    ui.collapse_panel(PANEL_KEY)
-
-
-def _run_study(study: Study) -> None:
-    with ui.input_errors(), ui.progress_bar() as on_progress:
-        if not study.benchmark:
-            fpr_report = engine.evaluate_fpr(
-                study.folder,
-                study.plugins,
-                profile=study.payload.profile,
-                payload_mode=study.payload.mode,
-                logo=study.logo,
-                seed=study.payload.seed,
-                on_progress=on_progress,
-            )
-            st.success(
-                f"Plan FPR zakończony: {_row_count(fpr_report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME} "
-                f"bieżącej sesji (źródło wyników: {ui.CURRENT_SESSION_LABEL})."
-            )
-            ui.stage_errors(fpr_report.errors)
-            return
-        report = engine.benchmark(
-            study.folder,
-            study.plugins,
-            study.attacks,
-            profile=study.payload.profile,
-            payload_mode=study.payload.mode,
-            logo=study.logo,
-            seed=study.payload.seed,
-            on_progress=on_progress,
-            fpr=study.fpr,
-        )
-        fpr_text = f" i {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME}" if study.fpr else ""
-        st.success(
-            f"Badanie zakończone: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}{fpr_text} bieżącej sesji "
-            f"(źródło wyników: {ui.CURRENT_SESSION_LABEL})."
-        )
-        ui.stage_errors(report.errors)
-
-
-def _row_count(frame: pd.DataFrame | None) -> int:
-    return 0 if frame is None else len(frame)
-
-
 def _render_kpis(results: pd.DataFrame) -> None:
     passed_rows = int(results[ui.PASSED_COLUMN].map(ui.yes_no).eq(ui.YES).sum())
     counts = (
@@ -728,9 +475,9 @@ def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:
     if selection.view == VIEW_PARAMETER and not any(scenario.kind in SWEEP_SCENARIOS for scenario, _ in scenarios):
         with ui.tile(ui.TILE_NEUTRAL, "analysis-no-sweep"):
             st.info(
-                "Wybrane wyniki nie zawierają przebiegu parametru (co najmniej 3 wartości parametru ataku albo algorytmu) "
-                "– uruchom szablon „Odporność w funkcji parametru ataku” albo „Kompromis parametr wtyczki – jakość” "
-                "planera badania."
+                f"Wybrane wyniki nie zawierają przebiegu parametru (co najmniej {report_mgr.MIN_SWEEP_VALUES} wartości "
+                "parametru ataku albo algorytmu) – uruchom plan „Odporność w funkcji parametru ataku” albo „Kompromis "
+                "parametr wtyczki – jakość” w zakładce Lab."
             )
     for index, (scenario, table) in enumerate(scenarios):
         context = ChartContext(session, selection.metric, selection.image, f"analysis-scenario-{index}")

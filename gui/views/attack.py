@@ -1,9 +1,9 @@
-"""Zakładka Attack: etap attack – obrazy ze znakiem × lista ataków i kaskad → 2_attacked/.
+"""Zakładka Atak: etap attack – obrazy ze znakiem × lista ataków i kaskad → 2_attacked/.
 
 Odpowiedniki CLI: ``attack`` i ``attack --file … --output`` (``02_ARCHITECTURE.md`` §4), funkcje silnika
 ``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista 8 ataków: ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
 Układ: ``agents/prompts/gui.md`` §7.3; lista kaskad z zakresem parametru i edytor kroku ataku to wspólny
-komponent (§6), a lista należy do konfiguracji wspólnej z Embedding, Lab i Analysis (W23), więc kontrolki
+komponent (§6), a lista należy do konfiguracji wspólnej z Osadzanie, Lab i Analiza (W23), więc kontrolki
 leżą poza ``st.form``, a silnik uruchamia wyłącznie przycisk akcji ``st.button`` (``gui.md`` §3).
 Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funkcji pozostaje w stanie widoku.
 """
@@ -66,7 +66,7 @@ class OwnFileResult:
 def render() -> None:
     """Nagłówek, kreator ataków (panel zwijany: źródło, lista kaskad, akcja) i kafelki łańcuchów ataku."""
     ui.page_header(
-        "Attack – Studio ataków",
+        "Studio ataków",
         "Etap attack poddaje każdy obraz ze znakiem każdemu atakowi lub kaskadzie z listy i zapisuje obrazy po ataku "
         "w 2_attacked/.",
     )
@@ -84,7 +84,7 @@ def render() -> None:
     if session_cascades is not None:
         _run_session_attack(session_cascades)
     if _render_session_results():
-        ui.stage_links([ui.StageLink(EXTRACTION_PAGE, "Przejdź do zakładki Extraction")])
+        ui.stage_links([ui.StageLink(EXTRACTION_PAGE, "Przejdź do zakładki Ekstrakcja")])
 
 
 def _render_session_builder() -> list[ui.AttackCascade] | None:
@@ -150,11 +150,11 @@ def _render_session_results() -> bool:
     manifest = ui.current_manifest()
     branches = _embedded_branches(manifest) if manifest is not None else {}
     if not branches:
-        st.info("Brak obrazów ze znakiem – zacznij od zakładki Embedding.")
+        st.info("Brak obrazów ze znakiem – zacznij od zakładki Osadzanie.")
         return False
     cascades = ui.manifest_cascades(manifest)
     if not cascades or not storage_mgr.list_stage_images(storage_mgr.ATTACKED_STAGE):
-        st.info("Brak obrazów po ataku – dodaj ataki w kreatorze zakładki Attack i kliknij „Wykonaj ataki”.")
+        st.info("Brak obrazów po ataku – dodaj ataki w kreatorze zakładki Atak i kliknij „Wykonaj ataki”.")
         return False
     ui.session_caption(manifest)
     branch = _branch_control(branches, RESULT_SOURCE_KEY, PREVIEW_SOURCE_KEY)
@@ -226,7 +226,7 @@ def _render_own_file_result() -> None:
     result = st.session_state.get(OWN_RESULT_KEY)
     if result is None:
         st.info(
-            "Brak wyniku – wybierz obraz, ataki i folder zapisu w kreatorze zakładki Attack "
+            "Brak wyniku – wybierz obraz, ataki i folder zapisu w kreatorze zakładki Atak "
             "i kliknij „Wykonaj i zapisz”."
         )
         return

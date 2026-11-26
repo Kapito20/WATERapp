@@ -1953,6 +1953,24 @@ def test_as_bool_reads_csv_flags(value: Any, expected: bool) -> None:
     assert storage_mgr.as_bool(value) is expected
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("10..90..10", 9),
+        ("0.5..1.5..0.5", 3),
+        ("30..60..30", 2),
+        (75, 0),
+        ("quality", 0),
+        ("90..10..10", 0),
+        (f"1..{engine.MAX_RANGE_VALUES + 1}..1", 0),
+    ],
+)
+def test_range_value_count_follows_engine_expansion(value: Any, expected: int) -> None:
+    from gui import views as ui
+
+    assert ui.range_value_count(value) == expected
+
+
 def test_manifest_plugins_keeps_branch_of_removed_user_plugin() -> None:
     from gui import views as ui
 

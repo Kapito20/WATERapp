@@ -1,8 +1,8 @@
-"""Zakładka Home: idea i założenia protokołu, kafelki wtyczek znakowania i kafelki metryk.
+"""Zakładka Menu: idea i założenia protokołu, kafelki wtyczek znakowania, kafelki metryk i opis testu FPR.
 
 Odpowiednik CLI: ``plugins``, ``import --plugin`` i ``plugins --remove`` (``02_ARCHITECTURE.md`` §4).
 Układ: ``agents/prompts/gui.md`` §7.1 (wzorowany na ``OverviewView.tsx``). Wszystkie wartości pochodzą
-ze stałych ``core`` i z ``engine.discover_plugins()``; stan sesji pokazuje wyłącznie zakładka Session.
+ze stałych ``core`` i z ``engine.discover_plugins()``; stan sesji pokazuje wyłącznie zakładka Sesja.
 Przycisk „Załaduj swój algorytm” wywołuje ``engine.install_plugin`` (testy ``test_plugin.py``,
 ``plugin.md`` §7), a raport testów zostaje w stanie widoku do zamknięcia.
 """
@@ -11,10 +11,10 @@ from dataclasses import dataclass
 
 import streamlit as st
 
-from core import attack_mgr, engine, image_mgr, metrics, payload_mgr
+from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
 from gui import views as ui
 
-ANALYSIS_PAGE: str = "views/analysis.py"
+LAB_PAGE: str = "views/lab.py"
 PLANNER_QUERY: dict[str, str] = {"plan": "1"}
 PLUGIN_REPORT_KEY: str = "home-plugin-report"
 FAILED_CHECK_SEPARATOR: str = "\n"
@@ -22,9 +22,10 @@ USER_PLUGIN_BADGE: str = "Użytkownika"
 USER_PLUGIN_BADGE_COLOR: str = "violet"
 PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i instrukcji tworzenia wtyczek w dokumentacji projektu"
 LOAD_PLUGIN_HELP: str = (
-    f"Plik <klucz>_plugin.py przygotowany według {PLUGIN_GUIDE}. Przed przyjęciem przechodzi automatyczne "
-    "testy test_plugin.py: skan Zero I/O, kontrakt dla każdego profilu i potok z 8 atakami. Wtyczka niezaliczona "
-    "nie jest zapisywana. Komendy CLI wczytania i usunięcia wtyczki – okno „Pomoc”."
+    f"Plik <klucz>_plugin.py (klucz identyfikuje algorytm, bez autora i roku) przygotowany według {PLUGIN_GUIDE}. "
+    "Przed przyjęciem przechodzi automatyczne testy test_plugin.py: skan Zero I/O, kontrakt dla każdego profilu "
+    "i potok z 8 atakami. Wtyczka niezaliczona nie jest zapisywana. Komendy CLI wczytania i usunięcia wtyczki – "
+    "okno „Pomoc”."
 )
 REMOVE_PLUGIN_HELP: str = (
     "Usuwa kopię z workspace/plugins/; plik źródłowy i wyniki zapisanych sesji pozostają bez zmian, "
@@ -116,7 +117,7 @@ def _render_overview(plugin_count: int) -> None:
             "powtarzalne i niezależne od interfejsu (GUI albo CLI)."
         )
         if st.button("Zaplanuj badanie", type="secondary"):
-            st.switch_page(ANALYSIS_PAGE, query_params=PLANNER_QUERY)
+            st.switch_page(LAB_PAGE, query_params=PLANNER_QUERY)
         for column, assumption in zip(st.columns(5), _assumptions(plugin_count)):
             with column:
                 st.caption(assumption.label)
@@ -246,6 +247,12 @@ def _plugin_card(info: engine.PluginInfo) -> None:
             st.rerun()
 
 
+FPR_LATEX: str = (
+    r"\mathrm{FPR}(\tau) = \frac{1}{N_{\mathrm{neg}}} \sum_{j=1}^{N_{\mathrm{neg}}} "
+    r"\left[ \mathrm{BER}(w, \mathrm{extract}(I_j)) \le \tau \right]"
+)
+
+
 def _render_metrics() -> None:
     st.subheader("Metryki")
     for column, card in zip(st.columns(len(METRIC_CARDS)), METRIC_CARDS):
@@ -254,6 +261,36 @@ def _render_metrics() -> None:
             st.latex(card.latex)
             st.caption(f"Zakres: {card.value_range}")
             st.markdown("Próg: " + ", ".join(f"`{threshold}`" for threshold in card.thresholds))
+    _render_fpr_card()
+
+
+def _render_fpr_card() -> None:
+    """Kafelek opisu testu FPR pod siatką metryk (``gui.md`` §7.1): wzór, progi ze stałych ``core.metrics`` i protokół."""
+    with ui.tile(ui.TILE_NEUTRAL, "metric-fpr"):
+        formula_column, description_column = st.columns([2, 3], vertical_alignment="center")
+        with formula_column:
+            st.markdown("**Test FPR (False Positive Rate)**")
+            st.latex(FPR_LATEX)
+            st.caption("Zakres: [0, 1] – 0 przy braku fałszywych wykryć")
+            st.markdown(
+                f"Próg domyślny: `τ = {metrics.BER_MAX_ATTACKED}` · "
+                f"Cel TPR@FPR: `α = {metrics.FPR_TARGET:.1%}` · "
+                f"Siatka `FPR(τ)`: `0 … {metrics.RANDOM_GUESS_BER}` co `{metrics.FPR_THRESHOLD_STEP}`"
+            )
+        with description_column:
+            st.markdown(
+                f"- Opcjonalny plan :blue[Analiza FPR] uruchamiany w zakładce `Lab` (wyniki w zakładce `Analiza`, zapis do "
+                f"`{storage_mgr.FPR_RESULTS_NAME}`, bez zmiany `{storage_mgr.RESULTS_NAME}`) ocenia ryzyko "
+                "fałszywego wykrycia znaku: wywołuje `extract()` wyłącznie na nieznakowanych obrazach nośnych `I_j` "
+                "(bez osadzania i bez ataków) i zlicza fałszywe alarmy spełniające `BER ≤ τ`.\n"
+                "- Empiryczna krzywa `FPR(τ)` jest zestawiana z teoretyczną referencją rozkładu dwumianowego "
+                "`Bin(K, 1/2)` dla losowego odczytu `K` bitów (`capacity_bits`). Dla wtyczek nieślepych "
+                "(`is_blind=False`) jako obraz referencyjny przekazywany jest sąsiedni nieznakowany nośnik "
+                "(wymagane co najmniej 2 obrazy).\n"
+                f"- Po dołączeniu benchmarku z atakami (`{storage_mgr.RESULTS_NAME}`) wyznaczany jest wskaźnik "
+                ":blue[TPR@FPR]: udział obrazów ze znakiem o `BER ≤ τ*`, gdzie `τ*` to najwyższy próg siatki "
+                "z empirycznym `FPR(τ*) ≤ α`."
+            )
 
 
 render()

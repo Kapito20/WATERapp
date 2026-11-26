@@ -44,12 +44,13 @@ python -m streamlit run gui/app.py     # http://localhost:8501
 
 | Zakładka | Odpowiednik w CLI |
 |---|---|
-| Home | `session status`, `session save`, `session clear`, `session list`, `plugins` |
-| Embedding | `embed` |
-| Attacks | `attack` |
-| Extraction | `extract` |
-| Lab | `run` |
-| Dashboard | `benchmark`, `report` |
+| Menu | `plugins`, `import --plugin`, `plugins --remove` |
+| Osadzanie | `embed`, `import`, `logo` |
+| Atak | `attack`, `attack --file … --output …` |
+| Ekstrakcja | `extract`, `extract --file … --output …`, `report --pdf` |
+| Lab | `run`, `benchmark`, `benchmark --fpr`, `fpr` |
+| Analiza | `report`, `report --pdf`, `report --compare` |
+| Sesja | `session status`, `session save`, `session restore`, `session export`, `session delete`, `session clear`, `session list` |
 
 ## Przykład pełnego potoku
 

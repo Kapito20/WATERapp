@@ -50,7 +50,7 @@ class Tab:
 TABS: tuple[Tab, ...] = (
     Tab(
         "views/home.py",
-        "Home",
+        "Menu",
         ":material/home:",
         (
             "plugins",
@@ -60,7 +60,7 @@ TABS: tuple[Tab, ...] = (
     ),
     Tab(
         "views/embedding.py",
-        "Embedding",
+        "Osadzanie",
         ":material/layers:",
         (
             "embed <obraz|folder> --plugin <klucz>[:param=wartość,...] --profile A --payload logo --logo <plik>",
@@ -74,7 +74,7 @@ TABS: tuple[Tab, ...] = (
     ),
     Tab(
         "views/attack.py",
-        "Attack",
+        "Atak",
         ":material/bolt:",
         (
             "attack --attack jpeg:quality=50 --attack gaussian_noise:sigma=5+median:kernel=3",
@@ -84,7 +84,7 @@ TABS: tuple[Tab, ...] = (
     ),
     Tab(
         "views/extraction.py",
-        "Extraction",
+        "Ekstrakcja",
         ":material/manage_search:",
         (
             "extract",
@@ -100,29 +100,27 @@ TABS: tuple[Tab, ...] = (
         (
             "run <obraz> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
             "--profile A --payload logo --logo <plik>",
+            "import <folder>",
+            "benchmark <folder> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
+            "--profile A --payload random --seed 42 [--fpr]",
+            "fpr <folder> --plugin <klucz>[:param=wartość,...] --profile A --payload random --seed 42",
         ),
         shows_attack_syntax=True,
         shows_plugin_syntax=True,
     ),
     Tab(
         "views/analysis.py",
-        "Analysis",
+        "Analiza",
         ":material/monitoring:",
         (
-            "import <folder>",
-            "benchmark <folder> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
-            "--profile A --payload random --seed 42 [--fpr]",
-            "fpr <folder> --plugin <klucz>[:param=wartość,...] --profile A --payload random --seed 42",
             "report [--session <previous|nazwa>]",
             "report [--session <previous|nazwa>] --pdf <plik.pdf>",
             "report --session <sesja 1> --compare <sesja 2>",
         ),
-        shows_attack_syntax=True,
-        shows_plugin_syntax=True,
     ),
     Tab(
         "views/session.py",
-        "Session",
+        "Sesja",
         ":material/folder_open:",
         (
             "session status",
@@ -135,7 +133,7 @@ TABS: tuple[Tab, ...] = (
         ),
     ),
 )
-SESSION_TAB_TITLE: str = "Session"
+SESSION_TAB_TITLE: str = "Sesja"
 
 
 def session_marker() -> str:

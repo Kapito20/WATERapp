@@ -4,12 +4,12 @@ Wygląd i dobór kontrolek: ``agents/prompts/gui.md`` §3–§6. Moduł zawiera 
 prezentację oraz odczyt plików sesji; obliczenia na obrazach (mapa różnic, binaryzacja
 logo, sprowadzenie do 512x512) i metrykach wykonuje ``core``.
 
-Konfiguracja wspólna (W23, ``gui.md`` §6): Embedding, Attack, Lab i Analysis rysują te same
-kontrolki z kluczami ``config-*``. Wartość początkowa trafia do ``st.session_state`` przed
+Konfiguracja wspólna (W23, ``gui.md`` §6): Osadzanie, Atak i Lab rysują te same kontrolki
+z kluczami ``config-*``. Wartość początkowa trafia do ``st.session_state`` przed
 utworzeniem kontrolki (``_seed``), a ``persist_configuration`` w ``gui/app.py`` utrwala
 zarejestrowane klucze przed każdym przebiegiem strony, bo Streamlit usuwa stan kontrolek,
-których nie narysowano. Argumenty silnika i podgląd konfiguracji buduje
-``shared_configuration`` wyłącznie ze stanu, więc widok uruchamia dokładnie to, co pokazuje podgląd.
+których nie narysowano. Argumenty silnika buduje ``shared_configuration`` wyłącznie ze stanu,
+więc widok uruchamia dokładnie to, co pokazują kontrolki.
 
 Klucze ``st.session_state`` kontrolek parametrów i zakresów buduje wyłącznie para pomocników
 ``_param_key`` i ``_range_key``; tych samych kluczy używają kontrolki i odczyt stanu
@@ -50,7 +50,7 @@ UPLOADS_DIR: Path = storage_mgr.uploads_dir()
 DEFAULT_COVER: Path = storage_mgr.PROJECT_ROOT / "src" / "example.png"
 CURRENT_SESSION_LABEL: str = storage_mgr.CURRENT_DIR_NAME
 CLI_PREFIX: str = "python -m cli.cli_app"
-"""Wywołanie CLI z korzenia repozytorium (okno „Pomoc”, odpowiednik CLI planera Analysis)."""
+"""Wywołanie CLI z korzenia repozytorium (okno „Pomoc”, odpowiednik CLI planu analizy w Lab)."""
 SAVED_SESSION_PREFIX: str = f"{storage_mgr.SAVED_DIR_NAME}/"
 FOLDER_LABEL_SUFFIX: str = "/"
 LISTED_FOLDER_IMAGES_MAX: int = 50
@@ -141,10 +141,11 @@ CONFIG_LOGO_KEY: str = "config-logo"
 CONFIG_SEED_KEY: str = "config-seed"
 CONFIG_PLUGIN_RANGE_KEY: str = "config-plugin-range"
 CONFIG_ATTACK_RANGE_KEY: str = "config-attack-range"
+CONFIG_PLAN_KEY: str = "config-plan"
 SOURCE_KIND_IMAGE: str = "Jeden obraz"
 SOURCE_KIND_FOLDER: str = "Folder"
 SOURCE_KINDS: tuple[str, ...] = (SOURCE_KIND_IMAGE, SOURCE_KIND_FOLDER)
-SOURCE_KIND_HELP: str = "Jeden obraz – nośnik analizy pojedynczej (Lab); folder – zbiór analizy statystycznej (Analysis)."
+SOURCE_KIND_HELP: str = "Jeden obraz – nośnik analizy pojedynczej (Lab); folder – zbiór badania statystycznego (plany badania w Lab)."
 
 ATTACK_EDITOR_KEY: str = "attack-step-editor"
 ATTACK_EDITOR_GENERATION_KEY: str = "attack-step-editor-generation"
@@ -375,7 +376,7 @@ class AttackChoice:
 
 @dataclass(frozen=True)
 class SharedConfiguration:
-    """Konfiguracja wspólna zakładek (W23) odczytana ze ``st.session_state``: argumenty silnika i podgląd.
+    """Konfiguracja wspólna zakładek (W23) odczytana ze ``st.session_state``: argumenty silnika.
 
     ``plugins`` i ``attacks`` zawierają tekst zakresu ``start..stop..step`` w miejscu wartości
     parametru objętego zakresem (rozwinięcie wykonuje ``core``).
@@ -391,7 +392,7 @@ class SharedConfiguration:
 
     @property
     def embedding_source(self) -> Path | None:
-        """Źródło etapu ``embed`` w Embedding: obraz albo folder według przełącznika źródła."""
+        """Źródło etapu ``embed`` w zakładce Osadzanie: obraz albo folder według przełącznika źródła."""
         return self.folder if self.source_kind == SOURCE_KIND_FOLDER else self.image
 
 
@@ -661,7 +662,7 @@ def choice_control(
     """``st.selectbox`` etykiet ``choices`` z kluczem stanu; wybór, którego już nie ma na liście, wraca do pierwszej pozycji.
 
     Pozycja o wartości ``None`` oznacza brak pliku (np. opcjonalne logo wzorcowe); pusta lista → ``None``.
-    ``linked_key`` – klucz drugiej kontrolki tej samej listy (np. podgląd i wyniki w Attack): zmiana
+    ``linked_key`` – klucz drugiej kontrolki tej samej listy (np. podgląd i wyniki w Atak): zmiana
     wyboru jest przepisywana do niej, więc obie kontrolki pokazują tę samą pozycję.
     """
     if not choices:
@@ -866,7 +867,7 @@ def role_caption(role: str, path: Path | str) -> None:
 
 
 def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Path | None:
-    """Krok „Obraz własny” funkcji na pliku własnym (Attack, Extraction; ``gui.md`` §6).
+    """Krok „Obraz własny” funkcji na pliku własnym (Atak, Ekstrakcja; ``gui.md`` §6).
 
     „Wczytaj z dysku…” zapisuje plik w ``workspace/uploads/`` i ustawia go jako wybraną pozycję listy
     wczytanych plików; pod listą podgląd obrazu z rolą „Obraz własny”. ``hint`` – podpis bez wczytanego pliku.
@@ -891,7 +892,7 @@ def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Pa
 
 
 def cover_preview(path: Path) -> None:
-    """Podgląd pojedynczego nośnika (Embedding, Lab): obraz po regule 512x512, podpis roli i opis reguły w „Szczegółach”."""
+    """Podgląd pojedynczego nośnika (Osadzanie, Lab): obraz po regule 512x512, podpis roli i opis reguły w „Szczegółach”."""
     with input_errors():
         st.image(source_image(path), width="stretch")
         role_caption(ROLE_ORIGINAL, path)
@@ -1158,8 +1159,8 @@ def persist_configuration(page: str) -> None:
 def image_source_step(view: str, kinds: Sequence[str]) -> Path | None:
     """Krok obrazu nośnego konfiguracji wspólnej (``gui.md`` §6): obraz (``config-image``) lub folder (``config-folder``).
 
-    Przy dwóch rodzajach (Embedding) wybór rodzaju to ``config-source-kind``; Lab używa
-    wyłącznie obrazu, a planer Analysis – folderu. Przyciski wczytania z dysku mają klucze
+    Przy dwóch rodzajach (Osadzanie) wybór rodzaju to ``config-source-kind``; Lab używa obrazu
+    w analizie pojedynczej, a folderu w planach badania statystycznego. Przyciski wczytania z dysku mają klucze
     widoku ``view``; wczytany plik lub folder staje się wybraną pozycją wspólnej listy.
 
     Returns:
@@ -1252,11 +1253,39 @@ def range_missing(plugin_choice: PluginChoice | None, attack_choice: AttackChoic
     return missing
 
 
+def range_value_count(value: Any) -> int:
+    """Liczba wartości zakresu ``start..stop..step`` z ``engine.range_values``.
+
+    Liczba wartości nie zależy od typu parametru, więc zakres rozwija się jako ``float``.
+
+    Returns:
+        Liczba wartości; 0 dla wartości niebędącej zakresem albo zakresu odrzucanego przez ``core``.
+    """
+    if not engine.is_range(value):
+        return 0
+    try:
+        return len(engine.range_values(value, float))
+    except ValueError:
+        return 0
+
+
+def plan_control(plans: Sequence[str], descriptions: Mapping[str, str], help_text: str) -> str:
+    """Wybór „Plan analizy” w Lab (``gui.md`` §7.5) z opisem wybranego planu pod kontrolką.
+
+    Klucz ``config-plan`` należy do konfiguracji wspólnej: wybór przetrwa zmianę zakładki,
+    a „Wyczyść bieżącą sesję” przywraca pierwszy plan z ``plans``.
+    """
+    _seed(CONFIG_PLAN_KEY, plans[0])
+    plan = st.segmented_control("Plan analizy", plans, required=True, key=CONFIG_PLAN_KEY, help=help_text)
+    st.caption(descriptions[plan])
+    return plan
+
+
 def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConfiguration:
     """Konfiguracja wspólna zbudowana wyłącznie ze ``st.session_state`` (W23).
 
-    Widoki przekazują ją silnikowi, a Analysis pokazuje w podglądzie, więc obie drogi mają te
-    same wartości. Wartości jeszcze nieustawione przyjmują wartości domyślne kontrolek.
+    Widoki przekazują ją silnikowi, więc akcja ma te same wartości co kontrolki. Wartości
+    jeszcze nieustawione przyjmują wartości domyślne kontrolek.
     """
     images = cover_source_choices(include_folders=False)
     folders = {display_path(folder): folder for folder in dataset_folders()}
@@ -1275,26 +1304,6 @@ def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConf
         plugins=_state_plugin_requests(plugins),
         attacks=_state_attacks(),
     )
-
-
-def shared_configuration_tile(config: SharedConfiguration) -> None:
-    """Kafelek „Konfiguracja wspólna (następne uruchomienie)” podglądu konfiguracji ``Analysis`` (``gui.md`` §6)."""
-    with tile(TILE_INPUT, "configuration-shared", fill_row=True):
-        st.markdown("**Konfiguracja wspólna (następne uruchomienie)**")
-        st.caption(
-            "Embedding, Attack, Lab i Analysis korzystają z tych samych ustawień; zmiana w dowolnej zakładce "
-            "jest widoczna tutaj."
-        )
-        _configuration_lines(
-            [
-                ("Obraz (Embedding, Lab)", f"`{display_path(config.image)}`" if config.image else MISSING_VALUE),
-                ("Folder (Embedding, Analysis)", _folder_text(config.folder)),
-                ("Źródło etapu embed", config.source_kind),
-                ("Ładunek", _payload_text(config.payload, config.logo)),
-            ]
-        )
-        _configuration_plugins(config.plugins)
-        _configuration_attacks(config.attacks)
 
 
 def session_configuration(session: Path) -> None:
@@ -2700,17 +2709,6 @@ def _configuration_attacks(cascades: Sequence[AttackCascade]) -> None:
     """Chipy wariantu ``none`` (wykonywany zawsze) i każdej kaskady listy."""
     st.markdown(f"**Ataki i kaskady ({len(cascades)} + {metrics.NO_ATTACK})**")
     badge_row([attack_chip(cascade) for cascade in [[], *cascades]])
-
-
-def _folder_text(folder: Path | None) -> str:
-    if folder is None:
-        return MISSING_VALUE
-    return f"`{display_path(folder)}` ({len(image_files(folder))} obrazów)"
-
-
-def _payload_text(payload: PayloadSettings, logo: Path) -> str:
-    source = f"seed `{payload.seed}`" if payload.mode == engine.PAYLOAD_RANDOM else f"logo `{display_path(logo)}`"
-    return f"profil `{payload.profile}` · tryb `{payload.mode}` · {source}"
 
 
 def _image_names_text(names: Sequence[str]) -> str:

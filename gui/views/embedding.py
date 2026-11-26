@@ -1,9 +1,9 @@
-"""Zakładka Embedding: etap embed – nowa analiza, nośniki w 0_cover/ i obrazy ze znakiem w 1_embedded/.
+"""Zakładka Osadzanie: etap embed – nowa analiza, nośniki w 0_cover/ i obrazy ze znakiem w 1_embedded/.
 
 Odpowiedniki CLI: ``embed`` i ``import`` (``02_ARCHITECTURE.md`` §4), funkcja silnika ``engine.embed()``.
 Układ: ``agents/prompts/gui.md`` §7.2. Kilka algorytmów to niezależne gałęzie tego samego nośnika
 (``02_ARCHITECTURE.md`` §2), więc porównanie ma jeden kafelek na gałąź. Obraz, ładunek i lista
-algorytmów należą do konfiguracji wspólnej z Attack, Lab i Analysis (W23, ``gui.md`` §6).
+algorytmów należą do konfiguracji wspólnej z Atak, Lab i Analiza (W23, ``gui.md`` §6).
 """
 
 from collections.abc import Mapping
@@ -38,7 +38,7 @@ class EmbeddingRequest:
 def render() -> None:
     """Nagłówek, panel konfiguracji (wiersz trzech kroków i kafelki wpisów), wynik etapu i porównanie gałęzi."""
     ui.page_header(
-        "Embedding – Studio osadzania znaku wodnego",
+        "Studio osadzania znaku wodnego",
         "Etap embed rozpoczyna nową analizę: bieżąca sesja przechodzi do previous/, a każdy wybrany algorytm "
         "osadza znak w tym samym nośniku 512x512 jako osobna gałąź.",
     )
@@ -143,7 +143,7 @@ def _render_comparison() -> None:
     manifest = ui.current_manifest()
     if manifest is None or not storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE):
         st.info(
-            "Brak obrazów ze znakiem w bieżącej sesji – ustaw kroki konfiguracji w zakładce Embedding "
+            "Brak obrazów ze znakiem w bieżącej sesji – ustaw kroki konfiguracji w zakładce Osadzanie "
             "i kliknij „Uruchom osadzanie”."
         )
         return
@@ -155,10 +155,10 @@ def _render_comparison() -> None:
             _render_branch(manifest, image_name, cover, plugin_key, params)
     ui.stage_links(
         [
-            ui.StageLink(ATTACK_PAGE, "Przejdź do zakładki Attack"),
+            ui.StageLink(ATTACK_PAGE, "Przejdź do zakładki Atak"),
             ui.StageLink(
                 EXTRACTION_PAGE,
-                "Pomiń ataki – przejdź do zakładki Extraction",
+                "Pomiń ataki – przejdź do zakładki Ekstrakcja",
                 {ui.IMAGE_QUERY: image_name},
                 f"Ekstrakcja bez ataków (wariant none) z obrazów ze znakiem; wyniki zawężone do obrazu `{image_name}`.",
             ),
