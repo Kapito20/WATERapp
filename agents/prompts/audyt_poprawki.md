@@ -114,7 +114,7 @@ Przeczytaj `aplikacja.md` §D4, `01_PROJECT_ASSUMPTIONS.md` §4.3, §4.5 i §4.7
   * **podział danych (brak przecieku):** zbiór testowy `E.3` = pierwsze 100 nazw w kolejności `sorted()` z `workspace/datasets/BOWS2/cover/`; walidacja i trening wyłącznie z pozostałych 9900 plików (np. walidacja: pozycje 101–500, trening: od 501), opcjonalnie z domieszką `coco9k` (obrazy barwne); `workspace/datasets/classic/` i `src/` wyłączone; listy plików z SHA-256 w metadanych checkpointu i asercja rozłączności w skrypcie.
 Weryfikacja: akceptacja decyzji przez użytkownika i wpis w `logs/dev_journal.md`.
 
-D4.2. (Podpunkt 2) Różniczkowalne odpowiedniki ekstraktorów i test zgodności.
+D4.2. (Podpunkt 2) Różniczkowalne odpowiedniki ekstraktorów i test zgodności. [wykonane]
 Przeczytaj `aplikacja.md` §D4, ustalenia `D4.1` i kod `extract()` wtyczek wyroczni. Utwórz `training/surrogate_extractors.py` i `tests/test_adversarial.py` (oraz wpisy w `05_PROJECT_STRUCTURE.md`):
 * Dla każdej wtyczki wyroczni funkcja PyTorch: luminancja `Y` (B×512×512) [i `reference` dla wtyczki nieślepej] → marginesy decyzji `z` (B×K), odtwarzająca potok `extract()`: falki `db5`/`haar` z `mode="periodization"` (splot z dopełnieniem okresowym), DCT 8x8 jako mnożenie macierzy, `torch.linalg.svdvals` bloków 4x4, sortowanie trójek (Kundur), rzut i dither (STDM), głosowanie po powtórzeniach jako suma marginesów. Materiał klucza (permutacje, wektory rozpraszające, dither) pobieraj z funkcji wtyczki dla danego `seed`, bez przepisywania.
 * Kwantyzacja obrazu do `uint8` i pomost RGB → Y jako zaokrąglenie z estymatorem straight-through.
