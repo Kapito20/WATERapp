@@ -21,8 +21,9 @@ Kolejne grupy kontroli; grupa niezaliczona zatrzymuje następne:
    ekstrakcja z obrazu nieznakowanego jak w planie FPR (``plugin.md`` §3) oraz ``ValueError`` z
    ``__init__()`` dla wartości spoza ``min``/``max``/``choices`` i liczb nieskończonych.
 5. Silnik: kopia w tymczasowym ``workspace/plugins/`` (wtyczka bazowa – bez kopii), wykrycie przez ``engine.discover_plugins`` i
-   ``engine.run`` na ``src/example.png`` z 8 atakami dla każdego profilu: bez błędów, wiersz ``none``
-   i wiersz każdego ataku w ``results.csv``.
+   ``engine.run`` na ``src/example.png`` z 8 atakami klasycznymi (``attack_mgr.classical_attack_names()``,
+   bez ataków DL i importu ``torch``) dla każdego profilu: bez błędów, wiersz ``none`` i wiersz każdego
+   ataku w ``results.csv``.
 
 PSNR i SSIM profilu A poza progami kalibracji (39–41 dB, SSIM ≥ 0.95; poza domeną ``Spatial``),
 BER wiersza ``none`` w silniku powyżej ``metrics.BER_MAX_UNATTACKED`` oraz automatyczne rozwiązanie
@@ -426,7 +427,7 @@ def check_contract(
 
 
 def check_engine(report: PluginTestReport, path: Path, profiles: list[str]) -> None:
-    """Grupa 5: wykrycie i pełny potok silnika z 8 atakami w tymczasowym ``workspace``."""
+    """Grupa 5: wykrycie i pełny potok silnika z 8 atakami klasycznymi w tymczasowym ``workspace``."""
     builtin = engine.is_builtin_plugin(path)
     with tempfile.TemporaryDirectory(prefix="waterapp-plugin-") as temp:
         workspace = Path(temp) / "workspace"
@@ -443,7 +444,7 @@ def check_engine(report: PluginTestReport, path: Path, profiles: list[str]) -> N
             _failure_detail(found, _last_logged_error(workspace)),
         ):
             return
-        attacks = attack_mgr.attack_names()
+        attacks = attack_mgr.classical_attack_names()
         for profile in profiles:
             _run_pipeline(report, profile, attacks, workspace)
 

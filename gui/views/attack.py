@@ -1,7 +1,8 @@
 """Zakładka Atak: etap attack – obrazy ze znakiem × lista ataków i kaskad → 2_attacked/.
 
 Odpowiedniki CLI: ``attack`` i ``attack --file … --output`` (``02_ARCHITECTURE.md`` §4), funkcje silnika
-``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista 8 ataków: ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
+``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista ataków – 8 klasycznych i rodzina DL
+(``attack_mgr.dl_attack_names()``, dostępna przez „Dodaj atak”): ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
 Układ: ``agents/prompts/gui.md`` §7.3; lista kaskad z zakresem parametru i edytor kroku ataku to wspólny
 komponent (§6), a lista należy do konfiguracji wspólnej z Osadzanie, Lab i Analiza (W23), więc kontrolki
 leżą poza ``st.form``, a silnik uruchamia wyłącznie przycisk akcji ``st.button`` (``gui.md`` §3).

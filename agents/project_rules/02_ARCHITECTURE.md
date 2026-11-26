@@ -87,10 +87,11 @@ workspace/
   "payload": {"mode": "random", "seed": 42, "logo": null},
   "plugins": [{"path": "plugins/classic/dct_plugin.py", "params": {"strength": 12.0}}],
   "attacks": [[{"name": "jpeg", "params": {"quality": 75}}]],
-  "environment": {"python": "3.12.x", "os": "...", "cpu": "...", "numpy": "...", "opencv": "...", "pywavelets": "...", "scikit-image": "..."},
+  "environment": {"python": "3.12.x", "os": "...", "cpu": "...", "numpy": "...", "opencv": "...", "pywavelets": "...", "scikit-image": "...", "dl_attack_device": "cpu | cuda (<nazwa GPU>)"},
   "stages_done": ["embed", "attack", "extract"]
 }
 ```
+* `environment.dl_attack_device` – urządzenie ataków DL (`01_PROJECT_ASSUMPTIONS.md` §4.3), zapisywane przez etap `attack`, gdy któraś kaskada ma krok DL (bez kroku DL klucza brak); późniejsze etapy go nie zmieniają, bo wynik `uint8` ataku DL na CPU i GPU może się różnić o pojedyncze poziomy jasności.
 
 **`results.csv`** – stałe kolumny, jeden wiersz na kombinację obraz × wtyczka × atak:
 `image, plugin, params, profile, payload, attack, attack_params, capacity_bits, bpp, psnr, ssim, attack_psnr, attack_ssim, ber, ncc, embed_time_s, extract_time_s, passed`

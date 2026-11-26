@@ -63,7 +63,7 @@ Nadrzędnym źródłem celów i zadań jest `agents/prompts/instrukcje.md`, a sz
 - [x] **CEL 9:** poprawki krytyczne silnika i metryk, FPR, rozwiązanie paradoksu `passed`, plany analizy (`audyt_poprawki.md` §9).
 - [ ] **CEL 10:** ataki DL – atak regeneracyjny (`dl_regen`) oraz atak adwersarialny (`dl_adv`, podpunkty `D4`) (`audyt_poprawki.md` §10, §D4).
 - [x] **CEL 11:** dopracowanie zasad tworzenia pluginów (`plugin.md`, `test_plugin.py`) i poprawki istniejących wtyczek (`audyt_poprawki.md` §11).
-- [ ] **CEL 12:** nowy odporny algorytm DCT lub lepiej dopasowana metoda z literatury (handoff z `plugin.md`) (`audyt_poprawki.md` §12).
+- [x] **CEL 12:** nowy odporny algorytm DCT lub lepiej dopasowana metoda z literatury (handoff z `plugin.md`) (`audyt_poprawki.md` §12).
 - [ ] **CEL 13:** poprawki rozjazdów specyfikacji interfejsów GUI/CLI, logiki `report_mgr.py` oraz ergonomii, symetrii przycisków i deduplikacji GUI (`13.4–13.6`), planer badania w `Lab` (`13.7`) – weryfikacja (`audyt_poprawki.md` §13).
 - [ ] **DODATKI D1–D4:** D1–D2 opcjonalne; D3 (`HiDDeN`) wykonany; D4 (atak adwersarialny) włączony w cel 10.
 - [ ] **CEL E:** pełny benchmark statystyczny na 100 obrazach (`E.3`), aktualizacja `README.md` (`E.1`) i `docs/dokumentacja.md` (`E.2`) (`audyt_poprawki.md` §E).

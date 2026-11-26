@@ -131,10 +131,10 @@ def test_detect_scenarios_in_table_order(results: pd.DataFrame) -> None:
     assert scenarios[1].title == "Wpływ algorytmu na odporność na jpeg"
     assert scenarios[4].title == "Odporność a degradacja obrazu po ataku"
     assert scenarios[5].title == "Kompromis niewidoczność–odporność"
-    assert scenarios[6].title == "BER, NCC i PSNR po ataku w funkcji jpeg.quality – DCT"
-    assert report_mgr.scenario_title(scenarios[6], "ncc") == "NCC i PSNR po ataku w funkcji jpeg.quality – DCT"
+    assert scenarios[6].title == "BER, NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH"
+    assert report_mgr.scenario_title(scenarios[6], "ncc") == "NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH"
     assert report_mgr.scenario_title(scenarios[1], "ncc") == scenarios[1].title
-    assert scenarios[8].title == "PSNR, SSIM, BER i NCC w funkcji quant_scale – DCT (seed=42)"
+    assert scenarios[8].title == "PSNR, SSIM, BER i NCC w funkcji quant_scale – DCT-RDH (seed=42)"
     assert scenarios[8].fixed_params == '{"seed": 42}'
     assert scenarios[9].title == "Średni BER: algorytm × atak"
     assert scenarios[10].title == "Znaki odzyskane: algorytm × atak"
@@ -179,9 +179,9 @@ def test_quality_table_has_one_row_per_plugin_variant(results: pd.DataFrame) -> 
     table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_QUALITY))
 
     assert list(table[report_mgr.PLUGIN_LABEL_COLUMN]) == [
-        "DCT (quant_scale=0.5)",
-        "DCT (quant_scale=1.0)",
-        "DCT (quant_scale=1.5)",
+        "DCT-RDH (quant_scale=0.5)",
+        "DCT-RDH (quant_scale=1.0)",
+        "DCT-RDH (quant_scale=1.5)",
         "LSB",
     ]
     lsb = _row(table, plugin="lsb")
@@ -241,7 +241,7 @@ def _category_levels() -> dict[str, list[float]]:
 def test_tradeoff_table_weights_attack_categories_equally(results: pd.DataFrame) -> None:
     table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_TRADEOFF))
 
-    assert list(table[report_mgr.PLUGIN_LABEL_COLUMN]) == ["DCT (quant_scale=0.5)", "DCT (quant_scale=1.0)", "DCT (quant_scale=1.5)", "LSB"]
+    assert list(table[report_mgr.PLUGIN_LABEL_COLUMN]) == ["DCT-RDH (quant_scale=0.5)", "DCT-RDH (quant_scale=1.0)", "DCT-RDH (quant_scale=1.5)", "LSB"]
     lsb = _row(table, plugin="lsb")
     category_means = [np.mean(levels) + 0.01 for levels in _category_levels().values()]
     image_scores = [np.mean([np.mean(levels) + 0.02 * index for levels in _category_levels().values()]) for index in range(len(IMAGES))]
@@ -655,9 +655,9 @@ def test_fpr_tables_summary_and_curve_in_registry_order() -> None:
 
     assert list(tables.summary["plugin"]) == ["dct", "dct", "dct", "lsb"]
     assert list(tables.summary[report_mgr.PLUGIN_LABEL_COLUMN]) == [
-        "DCT (quant_scale=0.5)",
-        "DCT (quant_scale=1.0)",
-        "DCT (quant_scale=1.5)",
+        "DCT-RDH (quant_scale=0.5)",
+        "DCT-RDH (quant_scale=1.0)",
+        "DCT-RDH (quant_scale=1.5)",
         "LSB",
     ]
     assert len(tables.rows) == len(fpr_results) and report_mgr.PLUGIN_LABEL_COLUMN in tables.rows.columns
@@ -832,7 +832,7 @@ def test_plugin_names_replace_keys_only_for_display() -> None:
 
     assert list(named["plugin"]) == ["DWT-SVD", "HiDDeN", "NIEZNANA"]
     assert list(table["plugin"]) == ["dwt_svd", "hidden", "nieznana"]
-    assert report_mgr.plugin_name("dct") == "DCT"
+    assert report_mgr.plugin_name("dct") == "DCT-RDH"
 
 
 def _profile_b(results: pd.DataFrame) -> pd.DataFrame:

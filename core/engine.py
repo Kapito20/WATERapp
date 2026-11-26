@@ -839,8 +839,8 @@ def attack(
     """Etap ``attack``: każdy obraz z ``1_embedded/`` bieżącej sesji × każda kaskada → ``2_attacked/``.
 
     Nadpisuje ``2_attacked/`` i usuwa ``3_extracted/`` oraz ``results.csv``. Lista kaskad
-    z kompletem parametrów zastępuje sekcję ``attacks`` manifestu. Atak na pliku własnym
-    wykonuje ``attack_file()``.
+    z kompletem parametrów zastępuje sekcję ``attacks`` manifestu, a kaskady z krokiem DL dopisują
+    do ``environment`` urządzenie ataków DL. Atak na pliku własnym wykonuje ``attack_file()``.
 
     Args:
         attacks: Kaskady w składni ``parse_attack_spec`` albo listy kroków ``(nazwa, parametry)``.
@@ -874,6 +874,7 @@ def attack(
         _attack_cascades(image, path, cascades, write_attacked, report, progress, workspace)
 
     manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
+    storage_mgr.record_dl_attack_device(manifest, cascades)
     manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
     _mark_stage_done(manifest, STAGE_ATTACK)
     storage_mgr.write_manifest(manifest, workspace)

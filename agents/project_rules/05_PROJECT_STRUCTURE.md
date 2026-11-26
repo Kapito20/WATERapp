@@ -42,9 +42,11 @@ WATERapp/
 │   ├── image_mgr.py             # Wczytanie, reguła 512x512 (kadr / powiększenie), pomost RGB <-> YCbCr, zapis PNG
 │   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
 │   ├── attack_mgr.py            # 8 ataków klasycznych, 2 ataki DL (cel 10 / D4) i kaskada
+│   ├── dl_attacks.py            # Ataki DL: kodek bmshj2018-factorized (dl_regen), generator dl_adv (D4); torch, import leniwy z attack_mgr
 │   ├── metrics.py               # PSNR, SSIM, BER, NCC, FPR (cel 9), progi robocze, raport zbiorczy
 │   ├── report_mgr.py            # Scenariusze analizy wyników (gui.md §8) i raport PDF sesji
-│   └── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
+│   ├── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
+│   └── checkpoints/             # Wagi ataków DL: bmshj2018-factorized-prior-<q>-<hash>.pth.tar (CompressAI, pobierane, poza git; SHA-256 w dl_attacks.py)
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()

@@ -67,6 +67,7 @@ Oba główne tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Warian
 | `rotation` | `angle`: float −180–180 (stopnie); `oracle_resync`: bool | 5.0, `false` | rozsynchronizowujący, patrz niżej |
 | `scaling` | `factor`: float 0.1–2.0 (skalowanie i powrót do 512x512) | 0.5 | siatka zachowana, działa jak filtr |
 | `cropping` | `x`, `y`: int 0–511; `width`, `height`: int 0–512; `oracle_resync`: bool; `fraction`: float 0–1 | 0, 0, 0, 0, `false`, 0.1 | fragment jako obiekt analizy, patrz niżej |
+| `dl_regen` | `quality`: int 1–8 | 3 | atak DL (Regen-VAE), patrz niżej |
 
 - Kolumna zakresów jest jedynym źródłem stałej `attack_mgr.PARAM_RANGES`: domknięty przedział `(min, max)` każdego parametru liczbowego. Walidacja w `resolve_params` (wartość spoza zakresu → `ValueError`) oraz granice kontrolek GUI (`gui.md` §6). `kernel` musi być dodatkowo nieparzysty; zakres `seed` jest taki sam jak `seed` wtyczek. Typ wartości (int, float) jest zgodny z wartością domyślną.
 - Tabela niżej jest jedynym źródłem stałej `attack_mgr.PARAM_INFO`: etykieta (z jednostką, jeśli parametr ją ma) i jednozdaniowy opis każdego parametru każdego ataku. GUI buduje z niej etykietę kontrolki `<etykieta> (nazwa)` i dymek z opisem (`gui.md` §6); nazwy parametrów w CLI, `manifest.json` i `attack_params` pozostają bez zmian.
@@ -89,6 +90,7 @@ Oba główne tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Warian
 | `cropping` | `height` | Wysokość fragmentu [px] | Wysokość fragmentu; 0 razem z szerokością 0 oznacza wariant `fraction`. |
 | `cropping` | `oracle_resync` | Fragment w pierwotnym położeniu | Zostawia fragment w pierwotnym położeniu na wyzerowanym tle zamiast sprowadzać go do 512x512. |
 | `cropping` | `fraction` | Udział wyzerowanego brzegu | Ułamek powierzchni obrazu wyzerowany na brzegu w wariancie bez obszaru. |
+| `dl_regen` | `quality` | Poziom jakości kodeka | Poziom wyuczonego kodeka `bmshj2018-factorized`; 1 to najsilniejsza kompresja i regeneracja, 8 najsłabsza. |
 
 - Kaskada to lista ataków z niniejszej sekcji wykonywana po kolei. Atak zawsze zwraca obraz `512 x 512` `uint8` i jest deterministyczny w obrębie urządzenia (ataki DL działają na GPU, jeśli dostępne, inaczej na CPU; urządzenie zapisywane w `manifest.json`, wynik CPU i GPU może różnić się o pojedyncze poziomy jasności).
 - Walidacja parametrów (`PARAM_RANGES`, nieparzystość `kernel`, skończoność liczb zmiennoprzecinkowych `math.isfinite` – odrzucenie `NaN`/`inf` przez `ValueError`) obowiązuje zarówno w `resolve_params`, jak i przy bezpośrednim wywołaniu funkcji ataku w `core/attack_mgr.py`.
@@ -102,8 +104,8 @@ Oba główne tryby wykonuje ta sama funkcja silnika wywoływana w pętli. Warian
   Oprócz 8 ataków klasycznych (domyślny zestaw startowy niewymagający `torch`) rejestr `core/attack_mgr.py` udostępnia rodzinę ataków DL (`dl_attack_names()`; kaskada z krokiem DL należy do rodziny DL) z leniwym importem `torch` i inferencją w `torch.no_grad()`. Atak DL nie zna wtyczki ani klucza (jeden przebieg sieci w przód, bez odpytywania ekstraktora), działa na GPU, jeśli dostępne (inaczej na CPU; wybór automatyczny), bez parametrów `device` i `seed`, a jego architektura jest przepisana w PyTorch w `core/dl_attacks.py` (bez bibliotek spoza `requirements.txt`):
   - **`dl_regen` (atak regeneracyjny DL, etap 10.1):** Regen-VAE wg WAVES – kompresja i rekonstrukcja wyuczonym kodekiem `bmshj2018-factorized` (Ballé i in. 2018; wagi model zoo CompressAI, strata MSE), `x̂ = g_s(round(g_a(x) − m) + m)`; parametr `quality` (int 1–8, domyślnie 3; mniejsza wartość – silniejsza regeneracja). Obraz 2-D: wynik sprowadzony do luminancji Y.
   - **`dl_adv` (atak adwersarialny DL, podpunkty D4.1–D4.5):** generator perturbacji luminancji wyuczony w `training/adversarial_env.py` przeciw różniczkowalnym odpowiednikom ekstraktorów (`aplikacja.md` §D4); parametr `epsilon` – budżet $L_\infty$ w poziomach jasności (zakres treningu, proponowany 0–8, domyślnie 4).
-  - Wiersze obu tabel niniejszej sekcji dla `dl_regen` i `dl_adv` dopisują etapy 10.1 i D4.5.
-  - Wagi ataków DL leżą w `core/checkpoints/`. Brak pobranych wag zgłasza czytelny `FileNotFoundError` dopiero przy wywołaniu ataku DL i nie blokuje działania 8 ataków klasycznych; niezgodna suma SHA-256 lub metadane wag → `ValueError`.
+  - Wiersze obu tabel niniejszej sekcji: `dl_regen` – etap 10.1, `dl_adv` – etap D4.5.
+  - Wagi ataków DL leżą w `core/checkpoints/` (pobierane pliki poza Gitem; `dl_regen`: `bmshj2018-factorized-prior-<quality>-<prefiks SHA-256>.pth.tar` z `https://compressai.s3.amazonaws.com/models/v1/`, pełne sumy SHA-256 w `core/dl_attacks.py`). Brak pobranych wag zgłasza czytelny `FileNotFoundError` dopiero przy wywołaniu ataku DL i nie blokuje działania 8 ataków klasycznych; niezgodna suma SHA-256 lub metadane wag → `ValueError`.
   - Agregaty raportu równo ważone po kategoriach ataków liczone są osobno dla rodziny klasycznej i DL (etap 10.2, `02_ARCHITECTURE.md` §3).
 - Dodanie ataku spoza listy klasycznej i DL z niniejszej sekcji wymaga zmiany tego pliku i zgody użytkownika.
 

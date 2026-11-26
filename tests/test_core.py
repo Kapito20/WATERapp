@@ -5,10 +5,12 @@ import ctypes
 import functools
 import json
 import math
+import subprocess
 import sys
 import warnings
 import zipfile
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import cv2
@@ -440,8 +442,8 @@ ATTACK_CASES: list[tuple[str, dict[str, object]]] = [
 ]
 
 
-def test_attack_registry_is_closed_list_of_eight() -> None:
-    assert attack_mgr.attack_names() == [
+def test_attack_registry_lists_eight_classical_attacks_before_dl_family() -> None:
+    classical = [
         "jpeg",
         "gaussian_noise",
         "salt_pepper",
@@ -451,6 +453,10 @@ def test_attack_registry_is_closed_list_of_eight() -> None:
         "scaling",
         "cropping",
     ]
+
+    assert attack_mgr.classical_attack_names() == classical
+    assert attack_mgr.dl_attack_names() == ["dl_regen"]
+    assert attack_mgr.attack_names() == [*classical, "dl_regen"]
 
 
 @pytest.mark.parametrize(
@@ -538,6 +544,156 @@ def test_apply_attack_and_resolve_params_reject_non_finite_values(example_cover:
 def test_direct_attack_call_rejects_non_bool_flag(example_cover: np.ndarray) -> None:
     with pytest.raises(TypeError):
         attack_mgr.rotation(example_cover, angle=5.0, oracle_resync=1)
+
+
+def test_classical_attacks_run_without_importing_torch() -> None:
+    probe = "\n".join(
+        [
+            "import sys",
+            "from core import attack_mgr, image_mgr",
+            "image = image_mgr.load_image('src/example.png')",
+            "for name in attack_mgr.classical_attack_names():",
+            "    attack_mgr.apply_attack(image, name)",
+            "attack_mgr.resolve_params('dl_regen', {'quality': 5})",
+            "assert attack_mgr.attack_family('jpeg+dl_regen') == attack_mgr.FAMILY_DL",
+            "assert 'torch' not in sys.modules, 'torch zaimportowany przez ataki klasyczne'",
+        ]
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-c", probe], cwd=PROJECT_ROOT, capture_output=True, text=True, check=False
+    )
+
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("quality", [0, 9, 2.5, math.nan], ids=["0", "9", "2.5", "nan"])
+def test_dl_regen_rejects_invalid_quality_before_loading_model(example_cover: np.ndarray, quality: float) -> None:
+    with pytest.raises(ValueError):
+        attack_mgr.dl_regen(example_cover, quality=quality)
+    with pytest.raises(ValueError):
+        attack_mgr.resolve_params("dl_regen", {"quality": quality})
+
+
+@pytest.mark.parametrize(
+    ("label", "family"),
+    [
+        ("jpeg", attack_mgr.FAMILY_CLASSICAL),
+        ("jpeg+median", attack_mgr.FAMILY_CLASSICAL),
+        ("dl_regen", attack_mgr.FAMILY_DL),
+        ("jpeg+dl_regen", attack_mgr.FAMILY_DL),
+        ("dl_regen+gaussian_noise", attack_mgr.FAMILY_DL),
+    ],
+)
+def test_attack_family_assigns_cascade_with_dl_step_to_dl_family(label: str, family: str) -> None:
+    assert attack_mgr.attack_family(label) == family
+
+
+def test_mixed_cascade_label_belongs_to_dl_family() -> None:
+    cascade = engine.resolve_cascades(["jpeg:quality=50+dl_regen:quality=2"])[0]
+
+    assert cascade == (("jpeg", {"quality": 50}), ("dl_regen", {"quality": 2}))
+    assert attack_mgr.attack_family(storage_mgr.cascade_label(cascade)) == attack_mgr.FAMILY_DL
+
+
+@pytest.mark.parametrize("label", [metrics.NO_ATTACK, "jpeg+unknown"])
+def test_attack_family_rejects_unknown_attack(label: str) -> None:
+    with pytest.raises(KeyError):
+        attack_mgr.attack_family(label)
+
+
+@pytest.fixture
+def cpu_dl_attacks(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Moduł ``core.dl_attacks`` bez CUDA: testy determinizmu działają na CPU (``01_PROJECT_ASSUMPTIONS.md`` §4.3)."""
+    from core import dl_attacks
+
+    monkeypatch.setattr(dl_attacks.torch.cuda, "is_available", lambda: False)
+    return dl_attacks
+
+
+def _require_regen_weights(dl_attacks: ModuleType, qualities: list[int]) -> None:
+    missing = [
+        dl_attacks.REGEN_CHECKPOINTS[quality].file_name
+        for quality in qualities
+        if not dl_attacks.REGEN_CHECKPOINTS[quality].path.is_file()
+    ]
+    if missing:
+        pytest.skip(f"Brak wag dl_regen w core/checkpoints/: {', '.join(missing)}")
+
+
+def test_dl_attack_device_falls_back_to_cpu_without_cuda(cpu_dl_attacks: ModuleType) -> None:
+    assert cpu_dl_attacks.inference_device().type == "cpu"
+    assert cpu_dl_attacks.device_label() == "cpu"
+
+
+def test_attack_stage_records_dl_device_only_for_dl_cascades(cpu_dl_attacks: ModuleType, tmp_path: Path) -> None:
+    session = storage_mgr.current_dir(tmp_path)
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+
+    engine.attack(["jpeg+dl_regen"], workspace=tmp_path)
+    with_dl = storage_mgr.read_manifest(session)["environment"]
+    engine.attack(["jpeg"], workspace=tmp_path)
+    classical_only = storage_mgr.read_manifest(session)["environment"]
+
+    assert with_dl[storage_mgr.DL_ATTACK_DEVICE_KEY] == "cpu"
+    assert storage_mgr.DL_ATTACK_DEVICE_KEY not in classical_only
+    assert set(classical_only) == set(with_dl) - {storage_mgr.DL_ATTACK_DEVICE_KEY}
+
+
+def test_dl_regen_without_weights_reports_url_and_target_path(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cpu_dl_attacks, "CHECKPOINTS_DIR", tmp_path)
+    cpu_dl_attacks._regen_codec.cache_clear()
+    checkpoint = cpu_dl_attacks.REGEN_CHECKPOINTS[3]
+
+    with pytest.raises(FileNotFoundError) as error:
+        attack_mgr.dl_regen(example_cover)
+
+    assert checkpoint.url in str(error.value)
+    assert str(tmp_path / checkpoint.file_name) in str(error.value)
+
+
+def test_dl_regen_rejects_weights_with_wrong_sha256(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cpu_dl_attacks, "CHECKPOINTS_DIR", tmp_path)
+    cpu_dl_attacks._regen_codec.cache_clear()
+    (tmp_path / cpu_dl_attacks.REGEN_CHECKPOINTS[3].file_name).write_bytes(b"uszkodzony plik wag")
+
+    with pytest.raises(ValueError, match="SHA-256"):
+        attack_mgr.dl_regen(example_cover)
+
+
+@pytest.mark.parametrize("channels", ["rgb", "y"])
+def test_dl_regen_is_deterministic_on_cpu_and_keeps_shape(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, channels: str
+) -> None:
+    _require_regen_weights(cpu_dl_attacks, [3])
+    image = example_cover if channels == "rgb" else image_mgr.split_luminance(example_cover)[0]
+    original = image.copy()
+
+    first = attack_mgr.apply_attack(image, "dl_regen")
+    repeated = attack_mgr.apply_attack(image, "dl_regen")
+
+    assert first.shape == image.shape
+    assert first.dtype == np.uint8
+    np.testing.assert_array_equal(first, repeated)
+    np.testing.assert_array_equal(image, original)
+
+
+def test_dl_regen_attack_psnr_does_not_decrease_with_quality(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray
+) -> None:
+    low, high = attack_mgr.PARAM_RANGES["dl_regen"]["quality"]
+    qualities = list(range(int(low), int(high) + 1))
+    _require_regen_weights(cpu_dl_attacks, qualities)
+
+    psnr_values = [
+        metrics.psnr(example_cover, attack_mgr.dl_regen(example_cover, quality=quality)) for quality in qualities
+    ]
+
+    assert psnr_values == sorted(psnr_values)
 
 
 CROP_REGION: dict[str, int] = {"x": 100, "y": 60, "width": 200, "height": 120}
@@ -1737,7 +1893,7 @@ def test_install_plugin_with_same_key_updates_user_plugin(tmp_path: Path) -> Non
     updated = _user_plugin_file(
         tmp_path / "second",
         replacements={
-            '"name": "QIM"': '"name": "DCT"',
+            '"name": "QIM"': '"name": "DCT-RDH"',
             '"default": 15.0': '"default": 9.5',
             "delta: float = 15.0": "delta: float = 9.5",
         },
@@ -1746,13 +1902,13 @@ def test_install_plugin_with_same_key_updates_user_plugin(tmp_path: Path) -> Non
 
     assert report.passed
     assert engine.discover_plugins(workspace)[TEMPLATE_KEY].default_params()["delta"] == 9.5
-    assert report_mgr.plugin_name(TEMPLATE_KEY, workspace) == f"DCT ({TEMPLATE_KEY})"
+    assert report_mgr.plugin_name(TEMPLATE_KEY, workspace) == f"DCT-RDH ({TEMPLATE_KEY})"
 
 
 def test_install_plugin_resolves_builtin_key_and_name_conflicts(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
-    first_source = _user_plugin_file(tmp_path / "first", "dct", {'"name": "QIM"': '"name": "dct"'})
-    second_source = _user_plugin_file(tmp_path / "second", "dct", {'"name": "QIM"': '"name": "DCT"'})
+    first_source = _user_plugin_file(tmp_path / "first", "dct", {'"name": "QIM"': '"name": "dct-rdh"'})
+    second_source = _user_plugin_file(tmp_path / "second", "dct", {'"name": "QIM"': '"name": "DCT-RDH"'})
 
     first = engine.install_plugin(first_source, workspace)
     second = engine.install_plugin(second_source, workspace)
@@ -1762,15 +1918,15 @@ def test_install_plugin_resolves_builtin_key_and_name_conflicts(tmp_path: Path) 
     assert first.passed and first.key == "dct_2"
     assert first.installed == storage_mgr.plugins_dir(workspace) / "dct_2_plugin.py"
     assert any("dct_2" in warning for warning in first.warnings)
-    assert any("dct (dct_2)" in warning for warning in first.warnings)
+    assert any("dct-rdh (dct_2)" in warning for warning in first.warnings)
     assert second.passed and second.key == "dct_3"
     assert second.installed == storage_mgr.plugins_dir(workspace) / "dct_3_plugin.py"
-    assert not discovered["dct"].user and discovered["dct"].display_name == "DCT"
-    assert discovered["dct_2"].user and discovered["dct_2"].display_name == "dct (dct_2)"
-    assert discovered["dct_3"].user and discovered["dct_3"].display_name == "DCT (dct_3)"
-    assert report_mgr.plugin_name("dct", workspace) == "DCT"
-    assert report_mgr.plugin_name("dct_2", workspace) == "dct (dct_2)"
-    assert report_mgr.plugin_name("dct_3", workspace) == "DCT (dct_3)"
+    assert not discovered["dct"].user and discovered["dct"].display_name == "DCT-RDH"
+    assert discovered["dct_2"].user and discovered["dct_2"].display_name == "dct-rdh (dct_2)"
+    assert discovered["dct_3"].user and discovered["dct_3"].display_name == "DCT-RDH (dct_3)"
+    assert report_mgr.plugin_name("dct", workspace) == "DCT-RDH"
+    assert report_mgr.plugin_name("dct_2", workspace) == "dct-rdh (dct_2)"
+    assert report_mgr.plugin_name("dct_3", workspace) == "DCT-RDH (dct_3)"
     assert not pipeline.errors and list(pipeline.results["attack"]) == ["none", "jpeg"]
 
 

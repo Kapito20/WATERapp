@@ -1217,8 +1217,16 @@ def logo_choices() -> dict[str, Path]:
 
 
 def default_attacks() -> list[AttackCascade]:
-    """8 ataków z parametrami domyślnymi (``attack_mgr.resolve_params``) – lista startowa konfiguracji wspólnej."""
-    return [[(name, attack_mgr.resolve_params(name))] for name in attack_mgr.attack_names()]
+    """8 ataków klasycznych z parametrami domyślnymi – lista startowa konfiguracji wspólnej (bez importu ``torch``).
+
+    Ataki DL (``attack_mgr.dl_attack_names()``) są dostępne w edytorze kroku przez „Dodaj atak”.
+    """
+    return [[(name, attack_mgr.resolve_params(name))] for name in attack_mgr.classical_attack_names()]
+
+
+def attack_count_label() -> str:
+    """Liczba ataków z podziałem rodzin (``01_PROJECT_ASSUMPTIONS.md`` §4.3), np. „8 klasycznych + 1 DL”."""
+    return f"{len(attack_mgr.classical_attack_names())} klasycznych + {len(attack_mgr.dl_attack_names())} DL"
 
 
 def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> PluginChoice:
@@ -1229,7 +1237,7 @@ def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> PluginChoice:
 
 
 def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator) -> AttackChoice:
-    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków) i kontrolka zakresu parametru ataku.
+    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków klasycznych) i kontrolka zakresu parametru ataku.
 
     Kafelki listy trafiają do ``grid`` – siatki pod wierszem wyboru widoku – i powstają po kontrolce
     zakresu, więc pozycja objęta zakresem pokazuje zakres ustawiony do analizy (``cascade_grid``).
@@ -1573,7 +1581,7 @@ def plugin_queue_tiles(
 
 
 def plugin_title(info: engine.PluginInfo) -> str:
-    """Tytuł kafelka algorytmu: ``<name> · <cytat skrócony>`` (np. „DCT · Chang i in., 2007”)."""
+    """Tytuł kafelka algorytmu: ``<name> · <cytat skrócony>`` (np. „DCT-RDH · Chang i in., 2007”)."""
     return f"{plugin_label(info.key)} · {short_citation(info.config['source'])}"
 
 

@@ -174,6 +174,11 @@ plugins/deep_learning/checkpoints/*.pt
 plugins/deep_learning/checkpoints/*.pth
 !plugins/deep_learning/checkpoints/.gitkeep
 !plugins/deep_learning/checkpoints/hidden64.pt
+# Wagi ataków DL (cel 10 / D4): pobierane pliki model zoo CompressAI (dl_regen) poza repozytorium, SHA-256 w core/dl_attacks.py
+core/checkpoints/*.pt
+core/checkpoints/*.pth
+core/checkpoints/*.pth.tar
+!core/checkpoints/.gitkeep
 
 # --- Pliki systemowe OS ---
 .DS_Store

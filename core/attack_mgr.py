@@ -1,9 +1,11 @@
-"""Zamknięta lista 8 deterministycznych ataków na obraz 512x512 oraz ich kaskada.
+"""Zamknięta lista deterministycznych ataków na obraz 512x512 (8 klasycznych i rodzina DL) oraz ich kaskada.
 
 Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §4.3. Każdy atak to funkcja
 ``ndarray -> ndarray`` działająca w RAM: przyjmuje obraz ``uint8`` o kształcie
 ``(512, 512)`` lub ``(512, 512, 3)`` (RGB) i zwraca obraz o tym samym kształcie
 i typie. Ataki losowe są deterministyczne dzięki jawnemu parametrowi ``seed``.
+Ataki DL (``dl_attack_names()``) importują ``core.dl_attacks`` i ``torch`` wyłącznie przy
+wywołaniu, więc 8 ataków klasycznych (``CLASSICAL_ATTACKS``) działa bez ``torch``.
 Kaskada to lista kroków ``(nazwa, parametry)`` wykonywanych po kolei;
 ``cascade_steps`` zwraca obraz po każdym kroku (łańcuch kaskady w GUI).
 Parametry są walidowane (``PARAM_RANGES``, nieparzystość ``kernel``, liczby skończone, typ)
@@ -49,6 +51,20 @@ class ParamInfo:
 SEED_RANGE: tuple[int, int] = (0, 2**31 - 1)
 KERNEL_RANGE: tuple[int, int] = (1, 31)
 ODD_PARAMS: frozenset[str] = frozenset({"kernel"})
+CASCADE_SEPARATOR: str = "+"
+FAMILY_CLASSICAL: str = "classical"
+FAMILY_DL: str = "dl"
+CLASSICAL_ATTACKS: tuple[str, ...] = (
+    "jpeg",
+    "gaussian_noise",
+    "salt_pepper",
+    "gaussian_blur",
+    "median",
+    "rotation",
+    "scaling",
+    "cropping",
+)
+"""8 ataków klasycznych – domyślny zestaw startowy niewymagający ``torch`` (``01_PROJECT_ASSUMPTIONS.md`` §4.3)."""
 
 PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType(
     {
@@ -68,6 +84,7 @@ PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType
                 "fraction": (0.0, 1.0),
             }
         ),
+        "dl_regen": MappingProxyType({"quality": (1, 8)}),
     }
 )
 """Domknięte zakresy ``(min, max)`` wszystkich parametrów liczbowych ataków z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
@@ -159,6 +176,14 @@ PARAM_INFO: Mapping[str, Mapping[str, ParamInfo]] = MappingProxyType(
                 "fraction": ParamInfo(
                     "Udział wyzerowanego brzegu",
                     "Ułamek powierzchni obrazu wyzerowany na brzegu w wariancie bez obszaru.",
+                ),
+            }
+        ),
+        "dl_regen": MappingProxyType(
+            {
+                "quality": ParamInfo(
+                    "Poziom jakości kodeka",
+                    "Poziom wyuczonego kodeka `bmshj2018-factorized`; 1 to najsilniejsza kompresja i regeneracja, 8 najsłabsza.",
                 ),
             }
         ),
@@ -283,6 +308,21 @@ def cropping(
     return _fragment_as_image(image[region])
 
 
+@_validated_attack
+def dl_regen(image: np.ndarray, quality: int = 3) -> np.ndarray:
+    """Atak regeneracyjny DL (Regen-VAE wg WAVES): kompresja i rekonstrukcja kodekiem ``bmshj2018-factorized``.
+
+    ``quality`` (1–8) wybiera poziom jakości kodeka; mniejsza wartość to silniejsza regeneracja.
+    Obraz 2-D jest sprowadzany do luminancji Y po rekonstrukcji RGB (``core.dl_attacks.regenerate``).
+
+    Raises:
+        FileNotFoundError: Brak pobranych wag poziomu ``quality`` w ``core/checkpoints/``.
+    """
+    from core import dl_attacks
+
+    return dl_attacks.regenerate(image, quality)
+
+
 ATTACKS: Mapping[str, AttackSpec] = MappingProxyType(
     {
         "jpeg": AttackSpec(jpeg, MappingProxyType({"quality": 75})),
@@ -298,13 +338,38 @@ ATTACKS: Mapping[str, AttackSpec] = MappingProxyType(
                 {"x": 0, "y": 0, "width": 0, "height": 0, "oracle_resync": False, "fraction": 0.1}
             ),
         ),
+        "dl_regen": AttackSpec(dl_regen, MappingProxyType({"quality": 3})),
     }
 )
 
 
 def attack_names() -> list[str]:
-    """Nazwy ataków w kolejności tabeli z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
+    """Nazwy wszystkich ataków w kolejności tabeli z ``01_PROJECT_ASSUMPTIONS.md`` §4.3 (ataki DL po klasycznych)."""
     return list(ATTACKS)
+
+
+def classical_attack_names() -> list[str]:
+    """8 ataków klasycznych – lista startowa GUI i zestaw bramki wtyczek bez importu ``torch``."""
+    return list(CLASSICAL_ATTACKS)
+
+
+def dl_attack_names() -> list[str]:
+    """Ataki rodziny DL w kolejności rejestru (po klasycznych)."""
+    return [name for name in ATTACKS if name not in CLASSICAL_ATTACKS]
+
+
+def attack_family(label: str) -> str:
+    """Rodzina ataku albo kaskady (kolumna ``attack``, kroki połączone ``+``): ``classical`` albo ``dl``.
+
+    Kaskada z co najmniej jednym krokiem DL należy do rodziny DL.
+
+    Raises:
+        KeyError: Nieznana nazwa ataku w etykiecie (także ``none``).
+    """
+    steps = label.split(CASCADE_SEPARATOR)
+    for name in steps:
+        _get_spec(name)
+    return FAMILY_DL if any(name not in CLASSICAL_ATTACKS for name in steps) else FAMILY_CLASSICAL
 
 
 def resolve_params(name: str, overrides: AttackParams | None = None) -> dict[str, Any]:

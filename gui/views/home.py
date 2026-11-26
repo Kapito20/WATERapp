@@ -24,7 +24,8 @@ PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i instrukcji tworzenia 
 LOAD_PLUGIN_HELP: str = (
     f"Plik <klucz>_plugin.py (klucz identyfikuje algorytm, bez autora i roku) przygotowany według {PLUGIN_GUIDE}. "
     "Przed przyjęciem przechodzi automatyczne testy test_plugin.py: skan Zero I/O, kontrakt dla każdego profilu "
-    "i potok z 8 atakami. Wtyczka niezaliczona nie jest zapisywana. Komendy CLI wczytania i usunięcia wtyczki – "
+    f"i potok z {len(attack_mgr.classical_attack_names())} atakami klasycznymi. Wtyczka niezaliczona nie jest "
+    "zapisywana. Komendy CLI wczytania i usunięcia wtyczki – "
     "okno „Pomoc”."
 )
 REMOVE_PLUGIN_HELP: str = (
@@ -188,7 +189,7 @@ def _assumptions(plugin_count: int) -> list[Assumption]:
     return [
         Assumption("Rozdzielczość", f"{side}x{side}", "pomost RGB ↔ YCbCr, kanał Y"),
         *profiles,
-        Assumption("Ataki", str(len(attack_mgr.attack_names())), "zamknięta lista, także kaskady"),
+        Assumption("Ataki", ui.attack_count_label(), "zamknięta lista, także kaskady"),
         Assumption("Wtyczki", str(plugin_count), "bazowe z plugins/ i własne z workspace/plugins/"),
     ]
 

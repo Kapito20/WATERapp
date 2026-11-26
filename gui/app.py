@@ -12,7 +12,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from core import attack_mgr, image_mgr, metrics, payload_mgr, storage_mgr
+from core import image_mgr, metrics, payload_mgr, storage_mgr
 from gui import views as ui
 
 THEME_STYLESHEET: Path = Path(__file__).parent / "theme.css"
@@ -162,7 +162,8 @@ def render_help(tab: Tab) -> None:
         "(krótszy bok do 512) i kadrowany.\n"
         "- Wtyczki :blue[Grayscale] otrzymują kanał `Y` (pomost `RGB ↔ YCbCr`), a obraz ze znakiem jest "
         "kwantyzowany do `uint8`.\n"
-        f"- Ataki: {len(attack_mgr.attack_names())} z zamkniętej listy, także kaskady; atak `none` oceniany zawsze."
+        f"- Ataki: {ui.attack_count_label()} z zamkniętej listy, także kaskady; lista startowa to ataki klasyczne, "
+        "ataki DL dodaje „Dodaj atak”; atak `none` oceniany zawsze."
     )
     st.markdown("**Profile ładunku i kalibracja**")
     st.markdown(

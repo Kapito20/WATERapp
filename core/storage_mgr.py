@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from core.attack_mgr import Cascade
+from core.attack_mgr import CASCADE_SEPARATOR, Cascade, dl_attack_names
 from core.image_mgr import (
     IMAGE_EXTENSIONS,
     OPERATION_CROP,
@@ -120,8 +120,10 @@ ANALYSIS_MODES: tuple[str, ...] = ("single", "benchmark", "fpr")
 
 PARAMS_HASH_LENGTH: int = 6
 NAME_SEPARATOR: str = "__"
-CASCADE_SEPARATOR: str = "+"
 IMAGE_SUFFIX: str = ".png"
+
+DL_ATTACK_DEVICE_KEY: str = "dl_attack_device"
+"""Klucz sekcji ``environment`` manifestu: urządzenie ataków DL (``cpu`` albo ``cuda (<nazwa GPU>)``)."""
 
 ENVIRONMENT_PACKAGES: Mapping[str, str] = {
     "numpy": "numpy",
@@ -613,6 +615,22 @@ def collect_environment() -> dict[str, str]:
     for key, distribution in ENVIRONMENT_PACKAGES.items():
         environment[key] = _package_version(distribution)
     return environment
+
+
+def record_dl_attack_device(manifest: dict[str, Any], cascades: Sequence[Cascade]) -> None:
+    """Wpisuje do ``environment`` manifestu urządzenie ataków DL, gdy któraś kaskada ma krok DL.
+
+    Wywoływana przy wykonaniu etapu ``attack``; bez kroku DL usuwa klucz ``dl_attack_device``
+    i nie importuje ``torch``. Wynik ``uint8`` ataku DL na CPU i GPU może się różnić o pojedyncze
+    poziomy jasności, dlatego urządzenie jest częścią opisu środowiska sesji.
+    """
+    environment = manifest.setdefault("environment", {})
+    environment.pop(DL_ATTACK_DEVICE_KEY, None)
+    dl_names = set(dl_attack_names())
+    if any(name in dl_names for cascade in cascades for name, _ in cascade):
+        from core import dl_attacks
+
+        environment[DL_ATTACK_DEVICE_KEY] = dl_attacks.device_label()
 
 
 def new_manifest(
