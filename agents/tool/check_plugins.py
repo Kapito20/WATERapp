@@ -8,7 +8,8 @@ Uruchomienie:
 Dla każdej wtyczki uruchamia `test.verify_plugin` dla każdego zadeklarowanego profilu
 z listy `--profiles` (domyślnie A i B). `--calibration` dodaje `--psnr-range 39 41`
 (kontrole PSNR i SSIM) wyłącznie przebiegom profilu A wtyczek spoza domeny `Spatial`
-(kalibracja siły, `01_PROJECT_ASSUMPTIONS.md` §4.4).
+(kalibracja siły, `01_PROJECT_ASSUMPTIONS.md` §4.4); przedział, profil i domeny bez kalibracji
+to wspólne stałe `test_plugin.py`.
 Argumenty po `--` trafiają bez zmian do test.py. Szczegóły nieudanego przebiegu:
 `python test.py --plugin <ścieżka> --profile <X>`.
 """
@@ -24,10 +25,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 import test as plugin_test  # noqa: E402
+import test_plugin  # noqa: E402
 
-CALIBRATION_ARGS = ["--psnr-range", "39", "41"]
-UNCALIBRATED_DOMAINS = {"Spatial"}
-CALIBRATION_PROFILE = "A"
+CALIBRATION_ARGS = ["--psnr-range", *(f"{bound:g}" for bound in test_plugin.CALIBRATION_PSNR_DB)]
 SUMMARY_METRIC_PREFIXES = ("PSNR (RGB)", "SSIM (RGB)", "BER (bez ataku)", "NCC", "BER po")
 
 
@@ -71,14 +71,14 @@ def check_plugin(plugin_path: Path, profiles: list[str], calibration: bool, extr
     except Exception as error:
         print(f"{plugin_path.name:<24} BŁĄD IMPORTU: {error}")
         return False
-    calibrated_domain = calibration and config.get("domain") not in UNCALIBRATED_DOMAINS
+    calibrated_domain = calibration and config.get("domain") not in test_plugin.UNCALIBRATED_DOMAINS
     keys = declared_profiles(config, profiles)
     if not keys:
         print(f"{plugin_path.name:<24} brak profili z listy {profiles} w supported_profiles")
         return False
     all_passed = True
     for key in keys:
-        run_args = [*extra_args, *CALIBRATION_ARGS] if calibrated_domain and key == CALIBRATION_PROFILE else extra_args
+        run_args = [*extra_args, *CALIBRATION_ARGS] if calibrated_domain and key == test_plugin.CALIBRATION_PROFILE else extra_args
         try:
             passed, summary = run_one(plugin_path, key, run_args)
         except Exception as error:
@@ -96,7 +96,14 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(description="Zbiorcza weryfikacja wtyczek przez test.py.")
     parser.add_argument("plugins", nargs="*", type=Path, help="Pliki wtyczek (domyślnie plugins/classic/*_plugin.py).")
     parser.add_argument("--profiles", nargs="+", default=["A", "B"], choices=sorted(plugin_test.PROFILES))
-    parser.add_argument("--calibration", action="store_true", help="Sprawdź PSNR 39–41 dB i SSIM >= 0.95 na profilu A wtyczek spoza Spatial.")
+    low, high = test_plugin.CALIBRATION_PSNR_DB
+    uncalibrated = ", ".join(sorted(test_plugin.UNCALIBRATED_DOMAINS))
+    parser.add_argument(
+        "--calibration",
+        action="store_true",
+        help=f"Sprawdź PSNR {low:g}–{high:g} dB i SSIM >= {plugin_test.metrics.SSIM_MIN} "
+        f"na profilu {test_plugin.CALIBRATION_PROFILE} wtyczek spoza {uncalibrated}.",
+    )
     return parser.parse_args(own), passthrough
 
 

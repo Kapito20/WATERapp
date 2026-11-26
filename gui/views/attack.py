@@ -84,11 +84,13 @@ def render() -> None:
     if session_cascades is not None:
         _run_session_attack(session_cascades)
     if _render_session_results():
-        st.page_link(EXTRACTION_PAGE, label="Przejdź do zakładki Extraction")
+        ui.stage_links([ui.StageLink(EXTRACTION_PAGE, "Przejdź do zakładki Extraction")])
 
 
 def _render_session_builder() -> list[ui.AttackCascade] | None:
     """Krok 1: obraz do podglądu w edytorze; krok 2: lista ataków; przycisk „Wykonaj ataki”.
+
+    Kafelki listy kaskad leżą w siatce pod wierszem kroków (``gui.md`` §7.3), nie w kolumnie kroku 2.
 
     Returns:
         Lista kaskad po kliknięciu przycisku akcji, inaczej ``None``.
@@ -96,24 +98,24 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
     manifest = ui.current_manifest()
     branches = _embedded_branches(manifest) if manifest is not None else {}
     source_column, attacks_column = st.columns([1, 2])
+    attack_grid = st.container()
     with source_column, ui.tile(ui.TILE_INPUT, "attack-session-source", fill_row=True):
         st.markdown("**1. Obraz do podglądu**")
         branch = _preview_branch_control(branches)
     with attacks_column, ui.tile(ui.TILE_INPUT, "attack-session-attacks", fill_row=True):
         st.markdown("**2. Lista ataków i kaskad**")
         preview = ui.PreviewSource(branch.path, ui.ROLE_EMBEDDED) if branch is not None else None
-        choice = ui.attack_steps(preview)
+        choice = ui.attack_steps(preview, grid=attack_grid)
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     missing = [] if cascades else ["ataku ani kaskady (krok 2)"]
     missing.extend(ui.range_missing(None, choice))
-    if not branches:
-        missing.append("obrazów ze znakiem w bieżącej sesji (zakładka Embedding)")
+    # Brak obrazów ze znakiem zgłasza jeden komunikat stanu pustego w sekcji wyników (gui.md §6).
     clicked = st.button(
         "Wykonaj ataki",
         type="primary",
         width="stretch",
-        disabled=not ui.action_ready(missing),
+        disabled=not (ui.action_ready(missing) and branches),
         on_click=ui.collapse_panel,
         args=(PANEL_KEY,),
     )
@@ -122,14 +124,16 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
 
 def _preview_branch_control(branches: Mapping[Path, EmbeddedBranch]) -> EmbeddedBranch | None:
     if not branches:
-        st.info("Brak obrazów ze znakiem – zacznij od zakładki Embedding.")
+        st.caption("Bieżąca sesja nie ma obrazów ze znakiem.")
         return None
-    choices = {_branch_label(branch): path for path, branch in branches.items()}
-    branch = branches[ui.choice_control("Obraz ze znakiem", choices, PREVIEW_SOURCE_KEY)]
+    branch = _branch_control(branches, PREVIEW_SOURCE_KEY, RESULT_SOURCE_KEY)
     st.image(str(branch.path), width="stretch")
     ui.role_caption(ui.ROLE_EMBEDDED, branch.path)
     ui.badge_row(branch.badges)
-    st.caption("Podgląd w edytorze kroku dotyczy tego obrazu; „Wykonaj ataki” obejmuje wszystkie obrazy ze znakiem.")
+    st.caption(
+        "Podgląd w edytorze kroku dotyczy tego obrazu (ten sam wybór co w wynikach); „Wykonaj ataki” obejmuje "
+        "wszystkie obrazy ze znakiem."
+    )
     return branch
 
 
@@ -153,8 +157,7 @@ def _render_session_results() -> bool:
         st.info("Brak obrazów po ataku – dodaj ataki w kreatorze zakładki Attack i kliknij „Wykonaj ataki”.")
         return False
     ui.session_caption(manifest)
-    choices = {_branch_label(branch): path for path, branch in branches.items()}
-    branch = branches[ui.choice_control("Obraz ze znakiem", choices, RESULT_SOURCE_KEY)]
+    branch = _branch_control(branches, RESULT_SOURCE_KEY, PREVIEW_SOURCE_KEY)
     columns = _row_columns(cascades)
     with ui.input_errors():
         for cascade in cascades:
@@ -164,8 +167,9 @@ def _render_session_results() -> bool:
 
 
 def _render_own_file_builder() -> OwnFileRequest | None:
-    """Krok 1: obraz własny; krok 2: lista ataków; krok 3: folder zapisu; przycisk „Wykonaj i zapisz”."""
+    """Krok 1: obraz własny; krok 2: lista ataków; krok 3: folder zapisu; siatka kaskad pod wierszem; „Wykonaj i zapisz”."""
     image_column, attacks_column, output_column = st.columns([1, 2, 1])
+    attack_grid = st.container()
     with image_column, ui.tile(ui.TILE_INPUT, "attack-own-image", fill_row=True):
         source = ui.own_image_step(
             "1. Obraz własny", OWN_IMPORT_KEY, OWN_IMAGE_KEY, "Wczytaj obraz przyciskiem „Wczytaj z dysku…”."
@@ -173,7 +177,7 @@ def _render_own_file_builder() -> OwnFileRequest | None:
     with attacks_column, ui.tile(ui.TILE_INPUT, "attack-own-attacks", fill_row=True):
         st.markdown("**2. Lista ataków i kaskad**")
         preview = ui.PreviewSource(source, ui.ROLE_OWN_IMAGE) if source is not None else None
-        choice = ui.attack_steps(preview)
+        choice = ui.attack_steps(preview, grid=attack_grid)
     with output_column, ui.tile(ui.TILE_INPUT, "attack-own-output", fill_row=True):
         output = _render_own_output_step()
 
@@ -300,6 +304,12 @@ def _embedded_branches(manifest: Mapping[str, Any]) -> dict[Path, EmbeddedBranch
             if path.is_file():
                 branches[path] = EmbeddedBranch(path, image_name, plugin, params)
     return branches
+
+
+def _branch_control(branches: Mapping[Path, EmbeddedBranch], key: str, linked_key: str) -> EmbeddedBranch:
+    """Wybór obrazu ze znakiem zsynchronizowany między podglądem kreatora a wynikami (``gui.md`` §7.3)."""
+    choices = {_branch_label(branch): path for path, branch in branches.items()}
+    return branches[ui.choice_control("Obraz ze znakiem", choices, key, linked_key=linked_key)]
 
 
 def _branch_label(branch: EmbeddedBranch) -> str:

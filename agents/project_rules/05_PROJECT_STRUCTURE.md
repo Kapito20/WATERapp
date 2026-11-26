@@ -95,9 +95,7 @@ WATERapp/
 ├── logs/
 │   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Problem lub decyzja | Rozwiązanie lub uzasadnienie
 │
-├── docs/
-│   ├── d3_HiDDeN.md             # Dodatek D3: proces dostosowania HiDDeN do aplikacji i wyniki
-│   └── dokumentacja.md          # Dokumentacja końcowa (zadanie E.2), materiał do pracy inżynierskiej
+├── docs/                        # Dokumentacja: opisy zastosowanych algorytmów (teoria, pseudokod, decyzje, ocena), Dodatek D3 (d3_HiDDeN.md) i dokumentacja końcowa (dokumentacja.md, zadanie E.2)
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika, wtyczki użytkownika

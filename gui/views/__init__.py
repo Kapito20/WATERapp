@@ -60,6 +60,8 @@ FOLDER_PREVIEW_COLUMNS: int = 2
 SLIDER_INT_SPAN_MAX: int = 1000
 QUEUE_GRID_COLUMNS: int = 3
 ATTACK_GRID_COLUMNS: int = 4
+RANGE_BADGE_COLOR: str = "orange"
+RANGE_BADGE_ERROR_COLOR: str = "red"
 FLOAT_DECIMALS: int = 3
 FLOAT_STEP: float = 10.0**-FLOAT_DECIMALS
 FLOAT_FORMAT: str = f"%.{FLOAT_DECIMALS}f"
@@ -307,6 +309,24 @@ class RangeTarget:
     def key(self) -> str:
         """Fragment kluczy kontrolek zakresu: nowy wybór parametru daje nowe pola z wartościami domyślnymi."""
         return f"{self.cascade}-{self.step}-{self.attack}-{self.param}"
+
+
+@dataclass(frozen=True)
+class StageLink:
+    """Przejście do zakładki pod wynikami etapu: strona, etykieta, opcjonalne ``st.query_params`` i dymek."""
+
+    page: str
+    label: str
+    query_params: Mapping[str, str] | None = None
+    help: str | None = None
+
+
+@dataclass(frozen=True)
+class AttackRange:
+    """Zakres parametru ataku ustawiony do analizy: wybrany parametr kroku i tekst ``start..stop..step``."""
+
+    target: RangeTarget
+    text: str
 
 
 @dataclass(frozen=True)
@@ -630,18 +650,33 @@ def folder_label(folder: Path) -> str:
 
 
 def choice_control(
-    label: str, choices: Mapping[str, Path | None], key: str, help_text: str | None = None
+    label: str,
+    choices: Mapping[str, Path | None],
+    key: str,
+    help_text: str | None = None,
+    linked_key: str | None = None,
 ) -> Path | None:
     """``st.selectbox`` etykiet ``choices`` z kluczem stanu; wybór, którego już nie ma na liście, wraca do pierwszej pozycji.
 
     Pozycja o wartości ``None`` oznacza brak pliku (np. opcjonalne logo wzorcowe); pusta lista → ``None``.
+    ``linked_key`` – klucz drugiej kontrolki tej samej listy (np. podgląd i wyniki w Attack): zmiana
+    wyboru jest przepisywana do niej, więc obie kontrolki pokazują tę samą pozycję.
     """
     if not choices:
         return None
     if st.session_state.get(key) not in choices:
         st.session_state.pop(key, None)
-    _seed(key, next(iter(choices)))
-    return choices[st.selectbox(label, list(choices), key=key, help=help_text)]
+    _seed(key, st.session_state.get(linked_key) if st.session_state.get(linked_key) in choices else next(iter(choices)))
+    return choices[
+        st.selectbox(
+            label,
+            list(choices),
+            key=key,
+            help=help_text,
+            on_change=_copy_choice if linked_key else None,
+            args=(key, linked_key) if linked_key else None,
+        )
+    ]
 
 
 def explorer_open_images(title: str, multiple: bool = True) -> list[Path]:
@@ -689,7 +724,7 @@ def explorer_choose_folder(title: str) -> Path | None:
 
 def folder_choice_control(key: str, title: str) -> Path | None:
     """Przycisk „Wybierz folder…” (poza formularzem) i wybrana ścieżka zapamiętana jako definicja formularza."""
-    if st.button("Wybierz folder…", key=f"{key}-button", type="secondary"):
+    if st.button("Wybierz folder…", key=f"{key}-button", type="secondary", width="stretch"):
         chosen = explorer_choose_folder(title)
         if chosen is not None:
             st.session_state[key] = str(chosen)
@@ -713,27 +748,34 @@ def image_import_control(key: str, logo: bool = False, label: str = "Wczytaj z d
     return _image_import_pending(key, logo)
 
 
-def source_import_controls(files_key: str, folder_key: str) -> tuple[list[Path], Path | None]:
-    """„Wczytaj z dysku…” i „Wczytaj folder…” w jednym wierszu bez zawijania, podglądy wczytania pod nim (``gui.md`` §6).
+def folder_import_control(key: str) -> Path | None:
+    """„Wczytaj folder…” z podglądem przed zatwierdzeniem – jedyny przycisk wczytania w trybie „Folder” (``gui.md`` §6).
 
-    Pliki działają jak ``image_import_control``. Folder: podgląd podaje folder docelowy
-    ``workspace/uploads/<nazwa>/``, liczbę obrazów, pozycje pominięte (podfoldery, pliki innego
-    typu) i pierwsze obrazy po regule 512x512 (cały obraz, bez obszaru); „Zatwierdź” wywołuje
-    ``storage_mgr.import_folder`` z paskiem postępu.
+    Podgląd podaje folder docelowy ``workspace/uploads/<nazwa>/``, liczbę obrazów, pozycje pominięte
+    (podfoldery, pliki innego typu) i pierwsze obrazy po regule 512x512 (cały obraz, bez obszaru);
+    „Zatwierdź” wywołuje ``storage_mgr.import_folder`` z paskiem postępu.
 
     Returns:
-        Pliki zapisane w tym przebiegu skryptu i folder docelowy wczytanego folderu (``None`` bez zatwierdzenia).
+        Folder docelowy wczytanego folderu (``None`` bez zatwierdzenia).
+    """
+    _folder_import_button(key)
+    return _folder_import_pending(key)
+
+
+def confirm_cancel_buttons(key: str, confirm_label: str, ready: bool) -> tuple[bool, bool]:
+    """Para „<confirm_label>” | „Anuluj” w jednym wierszu bez zawijania, oba o równej szerokości (``gui.md`` §6).
+
+    Returns:
+        Kliknięcie przycisku zatwierdzenia i kliknięcie „Anuluj” w tym przebiegu skryptu.
     """
     with st.container(horizontal=True, wrap=False):
-        _image_import_button(files_key, width="stretch", wrap=True)
-        _folder_import_button(folder_key)
-    return _image_import_pending(files_key), _folder_import_pending(folder_key)
+        confirm = st.button(confirm_label, key=f"{key}-confirm", type="primary", width="stretch", disabled=not ready)
+        cancel = st.button("Anuluj", key=f"{key}-cancel", type="secondary", width="stretch")
+    return confirm, cancel
 
 
-def _image_import_button(
-    key: str, logo: bool = False, label: str = "Wczytaj z dysku…", width: str = "content", wrap: bool | None = None
-) -> None:
-    if st.button(label, key=f"{key}-open", type="secondary", width=width, wrap=wrap):
+def _image_import_button(key: str, logo: bool = False, label: str = "Wczytaj z dysku…") -> None:
+    if st.button(label, key=f"{key}-open", type="secondary", width="stretch", wrap=True):
         selected = explorer_open_images("Wybierz logo" if logo else "Wybierz obrazy")
         if selected:
             _clear_import(key)
@@ -755,9 +797,7 @@ def _image_import_pending(key: str, logo: bool = False) -> list[Path]:
             else:
                 regions = _image_import_preview(key, pending)
             preview_ready = True
-        with st.container(horizontal=True):
-            confirm = st.button("Zatwierdź", key=f"{key}-confirm", type="primary", disabled=not preview_ready)
-            cancel = st.button("Anuluj", key=f"{key}-cancel", type="secondary")
+        confirm, cancel = confirm_cancel_buttons(key, "Zatwierdź", preview_ready)
         if confirm:
             with input_errors():
                 files = storage_mgr.import_files(pending, logo=logo, regions=regions)
@@ -791,9 +831,7 @@ def _folder_import_pending(key: str) -> Path | None:
         with input_errors():
             _folder_import_preview(storage_mgr.scan_import_folder(pending))
             preview_ready = True
-        with st.container(horizontal=True):
-            confirm = st.button("Zatwierdź", key=f"{key}-confirm", type="primary", disabled=not preview_ready)
-            cancel = st.button("Anuluj", key=f"{key}-cancel", type="secondary")
+        confirm, cancel = confirm_cancel_buttons(key, "Zatwierdź", preview_ready)
         if confirm:
             with input_errors(), progress_bar() as on_progress:
                 folder = storage_mgr.import_folder(pending, on_progress=on_progress)
@@ -804,6 +842,20 @@ def _folder_import_pending(key: str) -> Path | None:
             st.session_state.pop(pending_key, None)
             st.rerun()
     return imported
+
+
+def stage_links(links: Sequence[StageLink]) -> None:
+    """Przejścia do kolejnych zakładek (``gui.md`` §6) jako przyciski pomocnicze w jednym wierszu równej szerokości.
+
+    Przycisk zmienia wyłącznie stronę (``st.switch_page`` z ``query_params``); dane przekazuje sesja plikowa.
+    """
+    for column, link in zip(st.columns(len(links)), links):
+        with column:
+            clicked = st.button(
+                link.label, key=f"stage-link-{Path(link.page).stem}", type="secondary", width="stretch", help=link.help
+            )
+        if clicked:
+            st.switch_page(link.page, query_params=dict(link.query_params or {}))
 
 
 def role_caption(role: str, path: Path | str) -> None:
@@ -1118,9 +1170,7 @@ def image_source_step(view: str, kinds: Sequence[str]) -> Path | None:
             "Źródło obrazów", kinds, required=True, help=SOURCE_KIND_HELP, key=CONFIG_SOURCE_KIND_KEY
         )
     if kind == SOURCE_KIND_FOLDER:
-        imported, imported_folder = source_import_controls(f"{view}-import", f"{view}-folder-import")
-        if imported:
-            st.session_state[CONFIG_FOLDER_KEY] = display_path(UPLOADS_DIR)
+        imported_folder = folder_import_control(f"{view}-folder-import")
         if imported_folder is not None:
             st.session_state[CONFIG_FOLDER_KEY] = display_path(imported_folder)
         return dataset_folder_control(CONFIG_FOLDER_KEY)
@@ -1175,12 +1225,18 @@ def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> PluginChoice:
     return PluginChoice(entries, enabled, target)
 
 
-def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator | None = None) -> AttackChoice:
-    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków) i kontrolka zakresu parametru ataku."""
-    cascades = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks(), grid=grid)
+def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator) -> AttackChoice:
+    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków) i kontrolka zakresu parametru ataku.
+
+    Kafelki listy trafiają do ``grid`` – siatki pod wierszem wyboru widoku – i powstają po kontrolce
+    zakresu, więc pozycja objęta zakresem pokazuje zakres ustawiony do analizy (``cascade_grid``).
+    """
+    cascades = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks())
     enabled, target = attack_range_target_control(cascades)
+    attack_range = None
     if target is not None:
-        attack_range_bounds_control(target)
+        attack_range = AttackRange(target, attack_range_bounds_control(target))
+    cascade_grid(CONFIG_PREFIX, cascades, grid, editable=preview is not None, attack_range=attack_range)
     return AttackChoice(cascades, enabled, target)
 
 
@@ -1219,10 +1275,9 @@ def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConf
     )
 
 
-def configuration_preview(config: SharedConfiguration, session: Path) -> None:
-    """Podgląd konfiguracji (``gui.md`` §7.6): konfiguracja wspólna obok konfiguracji sesji ``session`` (``manifest.json``)."""
-    shared_column, session_column = st.columns(2)
-    with shared_column, tile(TILE_INPUT, "configuration-shared", fill_row=True):
+def shared_configuration_tile(config: SharedConfiguration) -> None:
+    """Kafelek „Konfiguracja wspólna (następne uruchomienie)” podglądu konfiguracji ``Analysis`` (``gui.md`` §6)."""
+    with tile(TILE_INPUT, "configuration-shared", fill_row=True):
         st.markdown("**Konfiguracja wspólna (następne uruchomienie)**")
         st.caption(
             "Embedding, Attack, Lab i Analysis korzystają z tych samych ustawień; zmiana w dowolnej zakładce "
@@ -1238,24 +1293,28 @@ def configuration_preview(config: SharedConfiguration, session: Path) -> None:
         )
         _configuration_plugins(config.plugins)
         _configuration_attacks(config.attacks)
-    with session_column, tile(TILE_NEUTRAL, "configuration-session", fill_row=True):
-        st.markdown(f"**Konfiguracja sesji {session.name} (manifest.json)**")
-        if not storage_mgr.manifest_path(session).is_file():
-            st.caption("Sesja nie ma manifest.json.")
-            return
-        manifest = storage_mgr.read_manifest(session)
-        created = str(manifest.get("created", "")).replace("T", " ")
-        st.caption(f"Utworzona {created} · tryb analizy: {manifest['mode']}")
-        _configuration_lines(
-            [
-                (f"Obrazy ({len(manifest['images'])})", _image_names_text(manifest_image_names(manifest))),
-                ("Ładunek", f"profil `{manifest['profile']}` · `{format_payload(manifest['payload'])}`"),
-            ]
-        )
-        _configuration_plugins(
-            [(manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest["plugins"]]
-        )
-        _configuration_attacks(manifest_cascades(manifest))
+
+
+def session_configuration(session: Path) -> None:
+    """Konfiguracja sesji ``session`` z ``manifest.json`` w kafelku „Źródło wyników” (``gui.md`` §7.6).
+
+    Podpis: plik wyników, data utworzenia i tryb analizy; pod nim obrazy, ładunek, algorytmy z ``params`` i ataki.
+    """
+    location = display_path(storage_mgr.results_path(session))
+    if not storage_mgr.manifest_path(session).is_file():
+        st.caption(f"{location} · sesja nie ma manifest.json.")
+        return
+    manifest = storage_mgr.read_manifest(session)
+    created = str(manifest.get("created", "")).replace("T", " ")
+    st.caption(f"{location} · utworzona {created} · tryb analizy: {manifest['mode']}")
+    _configuration_lines(
+        [
+            (f"Obrazy ({len(manifest['images'])})", _image_names_text(manifest_image_names(manifest))),
+            ("Ładunek", f"profil `{manifest['profile']}` · `{format_payload(manifest['payload'])}`"),
+        ]
+    )
+    _configuration_plugins([(manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest["plugins"]])
+    _configuration_attacks(manifest_cascades(manifest))
 
 
 def dataset_folder_control(key: str) -> Path | None:
@@ -1433,11 +1492,11 @@ def queue_entries(key_prefix: str) -> list[QueueEntry]:
 
 
 def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: str) -> list[QueueEntry]:
-    """Lista algorytmów analizy (``gui.md`` §6): wybór wtyczki z „Dodaj do analizy” i lista wpisów.
+    """Lista algorytmów analizy (``gui.md`` §6): wybór wtyczki z „Dodaj do analizy” i podpis przy pustej liście.
 
     Ta sama wtyczka może wystąpić kilka razy – każdy wpis to osobna gałąź z własnymi ``params``.
-    „Usuń” usuwa wpis po stałym identyfikatorze, więc wartości kontrolek pozostałych wpisów się nie przesuwają.
-    Wpis wtyczki usuniętej z rejestru (wtyczka użytkownika) jest pomijany.
+    Wpisy z przyciskiem „Usuń” pokazuje wyłącznie siatka ``plugin_queue_tiles``, więc kolumna wyboru
+    nie powiela listy. Wpis wtyczki usuniętej z rejestru (wtyczka użytkownika) jest pomijany.
     """
     choice_key = f"{key_prefix}-queue-choice"
     if st.session_state.get(choice_key) not in plugins:
@@ -1460,17 +1519,6 @@ def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: st
     entries = [entry for entry in queue_entries(key_prefix) if entry.plugin in plugins]
     if not entries:
         st.caption("Brak algorytmów w analizie: wybierz algorytm i kliknij „Dodaj do analizy”.")
-    for number, entry in enumerate(entries, start=1):
-        label_column, remove_column = st.columns([2, 1], vertical_alignment="center")
-        label_column.markdown(f"**#{number} · {plugin_label(entry.plugin)}**")
-        remove_column.button(
-            "Usuń",
-            key=danger_key(f"{key_prefix}-queue-remove-{entry.entry_id}"),
-            type="secondary",
-            width="stretch",
-            on_click=_remove_queue_entry,
-            args=(key_prefix, entry.entry_id),
-        )
     return entries
 
 
@@ -1483,8 +1531,10 @@ def plugin_queue_tiles(
     """Siatka kafelków wpisów listy algorytmów (``gui.md`` §6) jako lista ``(klucz, params)``.
 
     Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, kontrolki parametrów
-    sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>`` i chipy parametrów stałych.
-    Wpis objęty zakresem ``plugin_range`` ma pola ``start``, ``stop``, ``step`` w miejscu kontrolki parametru.
+    sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>``, chipy parametrów stałych i czerwony
+    przycisk „Usuń” – jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek
+    pozostałych wpisów się nie przesuwają). Wpis objęty zakresem ``plugin_range`` ma pola ``start``,
+    ``stop``, ``step`` w miejscu kontrolki parametru.
     """
     numbered = list(enumerate(entries, start=1))
     requests: list[PluginRequest] = []
@@ -1499,6 +1549,14 @@ def plugin_queue_tiles(
                 if plugin_range is not None and plugin_range.entry_id == entry.entry_id:
                     ranged[plugin_range.param] = plugin_range_bounds_control(info, plugin_range.param, entry.entry_id)
                 params = plugin_params_controls(info, _entry_key_prefix(key_prefix, entry.entry_id), ranged=ranged)
+                st.button(
+                    "Usuń",
+                    key=danger_key(f"{key_prefix}-queue-remove-{entry.entry_id}"),
+                    type="secondary",
+                    width="stretch",
+                    on_click=_remove_queue_entry,
+                    args=(key_prefix, entry.entry_id),
+                )
                 requests.append((entry.plugin, params))
     return requests
 
@@ -1594,7 +1652,6 @@ def attack_list_control(
     key_prefix: str,
     preview: PreviewSource | None,
     default: Sequence[AttackCascade] = (),
-    grid: DeltaGenerator | None = None,
 ) -> list[AttackCascade]:
     """Lista kaskad z edytorem kroku ataku (``gui.md`` §6); z ``key_prefix = CONFIG_PREFIX`` – lista konfiguracji wspólnej.
 
@@ -1606,10 +1663,8 @@ def attack_list_control(
     „Anuluj” albo kliknięcie poza oknem. Lista to definicja widoku, nie wynik analizy;
     ``default`` wypełnia ją przy pierwszym wyświetleniu (pozycje można usunąć).
 
-    Bez ``grid`` kafelki pozycji leżą jeden pod drugim nad przyciskiem „Dodaj atak”. Z ``grid``
-    (kontener wiersza pod kolumną z przyciskiem, planer ``Analysis``) tworzą siatkę
-    ``ATTACK_GRID_COLUMNS`` kolumn wypełnianą od lewej do prawej, z nowym wierszem co
-    ``ATTACK_GRID_COLUMNS`` pozycji.
+    Kafelki pozycji rysuje ``cascade_grid`` w siatce pod wierszem wyboru widoku; w kolumnie wyboru
+    zostaje przycisk „Dodaj atak”, więc lista nie rozciąga sąsiednich kafelków wiersza.
 
     Returns:
         Kaskady jako listy kroków ``(nazwa, parametry)`` z kompletem parametrów (``attack_mgr.resolve_params``).
@@ -1619,16 +1674,11 @@ def attack_list_control(
     editable = preview is not None
     if not cascades:
         st.caption("Lista ataków jest pusta: „Dodaj atak” otwiera edytor kroku.")
-    if grid is None:
-        for index, cascade in enumerate(cascades):
-            _render_cascade_entry(key_prefix, index, cascade, editable)
-    else:
-        with grid:
-            _render_cascade_grid(key_prefix, cascades, editable)
     st.button(
         "Dodaj atak",
         key=f"{key_prefix}-add-attack",
         type="secondary",
+        width="stretch",
         disabled=not editable,
         on_click=_open_step_editor,
         args=(key_prefix, None, None),
@@ -1943,6 +1993,7 @@ def region_selector(
         reset_label,
         key=f"{field_prefix}-reset",
         type="secondary",
+        width="stretch",
         on_click=_set_region_fields,
         args=(field_prefix, reset_values),
     )
@@ -2182,27 +2233,63 @@ def _session_summary(session: str, mtime_ns: int) -> pd.DataFrame:
     return metrics.summarize_results(_session_results(session, mtime_ns))
 
 
-def _render_cascade_grid(key_prefix: str, cascades: Sequence[AttackCascade], editable: bool) -> None:
-    for start in range(0, len(cascades), ATTACK_GRID_COLUMNS):
-        row = list(enumerate(cascades))[start : start + ATTACK_GRID_COLUMNS]
-        for column, (index, cascade) in zip(st.columns(ATTACK_GRID_COLUMNS), row):
-            with column:
-                _render_cascade_entry(key_prefix, index, cascade, editable, fill_row=True)
+def cascade_grid(
+    key_prefix: str,
+    cascades: Sequence[AttackCascade],
+    grid: DeltaGenerator,
+    editable: bool,
+    attack_range: AttackRange | None = None,
+) -> None:
+    """Siatka kafelków listy kaskad (``gui.md`` §6): ``ATTACK_GRID_COLUMNS`` kolumn w ``grid``, od lewej do prawej.
+
+    Pozycja objęta zakresem ``attack_range`` pokazuje w chipie kroku tekst ``start..stop..step``
+    w miejscu wartości parametru i tag zakresu z liczbą wariantów, które silnik wykona.
+    """
+    with grid:
+        for start in range(0, len(cascades), ATTACK_GRID_COLUMNS):
+            row = list(enumerate(cascades))[start : start + ATTACK_GRID_COLUMNS]
+            for column, (index, cascade) in zip(st.columns(ATTACK_GRID_COLUMNS), row):
+                ranged = attack_range if attack_range is not None and attack_range.target.cascade == index else None
+                with column:
+                    _render_cascade_entry(key_prefix, index, cascade, editable, ranged)
+
+
+def range_badge(attack_range: AttackRange) -> Badge:
+    """Tag pozycji objętej zakresem: liczba wariantów z ``engine.range_values`` i wartości w dymku (``gui.md`` §4, §6)."""
+    target = attack_range.target
+    domain = f"{target.attack}.{target.param}"
+    try:
+        values = engine.range_values(attack_range.text, int if target.is_int else float)
+    except ValueError as error:
+        return (f"Zakres {domain} · błędny", RANGE_BADGE_ERROR_COLOR, plain_text(str(error)))
+    listed = ", ".join(format_value(value) for value in values)
+    return (
+        f"Zakres {domain} · {len(values)} wariantów",
+        RANGE_BADGE_COLOR,
+        f"Silnik wykona tę pozycję jako {len(values)} osobnych ataków: {target.param} = {listed}. "
+        "W statystyce równego ważenia warianty tworzą jedną kategorię ataku.",
+    )
 
 
 def _render_cascade_entry(
-    key_prefix: str, index: int, cascade: AttackCascade, editable: bool, fill_row: bool = False
+    key_prefix: str, index: int, cascade: AttackCascade, editable: bool, attack_range: AttackRange | None
 ) -> None:
+    """Kafelek pozycji listy kaskad w symetrii 2+1: chip kroku, „Edytuj” | „Usuń”, pod nimi „Dodaj krok” (``gui.md`` §6)."""
     kind = "atak" if len(cascade) == 1 else f"kaskada, {len(cascade)} kroki wykonywane po kolei"
-    with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{index}", fill_row=fill_row):
+    with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{index}", fill_row=True):
         st.markdown(f"**{index + 1}.** {kind}")
+        if attack_range is not None:
+            badge_row([range_badge(attack_range)])
         for position, (name, params) in enumerate(cascade):
+            if attack_range is not None and attack_range.target.step == position:
+                params = {**params, attack_range.target.param: attack_range.text}
             st.badge(f"{position + 1}. {step_chip(name, params)}", color="gray", help=attack_params_help(name, params))
             with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
                 st.button(
                     "Edytuj",
                     key=f"{key_prefix}-edit-{index}-{position}",
                     type="secondary",
+                    width="stretch",
                     disabled=not editable,
                     on_click=_open_step_editor,
                     args=(key_prefix, index, position),
@@ -2211,6 +2298,7 @@ def _render_cascade_entry(
                     "Usuń",
                     key=danger_key(f"{key_prefix}-remove-{index}-{position}"),
                     type="secondary",
+                    width="stretch",
                     on_click=_remove_step,
                     args=(key_prefix, index, position),
                 )
@@ -2218,6 +2306,7 @@ def _render_cascade_entry(
             "Dodaj krok",
             key=f"{key_prefix}-add-step-{index}",
             type="secondary",
+            width="stretch",
             disabled=not editable,
             on_click=_open_step_editor,
             args=(key_prefix, index, None),
@@ -2268,9 +2357,7 @@ def _step_editor(target: StepEditorTarget, preview: PreviewSource) -> None:
             key=f"{key}-preview",
         )
         valid = True
-    with st.container(horizontal=True):
-        confirm = st.button("Zatwierdź krok", key=f"{key}-confirm", type="primary", disabled=not valid)
-        cancel = st.button("Anuluj", key=f"{key}-cancel", type="secondary")
+    confirm, cancel = confirm_cancel_buttons(key, "Zatwierdź krok", valid)
     if confirm and valid:
         with input_errors():
             _store_step(target, (name, attack_mgr.resolve_params(name, params)))
@@ -2500,6 +2587,10 @@ def _range_key(base: str, *parts: object) -> str:
     (``_param_key``). Te same wywołania mają kontrolki zakresu i ``_state_plugin_requests``/``_state_attacks``.
     """
     return KEY_SEPARATOR.join(str(part) for part in (base, *parts))
+
+
+def _copy_choice(key: str, linked_key: str) -> None:
+    st.session_state[linked_key] = st.session_state[key]
 
 
 def _seed(key: str, default: Any) -> None:

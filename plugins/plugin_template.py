@@ -2,8 +2,13 @@
 Szablon wtyczki WATERapp (plugin.md §7, projekt.md §4): działający przykład, który przechodzi
 ``test_plugin.py``. Skopiuj go jako ``<klucz>_plugin.py`` (klucz: małe litery ASCII, cyfry i ``_``),
 a następnie zastąp ten docstring, ``PLUGIN_CONFIG`` i metody kroków (``_block_means``,
-``_quantize_means``, ``_decode_means``) algorytmem z artykułu. Sygnatury ``__init__()``, ``embed()``
-i ``extract()``, walidację wejścia i parametrów oraz końcowe ``clip/round/uint8`` zachowaj.
+``_quantize_means``, ``_decode_means``) algorytmem z artykułu. Zachowaj sygnatury ``__init__()``,
+``embed()`` i ``extract()``, walidację pomocnikami ``BasePlugin`` (``_validate_image``,
+``_validate_payload``, ``_require_in_range``, ``_require_choice``; plugin.md §1.2) z granicami
+parametrów ze stałych modułu użytych też w ``PLUGIN_CONFIG["params"]``, osadzanie pierwszych
+``effective_capacity_bits()`` bitów z dopełnieniem zerami w ``extract()`` oraz końcowe
+``clip/round/uint8``. Gdy pojemność zależy od ``params`` (np. poziom dekompozycji), nadpisz
+``effective_capacity_bits()`` tak, by przy wartościach domyślnych zwracała ``max_capacity_bits``.
 
 Algorytm: QIM średniej bloku 8x8 (Chen-Wornell-QIM-2001).
 Źródło naukowe: B. Chen, G. W. Wornell, "Quantization Index Modulation: A Class of Provably Good
@@ -47,6 +52,7 @@ COVER_SIZE: int = 512
 BLOCK_SIZE: int = 8
 BLOCKS_PER_SIDE: int = COVER_SIZE // BLOCK_SIZE
 BLOCK_COUNT: int = BLOCKS_PER_SIDE * BLOCKS_PER_SIDE
+MIN_SEED: int = 0
 MAX_SEED: int = 2**31 - 1
 MIN_DELTA: float = 1.0
 MAX_DELTA: float = 64.0
@@ -76,7 +82,7 @@ PLUGIN_CONFIG: dict[str, Any] = {
         "delta": {"default": 15.0, "type": "float", "min": MIN_DELTA, "max": MAX_DELTA, "tunable": True,
                   "symbol": "Δ",
                   "description": "Krok kwantyzacji średniej bloku; większe Δ zwiększa zniekształcenie i odporność."},
-        "seed": {"default": 42, "type": "int", "min": 0, "max": MAX_SEED, "tunable": False,
+        "seed": {"default": 42, "type": "int", "min": MIN_SEED, "max": MAX_SEED, "tunable": False,
                  "description": "Klucz: ziarno permutacji przypisującej bity blokom."},
     },
 }
@@ -89,10 +95,11 @@ class WatermarkPlugin(BasePlugin):
         """Zapamiętuje krok kwantyzacji i wyznacza kolejność bloków nośnych.
 
         Raises:
-            ValueError: Parametr poza zakresem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
+            ValueError: Parametr spoza zakresu zadeklarowanego w ``PLUGIN_CONFIG["params"]``,
+                nieskończony (``NaN``, ``inf``) albo typu ``bool``.
         """
         self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)
-        self._require_in_range("seed", seed, 0, MAX_SEED)
+        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
         self.delta = float(delta)
         self.seed = int(seed)
         self._order = self._block_order()
@@ -100,7 +107,8 @@ class WatermarkPlugin(BasePlugin):
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
         """Osadza po jednym bicie w średniej kolejnych bloków permutacji.
 
-        Ładunek dłuższy niż ``max_capacity_bits`` jest osadzany w pierwszych ``max_capacity_bits`` bitach.
+        Ładunek dłuższy niż ``effective_capacity_bits()`` jest osadzany w pierwszych
+        ``effective_capacity_bits()`` bitach (plugin.md §3).
 
         Args:
             image: Kanał Y ``(512, 512)``, ``uint8``.
@@ -108,9 +116,13 @@ class WatermarkPlugin(BasePlugin):
 
         Returns:
             Kanał Y ze znakiem wodnym ``(512, 512)``, ``uint8``.
+
+        Raises:
+            TypeError: Obraz lub ładunek nie jest obiektem ``np.ndarray``.
+            ValueError: Błędny typ danych lub kształt obrazu albo ładunku, bity spoza ``{0, 1}``.
         """
         self._validate_image(image)
-        bits = self._validate_payload(payload_bits)[:BLOCK_COUNT]
+        bits = self._validate_payload(payload_bits)[: self.effective_capacity_bits()]
         blocks = self._to_blocks(image.astype(np.float64))
         carriers = self._order[: bits.size]
         means = self._block_means(blocks)[carriers]
@@ -127,7 +139,7 @@ class WatermarkPlugin(BasePlugin):
     ) -> np.ndarray:
         """Odczytuje bity z najbliższej kraty kwantyzatora średniej każdego bloku.
 
-        Bity powyżej ``max_capacity_bits`` są dopełniane zerami.
+        Bity powyżej ``effective_capacity_bits()`` są dopełniane zerami (plugin.md §3).
 
         Args:
             watermarked_image: Kanał Y ``(512, 512)``, ``uint8``, potencjalnie po ataku.
@@ -136,11 +148,15 @@ class WatermarkPlugin(BasePlugin):
 
         Returns:
             Wektor ``(expected_length,)`` o wartościach ``{0, 1}``, ``uint8``.
+
+        Raises:
+            TypeError: Obraz nie jest obiektem ``np.ndarray``.
+            ValueError: Błędny typ danych lub kształt obrazu albo ujemne ``expected_length``.
         """
         self._validate_image(watermarked_image)
         if expected_length < 0:
             raise ValueError(f"expected_length musi być nieujemne, otrzymano: {expected_length}.")
-        readable = min(expected_length, BLOCK_COUNT)
+        readable = min(expected_length, self.effective_capacity_bits())
         means = self._block_means(self._to_blocks(watermarked_image.astype(np.float64)))
         extracted = np.zeros(expected_length, dtype=np.uint8)
         extracted[:readable] = self._decode_means(means[self._order[:readable]])
@@ -189,24 +205,3 @@ class WatermarkPlugin(BasePlugin):
     @staticmethod
     def _block_means(blocks: np.ndarray) -> np.ndarray:
         return blocks.mean(axis=(1, 2))
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE):
-            raise ValueError(f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}), otrzymano: {image.shape}.")
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_in_range(name: str, value: float, low: float, high: float) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")

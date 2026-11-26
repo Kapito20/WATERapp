@@ -17,6 +17,8 @@ from core import engine, storage_mgr
 from gui import views as ui
 
 EXPORT_FOLDER_KEY: str = "session-export-folder"
+EXPORT_SLOT_KEY: str = "session-export-slot"
+EXPORT_FORMAT_KEY: str = "session-export-format"
 DELETE_CONFIRM_KEY: str = "session-delete-confirm"
 CLEAR_CONFIRM_KEY: str = "session-clear-confirm"
 CLEAR_NOTICE_KEY: str = "session-clear-notice"
@@ -54,7 +56,7 @@ def _render_actions() -> None:
         _render_restore(_slots_with_session(include_current=False))
     with export_column, ui.tile(ui.TILE_INPUT, "session-export", fill_row=True):
         _render_export(_slots_with_session(include_current=True))
-    delete_column, clear_column, _ = st.columns(3)
+    delete_column, clear_column = st.columns(2)
     with delete_column, ui.tile(ui.TILE_INPUT, "session-delete", fill_row=True):
         _render_delete(storage_mgr.list_saved_sessions())
     with clear_column, ui.tile(ui.TILE_INPUT, "session-clear", fill_row=True):
@@ -101,14 +103,12 @@ def _render_export(exportable: Sequence[str]) -> None:
     if not exportable:
         st.caption("Brak sesji do eksportu.")
         return
+    slot = st.selectbox("Slot", exportable, key=EXPORT_SLOT_KEY)
+    export_format = st.radio("Postać", EXPORT_FORMATS, horizontal=True, key=EXPORT_FORMAT_KEY)
     folder = ui.folder_choice_control(EXPORT_FOLDER_KEY, "Folder docelowy eksportu sesji")
-    with st.form("session-export-form", border=False):
-        slot = st.selectbox("Slot", exportable)
-        export_format = st.radio("Postać", EXPORT_FORMATS, horizontal=True)
-        st.text_input("Folder docelowy", value=str(folder) if folder else "", disabled=True)
-        ready = ui.action_ready([] if folder is not None else ["folderu docelowego („Wybierz folder…”)"])
-        submitted = st.form_submit_button("Eksportuj sesję", type="primary", width="stretch", disabled=not ready)
-    if submitted and folder is not None:
+    st.text_input("Folder docelowy", value=str(folder) if folder else "", disabled=True)
+    ready = ui.action_ready([] if folder is not None else ["folderu docelowego („Wybierz folder…”)"])
+    if st.button("Eksportuj sesję", type="primary", width="stretch", disabled=not ready) and folder is not None:
         with ui.input_errors():
             target = storage_mgr.export_session(slot, folder, archive=export_format == EXPORT_FORMATS[1])
             st.success(f"Wyeksportowano `{slot}` do `{target}`.")

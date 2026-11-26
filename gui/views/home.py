@@ -15,7 +15,6 @@ from core import attack_mgr, engine, image_mgr, metrics, payload_mgr
 from gui import views as ui
 
 ANALYSIS_PAGE: str = "views/analysis.py"
-EMBEDDING_PAGE: str = "views/embedding.py"
 PLANNER_QUERY: dict[str, str] = {"plan": "1"}
 PLUGIN_REPORT_KEY: str = "home-plugin-report"
 FAILED_CHECK_SEPARATOR: str = "\n"
@@ -97,14 +96,13 @@ METRIC_CARDS: tuple[MetricCard, ...] = (
 
 
 def render() -> None:
-    """Nagłówek, opis z przyciskami nawigacji i założeniami, wtyczki znakowania, metryki."""
+    """Nagłówek, opis z przyciskiem „Zaplanuj badanie” i założeniami, wtyczki znakowania z wczytaniem, metryki."""
     ui.page_header(
         "WATERapp",
         "Stanowisko do powtarzalnego porównywania algorytmów cyfrowego znakowania wodnego obrazów.",
     )
     plugins = engine.discover_plugins()
     _render_overview(len(plugins))
-    _render_plugin_report()
     _render_plugins(plugins)
     _render_metrics()
 
@@ -117,22 +115,13 @@ def _render_overview(plugin_count: int) -> None:
             "niewidoczności i odporności. Wyniki trafiają do `results.csv` sesji, więc porównanie jest "
             "powtarzalne i niezależne od interfejsu (GUI albo CLI)."
         )
-        _render_navigation()
+        if st.button("Zaplanuj badanie", type="secondary"):
+            st.switch_page(ANALYSIS_PAGE, query_params=PLANNER_QUERY)
         for column, assumption in zip(st.columns(5), _assumptions(plugin_count)):
             with column:
                 st.caption(assumption.label)
                 st.markdown(f"`{assumption.value}`")
                 st.caption(assumption.description)
-
-
-def _render_navigation() -> None:
-    with st.container(horizontal=True):
-        if st.button("Zaplanuj badanie", type="secondary"):
-            st.switch_page(ANALYSIS_PAGE, query_params=PLANNER_QUERY)
-        if st.button("Znakowanie", type="secondary"):
-            st.switch_page(EMBEDDING_PAGE)
-        if st.button("Załaduj swój algorytm", type="secondary", help=LOAD_PLUGIN_HELP):
-            _load_user_plugin()
 
 
 def _load_user_plugin() -> None:
@@ -179,7 +168,7 @@ def _render_plugin_report() -> None:
             )
             if report.metrics:
                 st.dataframe([{"metryka": name, "wartość": value} for name, value in report.metrics], hide_index=True)
-        if st.button("Zamknij raport", key="home-plugin-report-close", type="secondary"):
+        if st.button("Zamknij raport", key="home-plugin-report-close", type="secondary", width="stretch"):
             st.session_state.pop(PLUGIN_REPORT_KEY, None)
             st.rerun()
 
@@ -204,7 +193,14 @@ def _assumptions(plugin_count: int) -> list[Assumption]:
 
 
 def _render_plugins(plugins: dict[str, engine.PluginInfo]) -> None:
-    st.subheader("Wtyczki znakowania")
+    """Nagłówek sekcji z „Załaduj swój algorytm”, raport ostatniego wczytania i siatka kafelków wtyczek (``gui.md`` §7.1)."""
+    title_column, load_column = st.columns([3, 1], vertical_alignment="bottom")
+    with title_column:
+        st.subheader("Wtyczki znakowania")
+    with load_column:
+        if st.button("Załaduj swój algorytm", type="secondary", width="stretch", help=LOAD_PLUGIN_HELP):
+            _load_user_plugin()
+    _render_plugin_report()
     if not plugins:
         st.info("Nie wykryto żadnej wtyczki; szczegóły w workspace/logs/app_errors.jsonl.")
         return
@@ -237,7 +233,11 @@ def _plugin_card(info: engine.PluginInfo) -> None:
     profiles = ", ".join(str(profile).removeprefix(PROFILE_PREFIX) for profile in config["supported_profiles"])
     st.markdown(f"{ui.plugin_footer(info)} · Profile `{profiles}`")
     if info.user and st.button(
-        "Usuń", key=ui.danger_key(f"home-remove-{info.key}"), type="secondary", help=REMOVE_PLUGIN_HELP
+        "Usuń",
+        key=ui.danger_key(f"home-remove-{info.key}"),
+        type="secondary",
+        width="stretch",
+        help=REMOVE_PLUGIN_HELP,
     ):
         with ui.input_errors():
             engine.remove_plugin(info.key)

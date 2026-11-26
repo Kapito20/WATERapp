@@ -5,15 +5,19 @@ Uruchomienie:
 
 Kolejne grupy kontroli; grupa niezaliczona zatrzymuje następne:
 1. Plik: nazwa ``<klucz>_plugin.py`` (klucz: małe litery ASCII, cyfry i ``_``), składnia Pythona w UTF-8.
-2. Skan statyczny (bez wykonania kodu): importy wyłącznie z ``ALLOWED_IMPORTS``, brak wywołań I/O,
-   konsoli i ``eval``/``exec`` oraz globalnego generatora ``numpy.random`` (``plugin.md`` §3, §6),
-   ``PLUGIN_CONFIG`` i klasa ``WatermarkPlugin`` na poziomie modułu.
+2. Skan statyczny (bez wykonania kodu): importy wyłącznie z ``ALLOWED_IMPORTS``, brak wywołań I/O
+   (w tym modułów ``FORBIDDEN_IO_MODULES``), konsoli i ``eval``/``exec`` oraz globalnego generatora
+   ``numpy.random`` (``plugin.md`` §3, §6), ``PLUGIN_CONFIG`` i klasa ``WatermarkPlugin`` na poziomie
+   modułu. Wywołanie jest oceniane według obiektu: metody obiektu wtyczki (``self.save()``) są dozwolone.
 3. Import i rejestr: import modułu, klucze ``PLUGIN_CONFIG`` wymagane przez silnik, klasa dziedzicząca
    po ``BasePlugin``, klucz różny od kluczy wtyczek bazowych, ``name`` różne od ``name`` pozostałych
    wtyczek z ``--workspace`` (wtyczka użytkownika o tym samym kluczu jest aktualizowana). Plik wtyczki
    bazowej z ``plugins/<podkatalog>/`` jest weryfikowany ponownie bez kontroli unikalności.
 4. Kontrakt: profile z ``payload_mgr.PROFILES``, ``test.verify_plugin`` dla każdego zadeklarowanego
-   profilu (``plugin.md`` §5) oraz ``ValueError`` z ``__init__()`` dla wartości spoza ``min``/``max``/``choices``.
+   profilu (``plugin.md`` §5), spójność ``effective_capacity_bits()`` z ``max_capacity_bits`` i z
+   ``embed()``/``extract()`` (także dla niestandardowych ``params``, gdy wtyczka nadpisuje tę metodę),
+   ekstrakcja z obrazu nieznakowanego jak w planie FPR (``plugin.md`` §3) oraz ``ValueError`` z
+   ``__init__()`` dla wartości spoza ``min``/``max``/``choices`` i liczb nieskończonych.
 5. Silnik: kopia w tymczasowym ``workspace/plugins/`` (wtyczka bazowa – bez kopii), wykrycie przez ``engine.discover_plugins`` i
    ``engine.run`` na ``src/example.png`` z 8 atakami dla każdego profilu: bez błędów, wiersz ``none``
    i wiersz każdego ataku w ``results.csv``.
@@ -31,17 +35,21 @@ import ast
 import contextlib
 import io
 import json
+import math
 import re
 import shutil
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 import test as contract_test
-from core import attack_mgr, engine, metrics, payload_mgr, storage_mgr
-from plugins.base_plugin import BasePlugin
+from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
+from plugins.base_plugin import CAPACITY_CONFIG_KEY, BasePlugin
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
@@ -79,12 +87,21 @@ FORBIDDEN_METHODS = frozenset(
         "loadtxt", "genfromtxt", "fromfile", "tofile", "memmap",
     }
 )
+"""Nazwy operacji I/O wywoływanych na modułach (``np.load``, ``cv2.imread``) i na obiektach (``arr.tofile``)."""
+FORBIDDEN_IO_MODULES: tuple[str, ...] = ("skimage.io", "scipy.io", "torchvision.io", "torch.hub", "imageio")
+"""Moduły, których import lub dowolne wywołanie jest operacją I/O (``plugin.md`` §7)."""
+OWN_OBJECT_NAMES = frozenset({"self", "cls"})
+"""Obiekt wtyczki: jego metody (``self.load()``, ``self.save()``) nie są wywołaniami bibliotek I/O."""
 NUMPY_RANDOM = "numpy.random"
 ALLOWED_NUMPY_RANDOM = frozenset(
     {"default_rng", "Generator", "SeedSequence", "BitGenerator", "PCG64", "PCG64DXSM", "Philox", "SFC64", "MT19937"}
 )
-REQUIRED_CONFIG_KEYS: tuple[str, ...] = (*engine.REQUIRED_CONFIG_KEYS, "requires_gpu")
 INVALID_CHOICE = "__poza_choices__"
+NON_FINITE_VALUES: tuple[float, float] = (math.nan, math.inf)
+CAPACITY_PROBE_EXTRA_BITS = 64
+"""Bity ładunku ponad ``effective_capacity_bits()`` (dopełniane zerami, ``plugin.md`` §3) i liczba ostatnich
+bitów przed pojemnością, które muszą być odczytem (64 zera losowego ładunku: prawdopodobieństwo 2^-64)."""
+CAPACITY_PROBE_SEED = 0
 
 GROUP_FILE = "Plik"
 GROUP_STATIC = "Skan statyczny"
@@ -94,8 +111,10 @@ GROUP_ENGINE = "Silnik"
 GROUP_RUN = "Testy"
 
 UNCALIBRATED_DOMAINS = frozenset({"Spatial"})
+"""Domeny bez kalibracji siły do PSNR 40 ± 1 dB (LSB); wspólne z ``agents/tool/check_plugins.py``."""
 CALIBRATION_PROFILE = "A"
 CALIBRATION_PSNR_DB: tuple[float, float] = (39.0, 41.0)
+"""Przedział kalibracji PSNR (RGB) profilu A (``plugin.md`` §5); wspólny z ``agents/tool/check_plugins.py``."""
 PSNR_METRIC = "PSNR (RGB) [dB]"
 SSIM_METRIC = "SSIM (RGB)"
 REPORTED_METRIC_PREFIXES = ("PSNR (RGB)", "SSIM (RGB)", "BER (bez ataku)", "NCC (bez ataku)", "BER po RGB")
@@ -272,10 +291,17 @@ def scan_source(tree: ast.Module) -> StaticFindings:
     randomness: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            imports += [f"linia {node.lineno}: import {alias.name}" for alias in node.names if not _allowed(alias.name)]
+            for alias in node.names:
+                if _io_module(alias.name):
+                    calls.append(f"linia {node.lineno}: import {alias.name}")
+                elif not _allowed(alias.name):
+                    imports.append(f"linia {node.lineno}: import {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             module = "." * node.level + (node.module or "")
-            if node.level or not _allowed(module):
+            io_members = [alias.name for alias in node.names if not node.level and _io_module(f"{module}.{alias.name}")]
+            if io_members:
+                calls.append(f"linia {node.lineno}: from {module} import {', '.join(io_members)}")
+            elif node.level or not _allowed(module):
                 imports.append(f"linia {node.lineno}: from {module} import …")
             elif module == NUMPY_RANDOM:
                 randomness += [
@@ -284,7 +310,7 @@ def scan_source(tree: ast.Module) -> StaticFindings:
                     if alias.name not in ALLOWED_NUMPY_RANDOM
                 ]
         elif isinstance(node, ast.Call):
-            forbidden = _forbidden_call(node.func)
+            forbidden = _forbidden_call(node.func, aliases)
             if forbidden:
                 calls.append(f"linia {node.lineno}: {forbidden}()")
         if isinstance(node, ast.Attribute):
@@ -313,10 +339,10 @@ def check_import(report: PluginTestReport, path: Path) -> tuple[dict[str, Any], 
     report.check(GROUP_REGISTRY, "Import modułu wtyczki", True)
     config = getattr(module, engine.PLUGIN_CONFIG_NAME, None)
     plugin_class = getattr(module, engine.PLUGIN_CLASS_NAME, None)
-    missing = [key for key in REQUIRED_CONFIG_KEYS if key not in config] if isinstance(config, dict) else None
+    missing = [key for key in engine.REQUIRED_CONFIG_KEYS if key not in config] if isinstance(config, dict) else None
     report.check(
         GROUP_REGISTRY,
-        f"PLUGIN_CONFIG jest słownikiem z kluczami: {', '.join(REQUIRED_CONFIG_KEYS)}",
+        f"PLUGIN_CONFIG jest słownikiem z kluczami: {', '.join(engine.REQUIRED_CONFIG_KEYS)}",
         missing == [],
         "PLUGIN_CONFIG nie jest słownikiem" if missing is None else _failure_detail(not missing, f"brak: {missing}"),
     )
@@ -332,7 +358,7 @@ def check_import(report: PluginTestReport, path: Path) -> tuple[dict[str, Any], 
 
 def check_registry(report: PluginTestReport, path: Path, config: dict[str, Any], workspace: Path) -> bool:
     """Grupa 3b: klucz różny od kluczy wtyczek bazowych, ``name`` różne od ``name`` pozostałych wtyczek."""
-    if is_builtin_plugin(path):
+    if engine.is_builtin_plugin(path):
         return report.check(GROUP_REGISTRY, "Wtyczka bazowa z plugins/<podkatalog>/ (rejestr bez zmian)", True)
     builtin_keys = engine.builtin_plugin_keys()
     unique_key = report.key not in builtin_keys
@@ -360,7 +386,7 @@ def check_registry(report: PluginTestReport, path: Path, config: dict[str, Any],
 def check_contract(
     report: PluginTestReport, path: Path, config: dict[str, Any], plugin_class: type
 ) -> list[str]:
-    """Grupa 4: profile, ``test.verify_plugin`` dla każdego profilu i walidacja ``params`` w ``__init__()``.
+    """Grupa 4: profile, ``test.verify_plugin`` dla każdego profilu, pojemność, plan FPR i walidacja ``params``.
 
     Returns:
         Nazwy zadeklarowanych profili (``"A"``, ``"B"``) dla grupy 5.
@@ -378,13 +404,16 @@ def check_contract(
     profiles = [known[item] for item in declared]
     for profile in profiles:
         _verify_profile(report, path, profile, str(config.get("domain")))
+    covers = unmarked_covers(config)
+    check_capacity(report, config, plugin_class, profiles, covers[0])
+    check_unmarked_extraction(report, config, plugin_class, profiles, covers)
     _check_param_validation(report, config.get("params", {}), plugin_class)
     return profiles
 
 
 def check_engine(report: PluginTestReport, path: Path, profiles: list[str]) -> None:
     """Grupa 5: wykrycie i pełny potok silnika z 8 atakami w tymczasowym ``workspace``."""
-    builtin = is_builtin_plugin(path)
+    builtin = engine.is_builtin_plugin(path)
     with tempfile.TemporaryDirectory(prefix="waterapp-plugin-") as temp:
         workspace = Path(temp) / "workspace"
         if not builtin:
@@ -403,11 +432,6 @@ def check_engine(report: PluginTestReport, path: Path, profiles: list[str]) -> N
         attacks = attack_mgr.attack_names()
         for profile in profiles:
             _run_pipeline(report, profile, attacks, workspace)
-
-
-def is_builtin_plugin(path: Path) -> bool:
-    """Czy plik leży w ``plugins/<podkatalog>/`` (wtyczka bazowa, ``plugin.md`` §1.1)."""
-    return path.resolve().parent.parent == engine.PLUGINS_DIR.resolve()
 
 
 def _verify_profile(report: PluginTestReport, path: Path, profile: str, domain: str) -> None:
@@ -440,6 +464,176 @@ def _warn_uncalibrated(report: PluginTestReport, values: dict[str, str]) -> None
         report.warn(f"SSIM (RGB) profilu A = {ssim:.4f} < {metrics.SSIM_MIN} (plugin.md §5).")
 
 
+def unmarked_covers(config: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    """Dwa różne nieznakowane nośniki w przestrzeni wtyczki: ``src/example.png`` i jego obrót o 180°."""
+    first = image_mgr.load_image(EXAMPLE_IMAGE)
+    second = np.ascontiguousarray(first[::-1, ::-1])
+    if contract_test.uses_luminance_bridge(config):
+        return image_mgr.split_luminance(first)[0], image_mgr.split_luminance(second)[0]
+    return first, second
+
+
+def check_capacity(
+    report: PluginTestReport, config: dict[str, Any], plugin_class: type, profiles: list[str], cover: np.ndarray
+) -> None:
+    """``effective_capacity_bits()`` równe ``max_capacity_bits`` przy domyślnych ``params`` i zgodne z ``embed()``/``extract()``.
+
+    Zgodność z osadzaniem sprawdza losowy ładunek dłuższy od pojemności ``K``: ``extract()`` dopełnia
+    zerami bity od ``K`` (``plugin.md`` §3), a ostatnie z ``E = min(K, najdłuższy profil z profiles)``
+    bitów, na których silnik liczy BER i NCC, są odczytem, nie dopełnieniem. ``K`` ponad ``E`` może
+    być górną granicą pojemności zależnej od obrazu (DCT: zbiory bez ciągu zer są pomijane).
+    Kryterium jest strukturalne, a nie BER: przy pełnym ładunku na niestandardowych ``params`` BER
+    mierzy siłę osadzania (np. DWT ``level=1``: 0,30 przy BER 0 dla profilu A), a nie pojemność.
+    Gdy wtyczka nadpisuje metodę, to samo dotyczy każdej pojemności uzyskanej przy pojedynczym
+    parametrze na granicy ``min``/``max`` lub w innej wartości ``choices``.
+    """
+    declared = config.get(CAPACITY_CONFIG_KEY)
+    name = "effective_capacity_bits() przy domyślnych params: dodatnia liczba całkowita równa max_capacity_bits"
+    try:
+        plugin = plugin_class()
+        capacity = plugin.effective_capacity_bits()
+    except Exception as error:
+        report.check(GROUP_CONTRACT, name, False, f"{type(error).__name__}: {error}")
+        return
+    consistent = _is_capacity(capacity) and capacity == declared
+    if not report.check(
+        GROUP_CONTRACT,
+        name,
+        consistent,
+        _failure_detail(consistent, f"effective_capacity_bits()={capacity!r}, max_capacity_bits={declared!r}"),
+    ):
+        return
+    probes: dict[int, tuple[str, Any]] = {int(capacity): ("domyślne params", plugin)}
+    problems: list[str] = []
+    overridden = _overrides_capacity(plugin_class)
+    if overridden:
+        problems += _add_custom_capacity_probes(probes, config.get("params", {}), plugin_class)
+    reference = None if bool(config.get("is_blind", True)) else cover
+    profile_bits = max(payload_mgr.PROFILES[profile].n_bits for profile in profiles)
+    for probe_capacity, (label, probe) in probes.items():
+        problem = _capacity_problem(probe, probe_capacity, profile_bits, cover, reference)
+        if problem is not None:
+            problems.append(f"{label}: {problem}")
+    scope = "domyślnych i niestandardowych params" if overridden else "domyślnych params"
+    report.check(
+        GROUP_CONTRACT,
+        f"embed()/extract() zgodne z effective_capacity_bits() dla {scope} (plugin.md §1.2, §3)",
+        not problems,
+        "; ".join(problems),
+    )
+
+
+def _add_custom_capacity_probes(
+    probes: dict[int, tuple[str, Any]], schema: dict[str, dict[str, Any]], plugin_class: type
+) -> list[str]:
+    """Dopisuje do ``probes`` po jednej instancji na każdą nową pojemność; zwraca wykryte problemy."""
+    problems: list[str] = []
+    for name, spec in schema.items():
+        for value in _valid_probe_values(spec):
+            label = f"{name}={value!r}"
+            try:
+                plugin = plugin_class(**{name: value})
+                capacity = plugin.effective_capacity_bits()
+            except Exception as error:
+                problems.append(f"{label}: {type(error).__name__}: {error}")
+                continue
+            if not _is_capacity(capacity):
+                problems.append(f"{label}: effective_capacity_bits()={capacity!r} nie jest dodatnią liczbą całkowitą")
+                continue
+            probes.setdefault(int(capacity), (label, plugin))
+    return problems
+
+
+def _capacity_problem(
+    plugin: Any, capacity: int, profile_bits: int, cover: np.ndarray, reference: np.ndarray | None
+) -> str | None:
+    """Opis niezgodności ``embed()``/``extract()`` z pojemnością ``capacity`` albo ``None``."""
+    length = capacity + CAPACITY_PROBE_EXTRA_BITS
+    payload = np.random.default_rng(CAPACITY_PROBE_SEED).integers(0, 2, length, dtype=np.uint8)
+    try:
+        marked = plugin.embed(cover.copy(), payload)
+        extracted = plugin.extract(
+            marked, expected_length=length, reference_image=None if reference is None else reference.copy()
+        )
+    except Exception as error:
+        return f"ładunek {length} bitów (K={capacity}): {type(error).__name__}: {error}"
+    if not (isinstance(extracted, np.ndarray) and extracted.shape == (length,)):
+        return f"extract(expected_length={length}) zwrócił {contract_test.describe_array(extracted)}"
+    if extracted[capacity:].any():
+        return f"bity ponad K={capacity} nie są dopełnione zerami (extract() odczytuje więcej bitów niż K)"
+    evaluated = min(capacity, profile_bits)
+    last_read = extracted[max(0, evaluated - CAPACITY_PROBE_EXTRA_BITS) : evaluated]
+    if not last_read.any():
+        return (
+            f"ostatnie {last_read.size} z {evaluated} ocenianych bitów (K={capacity}) to zera dopełnienia "
+            "(embed()/extract() przenoszą mniej bitów, niż ocenia silnik)"
+        )
+    return None
+
+
+def check_unmarked_extraction(
+    report: PluginTestReport,
+    config: dict[str, Any],
+    plugin_class: type,
+    profiles: list[str],
+    covers: tuple[np.ndarray, np.ndarray],
+) -> None:
+    """Plan FPR (``plugin.md`` §3): ``extract()`` z nieznakowanego obrazu, dla wtyczki nieślepej z innym nośnikiem jako referencją."""
+    blind = bool(config.get("is_blind", True))
+    cover, other_cover = covers
+    problems: list[str] = []
+    for profile in profiles:
+        length = payload_mgr.PROFILES[profile].n_bits
+        try:
+            with np.errstate(divide="raise", invalid="raise"):
+                extracted = plugin_class().extract(
+                    cover.copy(), expected_length=length, reference_image=None if blind else other_cover.copy()
+                )
+        except Exception as error:
+            problems.append(f"profil {profile}: {type(error).__name__}: {error}")
+            continue
+        valid = (
+            isinstance(extracted, np.ndarray)
+            and extracted.dtype == np.uint8
+            and extracted.shape == (length,)
+            and bool(np.isin(extracted, (0, 1)).all())
+        )
+        if not valid:
+            problems.append(f"profil {profile}: otrzymano {contract_test.describe_array(extracted)}")
+    pair = "" if blind else " z innym nośnikiem jako reference_image"
+    report.check(
+        GROUP_CONTRACT,
+        f"extract() obrazu nieznakowanego{pair}: wektor {{0, 1}} bez wyjątku, dzielenia przez zero i NaN "
+        "(plan FPR, plugin.md §3)",
+        not problems,
+        "; ".join(problems),
+    )
+
+
+def _overrides_capacity(plugin_class: type) -> bool:
+    return plugin_class.effective_capacity_bits is not BasePlugin.effective_capacity_bits
+
+
+def _is_capacity(value: Any) -> bool:
+    return isinstance(value, Integral) and not isinstance(value, (bool, np.bool_)) and value > 0
+
+
+def _valid_probe_values(spec: dict[str, Any]) -> list[Any]:
+    """Dozwolone wartości różne od ``default``: granice ``min``/``max``, pozostałe ``choices`` albo przeciwny ``bool``."""
+    declared_type = spec.get("type")
+    if declared_type == "int":
+        values: list[Any] = [int(spec["min"]), int(spec["max"])]
+    elif declared_type == "float":
+        values = [float(spec["min"]), float(spec["max"])]
+    elif declared_type == "str":
+        values = list(spec.get("choices", ()))
+    elif declared_type == "bool":
+        values = [True, False]
+    else:
+        values = []
+    return [value for value in values if value != spec.get("default")]
+
+
 def _check_param_validation(
     report: PluginTestReport, schema: dict[str, dict[str, Any]], plugin_class: type
 ) -> None:
@@ -460,9 +654,9 @@ def _check_param_validation(
 def _invalid_values(spec: dict[str, Any]) -> list[Any]:
     declared_type = spec.get("type")
     if declared_type == "int":
-        return [spec["min"] - 1, spec["max"] + 1]
+        return [spec["min"] - 1, spec["max"] + 1, *NON_FINITE_VALUES]
     if declared_type == "float":
-        return [spec["min"] - 1.0, spec["max"] + 1.0]
+        return [spec["min"] - 1.0, spec["max"] + 1.0, *NON_FINITE_VALUES]
     if declared_type == "str":
         return [INVALID_CHOICE]
     return []
@@ -533,18 +727,46 @@ def _module_aliases(tree: ast.Module) -> dict[str, str]:
 
 
 def _allowed(module: str) -> bool:
-    return any(module == allowed or module.startswith(f"{allowed}.") for allowed in ALLOWED_IMPORTS)
+    return _within(module, ALLOWED_IMPORTS)
 
 
-def _forbidden_call(function: ast.expr) -> str | None:
-    if isinstance(function, ast.Name) and function.id in FORBIDDEN_CALLS:
-        return function.id
-    if isinstance(function, ast.Attribute) and function.attr in FORBIDDEN_METHODS:
-        return _dotted_name(function) or f"….{function.attr}"
-    return None
+def _io_module(name: str) -> bool:
+    return _within(name, FORBIDDEN_IO_MODULES)
 
 
-def _numpy_random_member(node: ast.Attribute, aliases: dict[str, str]) -> str | None:
+def _within(name: str, modules: tuple[str, ...]) -> bool:
+    return any(name == module or name.startswith(f"{module}.") for module in modules)
+
+
+def _forbidden_call(function: ast.expr, aliases: dict[str, str]) -> str | None:
+    """Nazwa zakazanego wywołania albo ``None``.
+
+    Wywołanie na zaimportowanym module (``np.load``, ``io.imread`` z ``skimage``) jest oceniane po
+    pełnej nazwie, a metoda obiektu wtyczki (``self.save()``) jest zawsze dozwolona. Typu innego
+    obiektu (zmiennej lokalnej) skan nie zna, więc ocenia go po nazwie metody (``arr.tofile()``).
+    """
+    if isinstance(function, ast.Name):
+        if function.id in FORBIDDEN_CALLS:
+            return function.id
+        qualified = aliases.get(function.id)
+        return qualified if qualified is not None and _forbidden_library_call(qualified) else None
+    if not isinstance(function, ast.Attribute):
+        return None
+    dotted = _dotted_name(function)
+    if dotted is not None and dotted.split(".")[0] in OWN_OBJECT_NAMES:
+        return None
+    qualified = _qualified_name(function, aliases)
+    if qualified is not None:
+        return qualified if _forbidden_library_call(qualified) else None
+    return (dotted or f"….{function.attr}") if function.attr in FORBIDDEN_METHODS else None
+
+
+def _forbidden_library_call(qualified: str) -> bool:
+    return _io_module(qualified) or qualified.rsplit(".", 1)[-1] in FORBIDDEN_METHODS
+
+
+def _qualified_name(node: ast.expr, aliases: dict[str, str]) -> str | None:
+    """Pełna nazwa odwołania do zaimportowanego modułu (``np.random.rand`` → ``numpy.random.rand``)."""
     dotted = _dotted_name(node)
     if dotted is None:
         return None
@@ -552,9 +774,15 @@ def _numpy_random_member(node: ast.Attribute, aliases: dict[str, str]) -> str | 
     module = aliases.get(head)
     if module is None:
         return None
-    resolved = f"{module}.{rest}" if rest else module
+    return f"{module}.{rest}" if rest else module
+
+
+def _numpy_random_member(node: ast.Attribute, aliases: dict[str, str]) -> str | None:
+    resolved = _qualified_name(node, aliases)
     prefix = f"{NUMPY_RANDOM}."
-    return resolved[len(prefix) :].split(".")[0] if resolved.startswith(prefix) else None
+    if resolved is None or not resolved.startswith(prefix):
+        return None
+    return resolved[len(prefix) :].split(".")[0]
 
 
 def _dotted_name(node: ast.expr) -> str | None:

@@ -412,6 +412,11 @@ def builtin_plugin_keys() -> list[str]:
     return [_plugin_key(path) for path in _builtin_plugin_files()]
 
 
+def is_builtin_plugin(path: PathLike) -> bool:
+    """Czy plik leży bezpośrednio w ``plugins/<podkatalog>/`` (wtyczka bazowa, ``plugin.md`` §1.1)."""
+    return Path(path).resolve().parent.parent == PLUGINS_DIR.resolve()
+
+
 def get_plugin(identifier: str, workspace: Path = WORKSPACE_DIR) -> PluginInfo:
     """Zwraca wtyczkę po kluczu (``dct``) lub ścieżce (``plugins/classic/dct_plugin.py``, ``workspace/plugins/…``).
 
@@ -1524,8 +1529,8 @@ def _log_duplicate_key(kept: Path, skipped: Path, workspace: Path) -> None:
 def _plugin_path_from_identifier(identifier: str, workspace: Path) -> Path:
     path = Path(identifier)
     resolved = (path if path.is_absolute() else PROJECT_ROOT / path).resolve()
-    in_builtin = resolved.parent.parent == PLUGINS_DIR.resolve()
-    in_user = resolved.parent == storage_mgr.plugins_dir(workspace).resolve()
+    in_builtin = is_builtin_plugin(resolved)
+    in_user =resolved.parent == storage_mgr.plugins_dir(workspace).resolve()
     if not (in_builtin or in_user) or not resolved.name.endswith(PLUGIN_FILE_SUFFIX):
         raise ValueError(
             f"Wtyczka musi leżeć w plugins/<podkatalog>/ albo {display_path(storage_mgr.plugins_dir(workspace))}/ "
@@ -1537,7 +1542,7 @@ def _plugin_path_from_identifier(identifier: str, workspace: Path) -> Path:
 
 
 def _load_plugin_file(path: Path) -> PluginInfo:
-    user = PLUGINS_DIR.resolve() not in path.resolve().parents
+    user = not is_builtin_plugin(path)
     module = _import_user_plugin_module(path) if user else _import_plugin_module(path)
     config = getattr(module, PLUGIN_CONFIG_NAME, None)
     plugin_class = getattr(module, PLUGIN_CLASS_NAME, None)

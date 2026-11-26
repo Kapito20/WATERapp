@@ -34,6 +34,9 @@ Ograniczenia i pojemność:
   dopełnia wynik zerami (plugin.md §3).
 - Margines błędu Δ/2 zależy od lokalnego kontrastu trójki: w gładkich obszarach siatka
   jest bardzo gęsta, dlatego metoda jest wrażliwa na szum i kompresję.
+- Tryb ``extraction_levels="coarsest"`` (rys. 3) pomija głosy drobnych poziomów, najbardziej
+  podatnych na ataki: średni BER profilu A na 6 obrazach po JPEG 0,29 → 0,10, po rozmyciu
+  gaussowskim 0,29 → 0,07, kosztem BER 0,005 bez ataku (``logs/dev_journal.md``).
 - Hiperparametry domyślne: seed=42, wavelet="db5" (Daubechies 10-pt z §4), level=3,
   q=3 (kalibracja: PSNR 40 ± 1 dB na src/example.png, ``logs/dev_journal.md``),
   extraction_levels="all".
@@ -68,9 +71,13 @@ from plugins.base_plugin import BasePlugin
 COVER_SIZE: int = 512
 PADDING_MODE: str = "periodization"
 MIN_BIN_WIDTH: float = 1e-9
+MIN_SEED: int = 0
+MAX_SEED: int = 2**31 - 1
 MIN_LEVEL: int = 1
 MAX_LEVEL: int = 4
 DEFAULT_LEVEL: int = 3
+MIN_Q: int = 1
+MAX_Q: int = 32
 WAVELET_CHOICES: list[str] = ["haar", "db2", "db3", "db4", "db5", "db6", "db8", "sym4", "coif2"]
 EXTRACTION_LEVEL_CHOICES: list[str] = ["all", "coarsest"]
 
@@ -100,7 +107,7 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
+        "seed": {"default": 42, "type": "int", "min": MIN_SEED, "max": MAX_SEED, "tunable": False,
                  "description": "Klucz: ziarno permutacji przypisującej bity pozycjom każdego poziomu "
                                 "oraz losowania przy remisie głosów."},
         "wavelet": {"default": "db5", "type": "str", "choices": WAVELET_CHOICES, "tunable": False,
@@ -108,12 +115,13 @@ PLUGIN_CONFIG: dict[str, Any] = {
         "level": {"default": DEFAULT_LEVEL, "type": "int", "min": MIN_LEVEL, "max": MAX_LEVEL, "tunable": True,
                   "symbol": "L",
                   "description": "Liczba poziomów dekompozycji L; pojemność = (512 / 2^L)^2 bitów."},
-        "q": {"default": 3, "type": "int", "min": 1, "max": 32, "tunable": True, "symbol": "Q",
+        "q": {"default": 3, "type": "int", "min": MIN_Q, "max": MAX_Q, "tunable": True, "symbol": "Q",
               "description": "Parametr kwantyzacji Q z równania (2); większe Q zagęszcza siatkę "
                              "i monotonicznie zmniejsza zniekształcenie oraz odporność."},
-        "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": False,
-                              "description": "Poziomy głosujące przy ekstrakcji (§4): wszystkie "
-                                             "albo tylko najgrubszy."},
+        "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": True,
+                              "description": "Poziomy głosujące przy ekstrakcji (§4, rys. 3): wszystkie albo tylko "
+                                             "najgrubszy; coarsest zwiększa odporność na JPEG, szum i filtrację "
+                                             "kosztem mniejszej liczby głosów na bit, bez wpływu na zniekształcenie."},
     },
 }
 
@@ -134,9 +142,9 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem lub zbiorem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("seed", seed, 0, 2**31 - 1)
+        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
         self._require_in_range("level", level, MIN_LEVEL, MAX_LEVEL)
-        self._require_in_range("q", q, 1, 32)
+        self._require_in_range("q", q, MIN_Q, MAX_Q)
         self._require_choice("wavelet", wavelet, WAVELET_CHOICES)
         self._require_choice("extraction_levels", extraction_levels, EXTRACTION_LEVEL_CHOICES)
         self.seed = seed
@@ -294,29 +302,3 @@ class WatermarkPlugin(BasePlugin):
         """§2.2 p. 3: bit o przewadze głosów; remis rozstrzyga losowanie."""
         random_guess = rng.integers(0, 2, size=votes.size)
         return np.where(votes == 0, random_guess, votes > 0).astype(np.uint8)
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE):
-            raise ValueError(f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}), otrzymano: {image.shape}.")
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_in_range(name: str, value: float, low: float, high: float) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")
-
-    @staticmethod
-    def _require_choice(name: str, value: str, choices: list[str]) -> None:
-        if value not in choices:
-            raise ValueError(f"Parametr {name}={value!r} spoza {choices}.")

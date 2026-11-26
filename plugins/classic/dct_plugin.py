@@ -79,7 +79,12 @@ BLOCK_COUNT: int = BLOCKS_PER_SIDE * BLOCKS_PER_SIDE
 PIXEL_MAX: float = 255.0
 MIN_EMBEDDABLE_ZERO_RUN: int = 2
 SET_DIAGONAL_OFFSETS: tuple[int, ...] = (0, -1, 1, -2, 2, -3, 3, -4, 4)
+MIN_SETS: int = 1
 MAX_SETS: int = len(SET_DIAGONAL_OFFSETS)
+MIN_SEED: int = 0
+MAX_SEED: int = 2**31 - 1
+MIN_QUANT_SCALE: float = 0.1
+MAX_QUANT_SCALE: float = 4.0
 
 STANDARD_LUMINANCE_TABLE: np.ndarray = np.array(
     [
@@ -113,12 +118,12 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
+        "seed": {"default": 42, "type": "int", "min": MIN_SEED, "max": MAX_SEED, "tunable": False,
                  "description": "Ziarno permutacji bloków i losowego znaku ±1 z równania (3)."},
-        "quant_scale": {"default": 0.7, "type": "float", "min": 0.1, "max": 4.0, "tunable": True,
+        "quant_scale": {"default": 0.7, "type": "float", "min": MIN_QUANT_SCALE, "max": MAX_QUANT_SCALE, "tunable": True,
                         "description": "Mnożnik tablicy kwantyzacji z rys. 2 (artykuł: 0.7, rys. 9); "
                                        "większa wartość monotonicznie zwiększa zniekształcenie."},
-        "num_sets": {"default": 2, "type": "int", "min": 1, "max": MAX_SETS, "tunable": True, "symbol": "L",
+        "num_sets": {"default": 2, "type": "int", "min": MIN_SETS, "max": MAX_SETS, "tunable": True, "symbol": "L",
                      "description": "Liczba zbiorów R_1..R_L na blok (L z artykułu); "
                                     "pojemność maksymalna = 4096 · L bitów."},
     },
@@ -152,9 +157,9 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("seed", seed, 0, 2**31 - 1)
-        self._require_in_range("quant_scale", quant_scale, 0.1, 4.0)
-        self._require_in_range("num_sets", num_sets, 1, MAX_SETS)
+        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
+        self._require_in_range("quant_scale", quant_scale, MIN_QUANT_SCALE, MAX_QUANT_SCALE)
+        self._require_in_range("num_sets", num_sets, MIN_SETS, MAX_SETS)
         self.seed = seed
         self.quant_scale = quant_scale
         self.num_sets = num_sets
@@ -324,24 +329,3 @@ class WatermarkPlugin(BasePlugin):
         if first >= MIN_EMBEDDABLE_ZERO_RUN:
             return 0
         return None
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE):
-            raise ValueError(f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}), otrzymano: {image.shape}.")
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_in_range(name: str, value: float, low: float, high: float) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")

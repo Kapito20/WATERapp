@@ -19,17 +19,21 @@ from core import engine, metrics, storage_mgr
 from gui import views as ui
 
 VIEW_KEY: str = "lab"
+PANEL_KEY: str = "lab-panel"
 PREVIEW_IMAGE_KEY: str = "lab-preview-image"
 
 
 def render() -> None:
-    """Konfiguracja analizy (góra) | macierz wizualna etapów (środek) | tabela metryk (dół)."""
+    """Konfiguracja analizy (panel zwijany) | macierz wizualna etapów (środek) | tabela metryk (dół)."""
     ui.page_header(
         "Lab – Analiza pojedyncza",
         "Analiza pojedyncza wykonuje w jednym przebiegu embed → attack → extract z oceną dla jednego obrazu, "
         "algorytmów dodanych do analizy i listy ataków; nowa analiza przenosi bieżącą sesję do workspace/previous/.",
     )
-    _render_configuration()
+    with ui.panel("Konfiguracja analizy pojedynczej", PANEL_KEY, expanded=ui.current_results() is None):
+        config = _render_configuration()
+    if config is not None:
+        _run_analysis(config)
     manifest = ui.current_manifest()
     results = ui.current_results()
     _render_stage_grid(manifest, results)
@@ -39,36 +43,46 @@ def render() -> None:
             ui.results_table(results)
 
 
-def _render_configuration() -> None:
-    """Wiersz wyboru w 4 kolumnach, pod nim siatka kafelków ataków i kafelków wpisów oraz „Uruchom analizę”."""
+def _render_configuration() -> ui.SharedConfiguration | None:
+    """Wiersz wyboru w 4 kolumnach, pod nim siatka kafelków ataków i kafelków wpisów oraz „Uruchom analizę”.
+
+    Returns:
+        Konfiguracja wspólna po kliknięciu „Uruchom analizę” (przycisk zwija panel), inaczej ``None``.
+    """
     plugins = engine.discover_plugins()
-    with ui.tile(ui.TILE_INPUT, "lab-configuration"):
-        st.subheader("Konfiguracja analizy pojedynczej")
-        image_column, payload_column, plugin_column, attack_column = st.columns(4)
-        with image_column:
-            st.markdown("**Obraz nośny**")
-            image = ui.image_source_step(VIEW_KEY, (ui.SOURCE_KIND_IMAGE,))
-            if image is not None:
-                ui.cover_preview(image)
-        with payload_column:
-            st.markdown("**Profil i ładunek**")
-            ui.payload_step(VIEW_KEY)
-        with plugin_column:
-            st.markdown("**Algorytmy**")
-            plugin_choice = ui.plugin_steps(plugins)
-        attack_grid = st.container()
-        with attack_column:
-            st.markdown("**Ataki i kaskady**")
-            preview = ui.PreviewSource(image, ui.ROLE_ORIGINAL) if image is not None else None
-            attack_choice = ui.attack_steps(preview, grid=attack_grid)
-            st.caption(ui.NONE_VARIANT_NOTE)
-        ui.plugin_queue_tiles(plugin_choice.entries, plugins, ui.CONFIG_PREFIX, plugin_choice.range_target)
-        config = ui.shared_configuration(plugins)
-        distinct = ui.queue_distinct(config.plugins)
-        ready = ui.action_ready(_missing_choices(plugin_choice, attack_choice))
-        clicked = st.button("Uruchom analizę", type="primary", width="stretch", disabled=not (ready and distinct))
-    if clicked and config.image is not None:
-        _run_analysis(config)
+    image_column, payload_column, plugin_column, attack_column = st.columns(4)
+    with image_column:
+        st.markdown("**Obraz nośny**")
+        image = ui.image_source_step(VIEW_KEY, (ui.SOURCE_KIND_IMAGE,))
+        if image is not None:
+            ui.cover_preview(image)
+    with payload_column:
+        st.markdown("**Profil i ładunek**")
+        ui.payload_step(VIEW_KEY)
+    with plugin_column:
+        st.markdown("**Algorytmy**")
+        plugin_choice = ui.plugin_steps(plugins)
+    attack_grid = st.container()
+    with attack_column:
+        st.markdown("**Ataki i kaskady**")
+        preview = ui.PreviewSource(image, ui.ROLE_ORIGINAL) if image is not None else None
+        attack_choice = ui.attack_steps(preview, grid=attack_grid)
+        st.caption(ui.NONE_VARIANT_NOTE)
+    ui.plugin_queue_tiles(plugin_choice.entries, plugins, ui.CONFIG_PREFIX, plugin_choice.range_target)
+    config = ui.shared_configuration(plugins)
+    distinct = ui.queue_distinct(config.plugins)
+    ready = ui.action_ready(_missing_choices(plugin_choice, attack_choice))
+    clicked = st.button(
+        "Uruchom analizę",
+        type="primary",
+        width="stretch",
+        disabled=not (ready and distinct),
+        on_click=ui.collapse_panel,
+        args=(PANEL_KEY,),
+    )
+    if not clicked or config.image is None:
+        return None
+    return config
 
 
 def _missing_choices(plugin_choice: ui.PluginChoice, attack_choice: ui.AttackChoice) -> list[str]:

@@ -5,7 +5,8 @@ Algorytm: Singh-DWT-DCT-2017 (multiplikatywna modulacja największych współczy
 watermarking using digital images", Multimedia Tools and Applications 76 (2017), s. 8881–8900,
 DOI: 10.1007/s11042-016-3514-z.
 Domena: DWT-DCT (aproksymacja pierwszego poziomu DWT kanału Y, DCT blokowa 8x8).
-Typ ekstrakcji: Semi-Blind (wymaga oryginalnego nośnika, jak równanie (12) artykułu).
+Typ ekstrakcji: Non-Blind (nieślepa; wymaga oryginalnego nośnika ``reference_image``, jak równanie (12)
+artykułu).
 
 Opis działania i mapowanie pseudokodu:
 - §4.1 STEP 3: pierwszy poziom DWT nośnika falką Haar, ``pywt.dwt2(..., mode="periodization")``
@@ -76,6 +77,12 @@ BLOCKS_PER_SIDE: int = APPROXIMATION_SIZE // BLOCK_SIZE
 MID_BAND_MIN_INDEX_SUM: int = 3
 MID_BAND_MAX_INDEX_SUM: int = 6
 WAVELET_CHOICES: list[str] = ["haar", "db2", "db3", "db4", "db5", "sym4", "coif2"]
+MIN_SEED: int = 0
+MAX_SEED: int = 2**31 - 1
+MIN_ALPHA: float = 0.001
+MAX_ALPHA: float = 0.9
+MIN_MIN_CHANGE: float = 0.0
+MAX_MIN_CHANGE: float = 64.0
 
 
 def _mid_band_positions() -> np.ndarray:
@@ -107,14 +114,14 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": False,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
+        "seed": {"default": 42, "type": "int", "min": MIN_SEED, "max": MAX_SEED, "tunable": False,
                  "description": "Klucz: ziarno permutacji przypisującej bity nośnikom."},
         "wavelet": {"default": "haar", "type": "str", "choices": WAVELET_CHOICES, "tunable": False,
                     "description": "Falka pierwszego poziomu DWT (artykuł: Haar)."},
-        "alpha": {"default": 0.21, "type": "float", "min": 0.001, "max": 0.9, "tunable": True, "symbol": "α",
+        "alpha": {"default": 0.21, "type": "float", "min": MIN_ALPHA, "max": MAX_ALPHA, "tunable": True, "symbol": "α",
                   "description": "Siła α z równania (11): względna zmiana współczynnika; "
                                  "większa α monotonicznie zwiększa zniekształcenie i odporność."},
-        "min_change": {"default": 8.0, "type": "float", "min": 0.0, "max": 64.0, "tunable": False,
+        "min_change": {"default": 8.0, "type": "float", "min": MIN_MIN_CHANGE, "max": MAX_MIN_CHANGE, "tunable": False,
                        "description": "Dolny próg |f' − f| chroniący bit przed strefą martwą "
                                       "zaokrąglenia do uint8 (odstępstwo od artykułu)."},
     },
@@ -136,9 +143,9 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem lub zbiorem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("seed", seed, 0, 2**31 - 1)
-        self._require_in_range("alpha", alpha, 0.001, 0.9)
-        self._require_in_range("min_change", min_change, 0.0, 64.0)
+        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
+        self._require_in_range("alpha", alpha, MIN_ALPHA, MAX_ALPHA)
+        self._require_in_range("min_change", min_change, MIN_MIN_CHANGE, MAX_MIN_CHANGE)
         self._require_choice("wavelet", wavelet, WAVELET_CHOICES)
         self.seed = seed
         self.wavelet = wavelet
@@ -188,8 +195,8 @@ class WatermarkPlugin(BasePlugin):
         """
         if reference_image is None:
             raise ValueError("Wtyczka nieślepa: extract() wymaga reference_image (oryginalnego nośnika).")
-        self._validate_image(watermarked_image)
-        self._validate_image(reference_image)
+        self._validate_image(watermarked_image, "watermarked_image")
+        self._validate_image(reference_image, "reference_image")
         if expected_length < 0:
             raise ValueError(f"expected_length musi być nieujemne, otrzymano: {expected_length}.")
         extracted = np.zeros(expected_length, dtype=np.uint8)
@@ -253,29 +260,3 @@ class WatermarkPlugin(BasePlugin):
     def _demodulate_carriers(self, received: np.ndarray, original: np.ndarray) -> np.ndarray:
         """Równanie (12): bit 1, gdy sgn((f' − f) / (α·f)) = +1, czyli (f' − f)·sgn(f) > 0."""
         return ((received - original) * self._polarity(original) > 0).astype(np.uint8)
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE):
-            raise ValueError(f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}), otrzymano: {image.shape}.")
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_in_range(name: str, value: float, low: float, high: float) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")
-
-    @staticmethod
-    def _require_choice(name: str, value: str, choices: list[str]) -> None:
-        if value not in choices:
-            raise ValueError(f"Parametr {name}={value!r} spoza {choices}.")

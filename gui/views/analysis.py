@@ -71,6 +71,10 @@ TEMPLATE_DESCRIPTIONS: Mapping[str, str] = {
     ),
 }
 FPR_BENCHMARK_KEY: str = "analysis-fpr-benchmark"
+FPR_ONLY_ATTACKS_NOTE: str = (
+    "Plan FPR odczytuje znak z obrazów nieznakowanych bez ataków: lista ataków nie jest używana, "
+    "dopóki przełącznik „Dołącz benchmark z listą ataków (TPR@FPR)” jest wyłączony."
+)
 COMPARE_SESSION_KEY: str = "analysis-compare-session"
 SESSION_COLUMN: str = "session"
 COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po atakach (równe ważenie kategorii)"
@@ -229,15 +233,20 @@ def render() -> None:
         "zbiorczy (średnia ± odchylenie, 95% CI, n) pochodzą z results.csv wybranej sesji.",
     )
     plan_requested = _apply_queries()
-    session = _render_source()
-    preview = st.container()
-    has_fpr = storage_mgr.fpr_results_path(session).is_file()
-    expanded = plan_requested or not (storage_mgr.results_path(session).is_file() or has_fpr)
+    expanded = plan_requested or not _has_session_results(_selected_session())
+    planner_open = bool(st.session_state.get(PANEL_KEY, expanded))
+    if planner_open:
+        source_column, shared_column = st.container(), None
+    else:
+        source_column, shared_column = st.columns(2)
+    with source_column:
+        session = _render_source(fill_row=not planner_open)
     plugins = engine.discover_plugins()
     with ui.panel("Planer badania", PANEL_KEY, expanded=expanded):
         study = _render_planner(plugins, session)
-    with preview:
-        ui.configuration_preview(ui.shared_configuration(plugins), session)
+    if shared_column is not None:
+        with shared_column:
+            ui.shared_configuration_tile(ui.shared_configuration(plugins))
     notices = st.container()
     if study is not None:
         with notices:
@@ -295,8 +304,19 @@ def _apply_queries() -> bool:
     return True
 
 
-def _render_source() -> Path:
-    with ui.tile(ui.TILE_NEUTRAL, "analysis-source"):
+def _selected_session() -> Path:
+    """Slot sesji wybrany w „Źródle wyników” przed narysowaniem kontrolki (ta sama reguła co ``ui.choice_control``)."""
+    choices = ui.session_choices()
+    return choices.get(st.session_state.get(SOURCE_KEY), next(iter(choices.values())))
+
+
+def _has_session_results(session: Path) -> bool:
+    return storage_mgr.results_path(session).is_file() or storage_mgr.fpr_results_path(session).is_file()
+
+
+def _render_source(fill_row: bool) -> Path:
+    """Kafelek „Źródło wyników”: wybór slotu sesji i jej konfiguracja z ``manifest.json`` (``gui.md`` §7.6)."""
+    with ui.tile(ui.TILE_NEUTRAL, "analysis-source", fill_row=fill_row):
         st.subheader("Źródło wyników")
         session = ui.choice_control(
             "Sesja (results.csv)",
@@ -304,22 +324,8 @@ def _render_source() -> Path:
             SOURCE_KEY,
             help_text="Slot sesji: current (bieżąca), previous (poprzednia) albo saved/<nazwa> (zapisana w Session).",
         )
-        st.caption(_session_description(session))
+        ui.session_configuration(session)
     return session
-
-
-def _session_description(session: Path) -> str:
-    location = ui.display_path(storage_mgr.results_path(session))
-    if not storage_mgr.manifest_path(session).is_file():
-        return f"{location} · brak manifest.json"
-    manifest = storage_mgr.read_manifest(session)
-    created = str(manifest.get("created", "")).replace("T", " ")
-    plugins = ", ".join(dict.fromkeys(ui.plugin_label(ui.manifest_plugin_key(plugin)) for plugin in manifest["plugins"]))
-    return (
-        f"{location} · utworzona {created} · tryb: {manifest['mode']} · profil: {manifest['profile']} · "
-        f"ładunek: {ui.format_payload(manifest['payload'])} · obrazy: {len(manifest['images'])} · "
-        f"algorytmy: {plugins or ui.MISSING_VALUE}"
-    )
 
 
 def _render_planner(plugins: Mapping[str, engine.PluginInfo], session: Path) -> Study | None:
@@ -359,8 +365,12 @@ def _render_planner(plugins: Mapping[str, engine.PluginInfo], session: Path) -> 
     attack_grid = st.container()
     with attack_column:
         st.markdown("**Ataki**")
-        attack_choice = ui.attack_steps(_preview_source(folder), grid=attack_grid)
-        st.caption(ui.NONE_VARIANT_NOTE)
+        if with_benchmark:
+            attack_choice = ui.attack_steps(_preview_source(folder), grid=attack_grid)
+            st.caption(ui.NONE_VARIANT_NOTE)
+        else:
+            attack_choice = ui.AttackChoice([], False, None)
+            st.caption(FPR_ONLY_ATTACKS_NOTE)
     ui.plugin_queue_tiles(plugin_choice.entries, plugins, ui.CONFIG_PREFIX, plugin_choice.range_target)
 
     config = ui.shared_configuration(plugins)

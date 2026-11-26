@@ -62,7 +62,7 @@ class OwnFileResult:
 
 
 def render() -> None:
-    """Nagłówek z przyciskami, panel sterowania (źródło, akcja) i wyniki sesji albo wynik funkcji na pliku własnym."""
+    """Nagłówek z „Eksport PDF”, panel sterowania (źródło, akcja) i wyniki sesji albo wynik funkcji na pliku własnym."""
     actions = ui.page_header(
         "Extraction – Studio ekstrakcji i weryfikacji",
         "Etap extract odczytuje znak z obrazów ze znakiem i po ataku, a ocena porównuje go ze znakiem wzorcowym "
@@ -85,13 +85,10 @@ def render() -> None:
             _run_session_extraction()
         _render_session_results()
 
-    # Przyciski nagłówka powstają po akcji, więc ich stan odpowiada results.csv po ekstrakcji.
+    # Przycisk nagłówka powstaje po akcji, więc jego stan odpowiada results.csv po ekstrakcji.
     results_ready = storage_mgr.results_path(storage_mgr.current_dir()).is_file()
     with actions:
-        analysis_clicked = st.button("Analiza statystyczna", type="secondary", disabled=not results_ready)
         export_clicked = st.button("Eksport PDF", type="secondary", disabled=not results_ready)
-    if analysis_clicked:
-        st.switch_page(ANALYSIS_PAGE, query_params={SESSION_QUERY: storage_mgr.CURRENT_DIR_NAME})
     if export_clicked:
         with notices:
             ui.export_pdf_report(storage_mgr.current_dir(), PDF_NAME)
@@ -110,9 +107,9 @@ def _apply_image_query() -> None:
 
 
 def _render_session_controls() -> bool:
+    """Kafelek bieżącej sesji z przyciskiem „Wyodrębnij i oceń”; bez sesji komunikat stanu pustego stoi wyłącznie w wynikach."""
     manifest = ui.current_manifest()
     if manifest is None:
-        st.info("Brak aktywnej sesji – zacznij od zakładki Embedding.")
         return False
     embedded = len(storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE))
     attacked = len(storage_mgr.list_stage_images(storage_mgr.ATTACKED_STAGE))
@@ -172,6 +169,15 @@ def _render_session_results() -> None:
         st.caption(f"Wyświetlono {MAX_RESULT_TILES} z {len(rows)} kombinacji – zawęź filtr wtyczek i ataków.")
     with st.expander("Tabela wyników (results.csv)"):
         ui.results_table(results)
+    ui.stage_links(
+        [
+            ui.StageLink(
+                ANALYSIS_PAGE,
+                "Przejdź do zakładki Analysis (Analiza statystyczna)",
+                {SESSION_QUERY: storage_mgr.CURRENT_DIR_NAME},
+            )
+        ]
+    )
 
 
 def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[dict[str, Any]]:

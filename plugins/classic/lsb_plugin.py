@@ -54,6 +54,11 @@ from plugins.base_plugin import BasePlugin
 
 COVER_SIZE: int = 512
 BITS_PER_PIXEL: int = 2
+MIN_PIXEL_INDEX: int = 0
+MAX_PIXEL_INDEX: int = COVER_SIZE - 1
+MIN_STEP: int = 1
+MAX_STEP: int = COVER_SIZE - 1
+MIN_LOWER_BIT_PLANE: int = 0
 MAX_LOWER_BIT_PLANE: int = 6
 
 PLUGIN_CONFIG: dict[str, Any] = {
@@ -76,13 +81,14 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "start_row": {"default": 199, "type": "int", "min": 0, "max": COVER_SIZE - 1, "tunable": False,
+        "start_row": {"default": 199, "type": "int", "min": MIN_PIXEL_INDEX, "max": MAX_PIXEL_INDEX, "tunable": False,
                       "description": "Wiersz pierwszego piksela siatki (artykuł: y = 200 w MATLAB)."},
-        "start_col": {"default": 0, "type": "int", "min": 0, "max": COVER_SIZE - 1, "tunable": False,
+        "start_col": {"default": 0, "type": "int", "min": MIN_PIXEL_INDEX, "max": MAX_PIXEL_INDEX, "tunable": False,
                       "description": "Kolumna pierwszego piksela siatki (artykuł: x = 1 w MATLAB)."},
-        "step": {"default": 5, "type": "int", "min": 1, "max": COVER_SIZE - 1, "tunable": True,
+        "step": {"default": 5, "type": "int", "min": MIN_STEP, "max": MAX_STEP, "tunable": True,
                  "description": "Odstęp pikseli nośnych w wierszu i między wierszami siatki."},
-        "lower_bit_plane": {"default": 2, "type": "int", "min": 0, "max": MAX_LOWER_BIT_PLANE, "tunable": True,
+        "lower_bit_plane": {"default": 2, "type": "int", "min": MIN_LOWER_BIT_PLANE, "max": MAX_LOWER_BIT_PLANE,
+                            "tunable": True,
                             "description": "Niższa z dwóch płaszczyzn bitowych (2 = 3. LSB, wyższa = 4. LSB); "
                                            "większa wartość monotonicznie zwiększa zniekształcenie."},
     },
@@ -98,10 +104,10 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("start_row", start_row, 0, COVER_SIZE - 1)
-        self._require_in_range("start_col", start_col, 0, COVER_SIZE - 1)
-        self._require_in_range("step", step, 1, COVER_SIZE - 1)
-        self._require_in_range("lower_bit_plane", lower_bit_plane, 0, MAX_LOWER_BIT_PLANE)
+        self._require_in_range("start_row", start_row, MIN_PIXEL_INDEX, MAX_PIXEL_INDEX)
+        self._require_in_range("start_col", start_col, MIN_PIXEL_INDEX, MAX_PIXEL_INDEX)
+        self._require_in_range("step", step, MIN_STEP, MAX_STEP)
+        self._require_in_range("lower_bit_plane", lower_bit_plane, MIN_LOWER_BIT_PLANE, MAX_LOWER_BIT_PLANE)
         self.start_row = start_row
         self.start_col = start_col
         self.step = step
@@ -174,24 +180,3 @@ class WatermarkPlugin(BasePlugin):
     def _read_bit_plane(self, image: np.ndarray, plane: int, n_bits: int) -> np.ndarray:
         values = image[self._rows[:n_bits], self._cols[:n_bits]]
         return ((values >> plane) & 1).astype(np.uint8)
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE):
-            raise ValueError(f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}), otrzymano: {image.shape}.")
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_in_range(name: str, value: int, low: int, high: int) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")

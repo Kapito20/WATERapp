@@ -52,8 +52,21 @@ Odstępstwa od artykułu:
   bitów profilu A).
 - Kolejność bloków to permutacja ``np.random.default_rng(seed)`` osobno w każdym podpasmie,
   aby ładunek krótszy od pojemności rozkładał zniekształcenie na cały obraz.
-- Wymuszenie S'[0] ≥ S[1] (węzeł kraty podnoszony o Δ): bez tego największą wartością
-  osobliwą zrekonstruowanego bloku byłaby S[1] i ekstrakcja odczytałaby inną wartość.
+- Wymuszenie S'[0] ≥ S[1] (węzeł kraty podnoszony o Δ, gdy S'[0] < S[1]): bez tego największą
+  wartością osobliwą zrekonstruowanego bloku byłaby S[1] i ekstrakcja odczytałaby inną wartość.
+  Nierówność jest celowo nieostra (plugin.md §4.5): równość zachodzi tylko w bloku zerowym
+  (S = 0; na src/example.png czarne obszary, 80 nośników profilu A), który dla bitu 0 pozostaje
+  zerowy i odczytuje się poprawnie także po rozmyciu. Ostra nierówność nadałaby mu S'[0] = Δ,
+  a kompensacja obcinania przesunęłaby czarny obszar 8x8 o ok. +26: PSNR profilu A 40,37 → 36,80 dB
+  bez zysku odporności (powrót do 40 dB wymagałby Δ = 36 dla wszystkich nośników).
+- Skutek wariantu QIM – brak niezmienniczości względem skalowania amplitudy: rozmycie gaussowskie
+  3x3 tłumi S[0] bloków LH i HL o czynnik γ (mediana 0,31–0,44 na obrazach zbioru ``classic``).
+  W gładkich obszarach S[0] nośnika < Δ/2, więc bity leżą na najniższych węzłach: bit 1 na Δ/2,
+  bit 0 na Δ. Dla γ ∈ [1/4, 1/2) odczyt round(2·γ·S'[0]/Δ) zamienia je miejscami (Δ → bit 1,
+  Δ/2 → bit 0), stąd BER > 0,5 zamiast ≈ 0,5: 0,747 na gładkim 4.2.01_splash (86 % nośników
+  z S[0] < Δ/2, mediana γ 0,31), 0,555 na teksturowanym 4.2.03_mandrill. To własność kraty QIM,
+  nie błąd implementacji; odporność na tę klasę ataków wymagałaby kwantyzacji niezmienniczej
+  względem skali (np. RDM), której artykuł nie przewiduje.
 - Kompensacja obcinania (brak w artykule): po odwrotnej DWT każdy blok 8x8 pikseli jest
   przesuwany o stałą tak, by mieścił się w [0, 255] → ``_compensate_clipping``. Stała
   zmienia tylko LL, więc S[0] bloków LH i HL zostaje nietknięte; bez niej ``np.clip``
@@ -83,6 +96,10 @@ WAVELET: str = "haar"
 PIXEL_BLOCK_SIZE: int = 2 * BLOCK_SIZE
 PIXEL_BLOCKS_PER_SIDE: int = COVER_SIZE // PIXEL_BLOCK_SIZE
 PIXEL_MAX: float = 255.0
+MIN_SEED: int = 0
+MAX_SEED: int = 2**31 - 1
+MIN_DELTA: float = 4.0
+MAX_DELTA: float = 512.0
 
 PLUGIN_CONFIG: dict[str, Any] = {
     "name": "DWT-SVD",
@@ -103,9 +120,9 @@ PLUGIN_CONFIG: dict[str, Any] = {
     "is_blind": True,
     "requires_gpu": False,
     "params": {
-        "seed": {"default": 42, "type": "int", "min": 0, "max": 2**31 - 1, "tunable": False,
+        "seed": {"default": 42, "type": "int", "min": MIN_SEED, "max": MAX_SEED, "tunable": False,
                  "description": "Klucz: ziarno permutacji bloków w podpasmach LH i HL."},
-        "delta": {"default": 52.0, "type": "float", "min": 4.0, "max": 512.0, "tunable": True, "symbol": "Δ",
+        "delta": {"default": 52.0, "type": "float", "min": MIN_DELTA, "max": MAX_DELTA, "tunable": True, "symbol": "Δ",
                   "description": "Krok kraty QIM Δ największej wartości osobliwej bloku; "
                                  "większa Δ zwiększa zniekształcenie i odporność."},
     },
@@ -121,8 +138,8 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem lub zbiorem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("seed", seed, 0, 2**31 - 1)
-        self._require_in_range("delta", delta, 4.0, 512.0)
+        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
+        self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)
         self.seed = seed
         self.delta = delta
 
@@ -259,7 +276,9 @@ class WatermarkPlugin(BasePlugin):
         """Zastępstwo równania (2): najbliższy węzeł Δ·(m + b/2) nie mniejszy od S[1].
 
         Węzły tego samego bitu leżą co Δ, więc podniesienie o Δ zachowuje bit i kolejność
-        malejącą wartości osobliwych wymaganą przez odczyt S[0] w ekstrakcji.
+        malejącą wartości osobliwych wymaganą przez odczyt S[0] w ekstrakcji. Równość z S[1]
+        nie zamienia kolejności i zachodzi tylko w bloku zerowym, który dla bitu 0 pozostaje
+        zerowy (plugin.md §4.5).
         """
         offset = bits.astype(np.float64) * self.delta / 2.0
         quantized = np.round((largest - offset) / self.delta) * self.delta + offset
@@ -268,24 +287,3 @@ class WatermarkPlugin(BasePlugin):
     def _decode_largest(self, largest: np.ndarray) -> np.ndarray:
         """Zastępstwo równania (5): parzystość najbliższego węzła kraty Δ/2 to bit."""
         return (np.round(2.0 * largest / self.delta).astype(np.int64) % 2).astype(np.uint8)
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE):
-            raise ValueError(f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}), otrzymano: {image.shape}.")
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_in_range(name: str, value: float, low: float, high: float) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")

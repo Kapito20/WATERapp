@@ -153,12 +153,16 @@ def _render_comparison() -> None:
     with ui.input_errors():
         for plugin_key, params in ui.manifest_plugins(manifest):
             _render_branch(manifest, image_name, cover, plugin_key, params)
-    st.page_link(ATTACK_PAGE, label="Przejdź do zakładki Attack")
-    st.page_link(
-        EXTRACTION_PAGE,
-        label="Pomiń ataki – przejdź do zakładki Extraction",
-        query_params={ui.IMAGE_QUERY: image_name},
-        help=f"Ekstrakcja bez ataków (wariant none) z obrazów ze znakiem; wyniki zawężone do obrazu `{image_name}`.",
+    ui.stage_links(
+        [
+            ui.StageLink(ATTACK_PAGE, "Przejdź do zakładki Attack"),
+            ui.StageLink(
+                EXTRACTION_PAGE,
+                "Pomiń ataki – przejdź do zakładki Extraction",
+                {ui.IMAGE_QUERY: image_name},
+                f"Ekstrakcja bez ataków (wariant none) z obrazów ze znakiem; wyniki zawężone do obrazu `{image_name}`.",
+            ),
+        ]
     )
 
 

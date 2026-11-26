@@ -1,5 +1,6 @@
 """Testy rdzenia: reguła 512x512, YCbCr, ładunek, ataki, silnik potoku, sloty sesji i pliki własne."""
 
+import ast
 import ctypes
 import functools
 import json
@@ -21,6 +22,7 @@ from cli import cli_app
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
 import test as contract_test
 import test_plugin
+from plugins.base_plugin import BasePlugin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
@@ -684,7 +686,7 @@ def test_two_ranges_in_one_plugin_request_raise() -> None:
 TUNABLE_PARAMS: dict[str, tuple[str, ...]] = {
     "lsb": ("step", "lower_bit_plane"),
     "dct": ("quant_scale", "num_sets"),
-    "dwt": ("level", "q"),
+    "dwt": ("level", "q", "extraction_levels"),
     "dwt_dct": ("alpha",),
     "dwt_svd": ("delta",),
     "hidden": ("strength",),
@@ -1316,6 +1318,7 @@ def test_load_original_rgb_reports_offline_attribute(tmp_path: Path) -> None:
 
 PLUGIN_TEMPLATE = PROJECT_ROOT / "plugins" / "plugin_template.py"
 TEMPLATE_KEY = "demo_qim"
+TEMPLATE_CAPACITY_HOOK = "    def _block_order(self) -> np.ndarray:\n"
 PLUGIN_TEST_GROUPS = {
     test_plugin.GROUP_FILE,
     test_plugin.GROUP_STATIC,
@@ -1371,6 +1374,60 @@ REJECTED_PLUGINS: dict[str, tuple[str, dict[str, str], str]] = {
         {'        self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)\n': ""},
         "__init__() odrzuca delta",
     ),
+    "accepts_nan_param": (
+        TEMPLATE_KEY,
+        {
+            '        self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)\n': (
+                "        if delta < MIN_DELTA or delta > MAX_DELTA:\n"
+                '            raise ValueError("delta")\n'
+            )
+        },
+        "__init__() odrzuca delta",
+    ),
+    "skimage_io": (
+        TEMPLATE_KEY,
+        {"from typing import Any\n": "from typing import Any\n\nfrom skimage.io import imread\n"},
+        "Brak operacji dyskowych",
+    ),
+    "capacity_differs_from_declared": (
+        TEMPLATE_KEY,
+        {TEMPLATE_CAPACITY_HOOK: "    def effective_capacity_bits(self) -> int:\n        return BLOCK_COUNT // 2\n\n" + TEMPLATE_CAPACITY_HOOK},
+        "effective_capacity_bits() przy domyślnych params",
+    ),
+    "capacity_not_followed_by_extract": (
+        TEMPLATE_KEY,
+        {
+            "self.effective_capacity_bits()": "BLOCK_COUNT",
+            TEMPLATE_CAPACITY_HOOK: (
+                "    def effective_capacity_bits(self) -> int:\n"
+                "        return BLOCK_COUNT if self.delta == 15.0 else BLOCK_COUNT // 4\n\n"
+            ) + TEMPLATE_CAPACITY_HOOK,
+        },
+        "embed()/extract() zgodne z effective_capacity_bits() dla domyślnych i niestandardowych params",
+    ),
+    "capacity_overclaimed_for_custom_params": (
+        TEMPLATE_KEY,
+        {
+            "self.effective_capacity_bits()": "self._carried_bits()",
+            TEMPLATE_CAPACITY_HOOK: (
+                "    def effective_capacity_bits(self) -> int:\n"
+                "        return BLOCK_COUNT if self.delta == 15.0 else BLOCK_COUNT // 2\n\n"
+                "    def _carried_bits(self) -> int:\n"
+                "        return BLOCK_COUNT if self.delta == 15.0 else BLOCK_COUNT // 4\n\n"
+            ) + TEMPLATE_CAPACITY_HOOK,
+        },
+        "embed()/extract() zgodne z effective_capacity_bits()",
+    ),
+    "unmarked_extraction_divides_by_zero": (
+        TEMPLATE_KEY,
+        {
+            "        readable = min(expected_length, self.effective_capacity_bits())\n": (
+                "        readable = min(expected_length, self.effective_capacity_bits())\n"
+                "        _ = np.float64(0.0) / np.float64(0.0)\n"
+            )
+        },
+        "extract() obrazu nieznakowanego",
+    ),
 }
 
 
@@ -1384,6 +1441,267 @@ def test_plugin_test_rejects_contract_violation(
 
     assert not report.passed
     assert any(failed_check in check.name for check in report.checks if not check.passed), report.render()
+
+
+STATIC_SCAN_CASES: dict[str, tuple[str, bool]] = {
+    "skimage_io_imread": ("import skimage.io\nskimage.io.imread('x.png')\n", True),
+    "from_skimage_import_io": ("from skimage import io\nio.imread('x.png')\n", True),
+    "skimage_attribute_chain": ("import skimage\nskimage.io.imread('x.png')\n", True),
+    "scipy_io_alias": ("from scipy import io as sio\nsio.loadmat('x.mat')\n", True),
+    "torchvision_io": ("import torchvision.io\n", True),
+    "torch_hub": ("import torch\ntorch.hub.load('repo', 'model')\n", True),
+    "imageio": ("import imageio\n", True),
+    "numpy_load_imported_name": ("from numpy import load\nload('x.npy')\n", True),
+    "cv2_imwrite": ("import cv2\ncv2.imwrite('x.png', image)\n", True),
+    "ndarray_tofile": ("def dump(array):\n    array.tofile('x.bin')\n", True),
+    "self_save_and_load": (
+        "class WatermarkPlugin:\n"
+        "    def save(self):\n        return 1\n"
+        "    def load(self):\n        return 2\n"
+        "    def run(self):\n        return self.save() + self.load() + self._codec.load()\n",
+        False,
+    ),
+    "cls_load": ("class WatermarkPlugin:\n    @classmethod\n    def run(cls):\n        return cls.load()\n", False),
+    "module_function_named_save": ("def save(value):\n    return value\n\nsave(1)\n", False),
+    "computational_submodules": (
+        "import scipy.fft\nfrom skimage import filters\nscipy.fft.dct(image)\nfilters.gaussian(image)\n",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "flagged"), STATIC_SCAN_CASES.values(), ids=list(STATIC_SCAN_CASES))
+def test_static_scan_blocks_io_modules_and_allows_plugin_methods(source: str, flagged: bool) -> None:
+    findings = test_plugin.scan_source(ast.parse(source))
+
+    assert bool(findings.calls) is flagged, findings.calls
+    assert findings.imports == []
+
+
+@pytest.mark.parametrize("plugin_key", ["lsb", "dct", "dwt"])
+def test_capacity_check_probes_overridden_effective_capacity(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+    report = test_plugin.PluginTestReport(Path(info.path), plugin_key)
+
+    cover = test_plugin.unmarked_covers(info.config)[0]
+
+    test_plugin.check_capacity(report, info.config, info.plugin_class, ["A", "B"], cover)
+
+    assert report.passed, report.render()
+    assert "niestandardowych params" in report.checks[-1].name
+
+
+@pytest.mark.parametrize("plugin_key", ["dwt_dct", "dwt_svd"])
+def test_unmarked_extraction_check_follows_blindness(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+    report = test_plugin.PluginTestReport(Path(info.path), plugin_key)
+    covers = test_plugin.unmarked_covers(info.config)
+
+    test_plugin.check_unmarked_extraction(report, info.config, info.plugin_class, ["A", "B"], covers)
+
+    assert report.passed, report.render()
+    assert ("z innym nośnikiem" in report.checks[-1].name) is not info.is_blind
+    assert not np.array_equal(*covers)
+
+
+def test_is_builtin_plugin_only_for_files_in_plugin_subfolders(tmp_path: Path) -> None:
+    assert engine.is_builtin_plugin(PROJECT_ROOT / "plugins" / "classic" / "dct_plugin.py")
+    assert not engine.is_builtin_plugin(PLUGIN_TEMPLATE)
+    assert not engine.is_builtin_plugin(storage_mgr.plugins_dir(tmp_path) / "dct_plugin.py")
+    assert not engine.is_builtin_plugin(tmp_path / "plugins" / "classic" / "dct_plugin.py")
+
+
+@pytest.fixture(scope="module")
+def template_plugin() -> BasePlugin:
+    return contract_test.load_plugin_module(PLUGIN_TEMPLATE).WatermarkPlugin()
+
+
+@pytest.mark.parametrize(
+    "value", [True, np.bool_(False), math.nan, math.inf, -math.inf, "5", None, 0.5, 10.5, 2**1100]
+)
+def test_require_in_range_rejects_bool_non_finite_and_out_of_range(value: object) -> None:
+    with pytest.raises(ValueError):
+        BasePlugin._require_in_range("p", value, 1, 10)
+
+
+@pytest.mark.parametrize("value", [1, 10, 5.5, np.int64(3), np.float64(2.5)])
+def test_require_in_range_accepts_finite_numbers_in_closed_range(value: object) -> None:
+    BasePlugin._require_in_range("p", value, 1, 10)
+
+
+def test_require_choice_rejects_values_outside_choices() -> None:
+    BasePlugin._require_choice("wavelet", "db5", ("haar", "db5"))
+    for value in ("db4", None, True):
+        with pytest.raises(ValueError):
+            BasePlugin._require_choice("wavelet", value, ("haar", "db5"))
+
+
+@pytest.mark.parametrize(
+    ("image", "error"),
+    [
+        (np.zeros((512, 512)).tolist(), TypeError),
+        (np.zeros((512, 512), dtype=np.float64), ValueError),
+        (np.zeros((512, 512, 3), dtype=np.uint8), ValueError),
+        (np.zeros((256, 256), dtype=np.uint8), ValueError),
+    ],
+    ids=["list", "float64", "rgb-for-luminance-plugin", "256x256"],
+)
+def test_validate_image_raises_type_error_only_for_non_arrays(
+    template_plugin: BasePlugin, image: object, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        template_plugin._validate_image(image)
+
+
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        ([0, 1, 1], TypeError),
+        (np.array([0, 1, 1], dtype=np.int64), ValueError),
+        (np.zeros((2, 4), dtype=np.uint8), ValueError),
+        (np.array([0, 2], dtype=np.uint8), ValueError),
+    ],
+    ids=["list", "int64", "2d", "bit-2"],
+)
+def test_validate_payload_raises_type_error_only_for_non_arrays(
+    template_plugin: BasePlugin, payload: object, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        template_plugin._validate_payload(payload)
+
+
+def test_validate_payload_returns_copy(template_plugin: BasePlugin) -> None:
+    payload = np.array([0, 1, 1, 0], dtype=np.uint8)
+
+    bits = template_plugin._validate_payload(payload)
+    bits[:] = 1
+
+    assert payload.tolist() == [0, 1, 1, 0]
+
+
+def test_validate_image_shape_follows_declared_colorspace(tmp_path: Path) -> None:
+    rgb_copy = _user_plugin_file(tmp_path, "rgb_qim", {'"supported_colorspaces": ["Grayscale"]': '"supported_colorspaces": ["RGB"]'})
+    plugin = contract_test.load_plugin_module(rgb_copy).WatermarkPlugin()
+
+    plugin._validate_image(np.zeros((512, 512, 3), dtype=np.uint8))
+    with pytest.raises(ValueError):
+        plugin._validate_image(np.zeros((512, 512), dtype=np.uint8))
+
+
+CLASSIC_PLUGIN_KEYS: tuple[str, ...] = ("lsb", "dct", "dwt", "dwt_dct", "dwt_svd")
+BASE_VALIDATION_HELPERS: frozenset[str] = frozenset(
+    {"_validate_image", "_validate_payload", "_require_in_range", "_require_choice"}
+)
+
+
+@pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
+def test_classic_plugins_inherit_base_validation_helpers(plugin_key: str) -> None:
+    plugin_class = engine.get_plugin(plugin_key).plugin_class
+
+    assert not BASE_VALIDATION_HELPERS & set(vars(plugin_class))
+
+
+@pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
+@pytest.mark.parametrize(
+    ("image", "payload", "error"),
+    [
+        (np.zeros((512, 512)).tolist(), None, TypeError),
+        (np.zeros((512, 512), dtype=np.float64), None, ValueError),
+        (np.zeros((512, 512, 3), dtype=np.uint8), None, ValueError),
+        (None, [0, 1, 1], TypeError),
+        (None, np.array([0, 1, 1], dtype=np.int64), ValueError),
+        (None, np.zeros((2, 4), dtype=np.uint8), ValueError),
+        (None, np.array([0, 2], dtype=np.uint8), ValueError),
+    ],
+    ids=["image-list", "image-float64", "image-rgb", "payload-list", "payload-int64", "payload-2d", "payload-bit-2"],
+)
+def test_classic_plugins_embed_raise_unified_errors(
+    plugin_key: str, image: object, payload: object, error: type[Exception]
+) -> None:
+    plugin = engine.get_plugin(plugin_key).plugin_class()
+    cover = _random_image((512, 512)) if image is None else image
+    bits = np.array([0, 1, 1, 0], dtype=np.uint8) if payload is None else payload
+
+    with pytest.raises(error):
+        plugin.embed(cover, bits)
+
+
+@pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
+def test_classic_plugins_extract_raise_unified_errors(plugin_key: str) -> None:
+    plugin = engine.get_plugin(plugin_key).plugin_class()
+    reference = _random_image((512, 512))
+
+    with pytest.raises(TypeError):
+        plugin.extract(reference.tolist(), 8, reference)
+    with pytest.raises(ValueError):
+        plugin.extract(reference.astype(np.float64), 8, reference)
+
+
+def test_non_blind_classic_plugin_validates_reference_image() -> None:
+    plugin = engine.get_plugin("dwt_dct").plugin_class()
+    image = _random_image((512, 512))
+
+    with pytest.raises(TypeError, match="reference_image"):
+        plugin.extract(image, 8, image.tolist())
+    with pytest.raises(ValueError, match="reference_image"):
+        plugin.extract(image, 8, image.astype(np.float64))
+
+
+def _out_of_range_values(spec: dict[str, Any]) -> list[Any]:
+    if spec["type"] == "int":
+        return [spec["min"] - 1, spec["max"] + 1, True]
+    return [float(np.nextafter(spec["min"], -math.inf)), float(np.nextafter(spec["max"], math.inf)), math.nan, True]
+
+
+@pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
+def test_classic_plugin_init_bounds_are_declared_params(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+    ranged = {name: spec for name, spec in info.config["params"].items() if "min" in spec}
+
+    assert ranged
+    for name, spec in ranged.items():
+        info.plugin_class(**{name: spec["min"]})
+        info.plugin_class(**{name: spec["max"]})
+        for value in _out_of_range_values(spec):
+            with pytest.raises(ValueError, match=name):
+                info.plugin_class(**{name: value})
+
+
+@pytest.mark.parametrize("plugin_key", ["dwt", "dwt_dct"])
+def test_classic_plugin_init_choices_are_declared_params(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+    chosen = {name: spec for name, spec in info.config["params"].items() if "choices" in spec}
+
+    assert chosen
+    for name, spec in chosen.items():
+        for value in spec["choices"]:
+            info.plugin_class(**{name: value})
+        with pytest.raises(ValueError, match=name):
+            info.plugin_class(**{name: "unknown"})
+
+
+def test_dwt_svd_quantization_raises_nodes_below_second_singular_value_by_delta() -> None:
+    plugin = engine.get_plugin("dwt_svd").plugin_class(delta=52.0)
+    largest = np.array([0.0, 5.0, 5.0, 30.0, 60.0])
+    second = np.array([0.0, 3.0, 3.0, 29.0, 10.0])
+    bits = np.array([0, 0, 1, 1, 0], dtype=np.uint8)
+
+    quantized = plugin._quantize_largest(largest, second, bits)
+
+    assert quantized.tolist() == [0.0, 52.0, 26.0, 78.0, 52.0]
+    assert (quantized >= second).all()
+    assert plugin._decode_largest(quantized).tolist() == bits.tolist()
+
+
+def test_dwt_svd_leaves_zero_blocks_unchanged_for_bit_zero() -> None:
+    plugin = engine.get_plugin("dwt_svd").plugin_class()
+    black = np.zeros((512, 512), dtype=np.uint8)
+    zeros = np.zeros(1024, dtype=np.uint8)
+    ones = np.ones(1024, dtype=np.uint8)
+
+    assert np.array_equal(plugin.embed(black, zeros), black)
+    assert np.array_equal(plugin.extract(black, 1024), zeros)
+    assert np.array_equal(plugin.extract(plugin.embed(black, ones), 1024), ones)
 
 
 def test_install_plugin_accepts_template_and_engine_runs_it_from_session(tmp_path: Path) -> None:

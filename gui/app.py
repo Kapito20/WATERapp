@@ -201,7 +201,11 @@ def main() -> None:
 
     marker_column, help_column = st.columns([5, 1], vertical_alignment="center")
     marker = marker_column.empty()
-    with help_column.popover("Pomoc", icon=":material/help:"):
+    with (
+        help_column,
+        st.container(horizontal=True, horizontal_alignment="right"),
+        st.popover("Pomoc", icon=":material/help:"),
+    ):
         render_help(current_tab)
 
     ui.persist_configuration(current_tab.title)
