@@ -18,7 +18,9 @@ Koszt czasowy liczony jest z wierszy ``attack = none``: każde osadzenie występ
 dokładnie raz, a w wierszach z atakiem ten sam czas ``embed()`` jest powtórzony. Wąsy wykresów
 obejmują zakres min–max po obrazach: BER nie schodzi poniżej 0, więc wąsy ±σ wychodziłyby
 poza dziedzinę metryki. Wyjątkiem jest kompromis niewidoczność–odporność: wąsy to 95% CI
-po obrazach, a BER jest równo ważony po kategoriach ataków (decyzja użytkownika 2026-11-25).
+po obrazach, a BER jest równo ważony po kategoriach ataków (decyzja użytkownika 2026-11-25)
+osobno w każdej rodzinie ataków (``attack_mgr.attack_family``, etap 10.2): kolumny bez przedrostka
+obejmują wyłącznie ataki klasyczne, kolumny ``dl_`` – ataki DL.
 """
 
 import functools
@@ -105,6 +107,21 @@ ATTACK_MAX_SUFFIX: str = "_attack_max"
 ATTACK_SPREAD_SUFFIXES: tuple[str, ...] = (ATTACK_STD_SUFFIX, ATTACK_MIN_SUFFIX, ATTACK_MAX_SUFFIX)
 """Rozrzut średnich kategorii ataków w tabeli kompromisu (odchylenie, najlepsza i najgorsza kategoria)."""
 ATTACK_COUNT_COLUMN: str = "n_attacks"
+FAMILIES: tuple[str, ...] = (attack_mgr.FAMILY_CLASSICAL, attack_mgr.FAMILY_DL)
+FAMILY_LABELS: Mapping[str, str] = MappingProxyType({attack_mgr.FAMILY_CLASSICAL: "ataki klasyczne", attack_mgr.FAMILY_DL: "ataki DL"})
+DL_COLUMN_PREFIX: str = "dl_"
+FAMILY_COLUMN_PREFIXES: Mapping[str, str] = MappingProxyType({attack_mgr.FAMILY_CLASSICAL: "", attack_mgr.FAMILY_DL: DL_COLUMN_PREFIX})
+"""Przedrostek kolumn agregatu rodziny ataków (tabela kompromisu, zestawienie sesji). Kolumny ataków klasycznych
+zachowują nazwy i definicję sprzed rodziny DL, więc ich wyniki są porównywalne z sesjami bez ataków DL."""
+FAMILY_COLUMN: str = "family"
+FAMILY_LABEL_COLUMN: str = "family_label"
+FAMILY_PLOT_STYLES: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {
+        attack_mgr.FAMILY_CLASSICAL: MappingProxyType({"marker": "o", "linestyle": "-"}),
+        attack_mgr.FAMILY_DL: MappingProxyType({"marker": "s", "linestyle": "--"}),
+    }
+)
+"""Znacznik i linia serii rodziny ataków na wykresie kompromisu w PDF (kolor – wtyczka)."""
 SERIES_COLUMNS: tuple[str, ...] = ("plugin", "params", "profile", "payload")
 """Kolumny grupujące bez ataku: wariant wtyczki w sesji (profil i ładunek są stałe w sesji)."""
 MISSING_VALUE: str = "—"
@@ -120,16 +137,22 @@ COMPARISON_KEY_COLUMNS: tuple[str, ...] = ("plugin", "params")
 FIRST_SUFFIX: str = "_1"
 SECOND_SUFFIX: str = "_2"
 DELTA_SUFFIX: str = "_delta"
-COMPARISON_OVERVIEW_METRICS: tuple[str, ...] = ("capacity_bits", "bpp", "psnr_mean", "ber_mean")
+COMPARISON_OVERVIEW_METRICS: tuple[str, ...] = ("capacity_bits", "bpp", "psnr_mean", "ber_mean", f"{DL_COLUMN_PREFIX}ber_mean")
 COMPARISON_INTERVAL_METRICS: tuple[str, ...] = ("psnr", "ber")
 COMPARISON_ATTACK_METRICS: tuple[str, ...] = ("ber_mean", "ncc_mean")
 COMPARISON_DECIMALS: Mapping[str, int] = MappingProxyType(
-    {"capacity_bits": 0, "bpp": METRIC_DECIMALS["bpp"], **{f"{metric}{MEAN_SUFFIX}": METRIC_DECIMALS[metric] for metric in ("psnr", "ber", "ncc")}}
+    {
+        "capacity_bits": 0,
+        "bpp": METRIC_DECIMALS["bpp"],
+        **{f"{metric}{MEAN_SUFFIX}": METRIC_DECIMALS[metric] for metric in ("psnr", "ber", "ncc")},
+        f"{DL_COLUMN_PREFIX}ber{MEAN_SUFFIX}": METRIC_DECIMALS["ber"],
+    }
 )
 COMPARISON_LEGEND: str = (
     "W komórkach: sesja 1 → sesja 2 i w drugiej linii Δ = sesja 2 − sesja 1; „—” bez linii Δ – wariant albo atak tylko w jednej sesji. "
-    "psnr_mean – PSNR osadzenia (none); ber_mean w tabeli algorytmów – BER po atakach równo ważony po kategoriach ataków "
-    "(jak na wykresie kompromisu), w tabeli ataków – średni BER wariantu ataku; n – liczba obrazów."
+    "psnr_mean – PSNR osadzenia (none); ber_mean w tabeli algorytmów – BER po atakach klasycznych równo ważony po kategoriach "
+    "ataków (jak na wykresie kompromisu), dl_ber_mean – to samo dla ataków DL (kolumna tylko przy atakach DL w którejś sesji), "
+    "w tabeli ataków – średni BER wariantu ataku; n – liczba obrazów."
 )
 TITLE_COMPARISON: str = "Zestawienie sesji"
 
@@ -422,8 +445,9 @@ def scenario_table(results: pd.DataFrame, scenario: Scenario, workspace: Path = 
     odchylenie próbkowe (``_std``), minimum (``_min``), maksimum (``_max``) i liczebność
     ``n``. Przebiegi parametru mają kolumnę ``value``; macierz średniego BER –
     ``passed_share`` (udział ``passed = tak``). Kompromis grupuje po wariancie wtyczki
-    (``SERIES_COLUMNS``): PSNR z wierszy ``none``, BER ze wszystkich wierszy z atakiem
-    (``n`` – ich liczba). Macierz znaków odzyskanych to wiersze ``results.csv`` bez
+    (``SERIES_COLUMNS``): PSNR z wierszy ``none``, BER równo ważony po kategoriach ataków
+    osobno dla ataków klasycznych (kolumny bez przedrostka) i DL (``dl_``; postać długa –
+    ``tradeoff_families``). Macierz znaków odzyskanych to wiersze ``results.csv`` bez
     grupowania (kolumna ``image``, BER i NCC wiersza).
 
     Raises:
@@ -547,11 +571,55 @@ def confidence_whiskers(table: pd.DataFrame, metric: str) -> tuple[pd.Series, pd
 
 
 def metric_of_column(column: str) -> str:
-    """Metryka kolumny tabeli scenariusza (``ber_ci_low`` → ``ber``, ``ber_attack_std`` → ``ber``); inna kolumna – bez zmian."""
+    """Metryka kolumny tabeli scenariusza (``ber_ci_low`` → ``ber``, ``ber_attack_std`` → ``ber``, ``dl_ber_mean`` → ``ber``);
+    inna kolumna – bez zmian (poza przedrostkiem rodziny DL)."""
+    unprefixed = column.removeprefix(DL_COLUMN_PREFIX)
     for suffix in (*ATTACK_SPREAD_SUFFIXES, *STATISTIC_SUFFIXES):
-        if column.endswith(suffix):
-            return column.removesuffix(suffix)
-    return column
+        if unprefixed.endswith(suffix):
+            return unprefixed.removesuffix(suffix)
+    return unprefixed
+
+
+def tradeoff_families(table: pd.DataFrame) -> pd.DataFrame:
+    """Tabela kompromisu w postaci długiej: wiersz na wariant wtyczki × rodzinę ataków z co najmniej jedną kategorią.
+
+    Kolumny agregatu rodziny DL (``dl_…``) przyjmują nazwy kolumn rodziny klasycznej, więc wykres i dymek
+    czytają jedną parę kolumn ``<metryka>_mean``, ``n_attacks``; pozostałe kolumny (PSNR osadzenia, etykiety)
+    są wspólne. ``family`` – rodzina (``attack_mgr.FAMILY_*``), ``family_label`` – jej opis. Rodziny
+    w kolejności ``FAMILIES``.
+    """
+    robustness_metric = SCENARIO_METRICS[SCENARIO_TRADEOFF][1]
+    columns = _family_columns(robustness_metric)
+    family_columns = {family: _prefixed(columns, family) for family in FAMILIES}
+    parts = []
+    for family in FAMILIES:
+        others = [column for other in FAMILIES if other != family for column in family_columns[other] if column in table.columns]
+        part = table.drop(columns=others).rename(columns=dict(zip(family_columns[family], columns, strict=True)))
+        parts.append(
+            part[pd.to_numeric(part[ATTACK_COUNT_COLUMN]) > 0].assign(
+                **{FAMILY_COLUMN: family, FAMILY_LABEL_COLUMN: FAMILY_LABELS[family]}
+            )
+        )
+    return pd.concat(parts, ignore_index=True)[list(parts[0].columns)]
+
+
+def family_series_label(name: str, family: str) -> str:
+    """Etykieta serii algorytmu w rodzinie ataków (wykres kompromisu): „LSB · ataki klasyczne”, „LSB · ataki DL”."""
+    return f"{name} · {FAMILY_LABELS[family]}"
+
+
+def family_category_chips(families: pd.DataFrame) -> list[str]:
+    """Chipy liczby kategorii ataków każdej rodziny obecnej w ``tradeoff_families``: „kategorie (ataki DL) = 2”."""
+    return [
+        f"kategorie ({FAMILY_LABELS[family]}) = {format_count_range(rows[ATTACK_COUNT_COLUMN])}"
+        for family, rows in families.groupby(FAMILY_COLUMN, sort=False)
+    ]
+
+
+def format_count_range(counts: pd.Series) -> str:
+    """Liczebność chipu: jedna wartość albo zakres „min–max”."""
+    low, high = int(counts.min()), int(counts.max())
+    return f"{low}" if low == high else f"{low}–{high}"
 
 
 def enlarge_logo(logo: np.ndarray, size: int) -> np.ndarray:
@@ -636,6 +704,9 @@ def compare_sessions(first: pd.DataFrame, second: pd.DataFrame, workspace: Path 
 def format_comparison(table: pd.DataFrame, measures: Sequence[str], line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
     """Tabela zestawienia jako tekst (CLI i GUI): kolumny kluczy, ``n`` i miary w postaci „sesja 1 → sesja 2” + „Δ …”.
 
+    Miara rodziny ataków DL (przedrostek ``dl_``) bez wartości w obu sesjach jest pomijana, więc zestawienie
+    sesji bez ataków DL ma te same kolumny co przed wprowadzeniem rodziny DL.
+
     Args:
         table: ``SessionComparison.overview`` albo ``SessionComparison.attacks``.
         measures: Miary tabeli (``COMPARISON_OVERVIEW_METRICS`` albo ``COMPARISON_ATTACK_METRICS``).
@@ -648,6 +719,10 @@ def format_comparison(table: pd.DataFrame, measures: Sequence[str], line_separat
         for first, second in zip(table[f"{SUMMARY_COUNT_COLUMN}{FIRST_SUFFIX}"], table[f"{SUMMARY_COUNT_COLUMN}{SECOND_SUFFIX}"])
     ]
     for measure in measures:
+        if measure.startswith(DL_COLUMN_PREFIX) and not any(
+            has_values(table, f"{measure}{suffix}") for suffix in (FIRST_SUFFIX, SECOND_SUFFIX)
+        ):
+            continue
         decimals = COMPARISON_DECIMALS[measure]
         cells = zip(table[f"{measure}{FIRST_SUFFIX}"], table[f"{measure}{SECOND_SUFFIX}"], table[f"{measure}{DELTA_SUFFIX}"])
         text[measure] = [
@@ -949,30 +1024,74 @@ def _degradation_table(results: pd.DataFrame, scenario: Scenario, workspace: Pat
 
 
 def _tradeoff_table(results: pd.DataFrame, scenario: Scenario, workspace: Path) -> pd.DataFrame:
-    """PSNR osadzenia (wiersze ``none``) i BER po atakach równo ważony po kategoriach ataków.
+    """PSNR osadzenia (wiersze ``none``) i BER po atakach równo ważony po kategoriach ataków w obrębie rodziny.
 
-    Jeden wiersz na wariant wtyczki (``SERIES_COLUMNS``). Kolumny PSNR to statystyki po obrazach
-    wierszy ``none``, kolumny BER – ``_equal_weight_robustness``: ``n`` to liczba obrazów,
-    ``n_attacks`` – liczba kategorii ataków.
+    Jeden wiersz na wariant wtyczki (``SERIES_COLUMNS``) z wierszami ``none`` i wierszami co najmniej jednej
+    rodziny ataków. Kolumny PSNR to statystyki po obrazach wierszy ``none``, kolumny BER –
+    ``_family_robustness``: bez przedrostka – ataki klasyczne, ``dl_`` – ataki DL; ``n`` to liczba obrazów,
+    ``n_attacks`` – liczba kategorii ataków rodziny (0 – rodzina nieobecna, statystyki ``NaN``).
     """
     quality_metric, robustness_metric = scenario.metrics
     columns = [
         *SERIES_COLUMNS,
         PLUGIN_LABEL_COLUMN,
-        *_metric_columns(scenario.metrics),
-        *_attack_spread_columns(robustness_metric),
-        SUMMARY_COUNT_COLUMN,
-        ATTACK_COUNT_COLUMN,
+        *_metric_columns((quality_metric,)),
+        *(column for family in FAMILIES for column in _prefixed(_family_columns(robustness_metric), family)),
     ]
     baseline = results[results["attack"] == NO_ATTACK]
     attacked = results[results["attack"] != NO_ATTACK]
     if baseline.empty or attacked.empty:
         return pd.DataFrame(columns=columns)
     quality = metrics.summarize_results(baseline, SCENARIO_STATISTICS)[[*SERIES_COLUMNS, *_metric_columns((quality_metric,))]]
-    table = quality.merge(_equal_weight_robustness(attacked, robustness_metric), on=list(SERIES_COLUMNS), how="inner")
+    table = quality.merge(_family_robustness(attacked, robustness_metric), on=list(SERIES_COLUMNS), how="inner")
+    if table.empty:
+        return pd.DataFrame(columns=columns)
     labels = _plugin_labels(results, workspace)
     table[PLUGIN_LABEL_COLUMN] = [labels[(plugin, params)] for plugin, params in zip(table["plugin"], table["params"])]
     return _sorted(table, ("plugin", "params"), workspace)[columns]
+
+
+def _family_robustness(attacked: pd.DataFrame, metric: str) -> pd.DataFrame:
+    """``_equal_weight_robustness`` osobno w każdej rodzinie ataków (``attack_mgr.attack_family``; etap 10.2).
+
+    Wiersz na wariant wtyczki z wierszami co najmniej jednej rodziny. Kolumny ataków klasycznych mają nazwy
+    bez przedrostka (definicja sprzed rodziny DL, wynik równy sesji bez wierszy DL), kolumny ataków DL –
+    przedrostek ``dl_``. Rodzina bez wierszy wariantu ma statystyki ``NaN`` i liczebności 0. Uzasadnienie
+    rozdzielenia: WAVES (An i in., 2024) raportuje rodziny ataków oddzielnie, a jedna średnia z silnymi
+    atakami DL zmieniałaby ranking metod zależnie od składu sesji. Nazwa spoza rejestru ataków (sesja
+    z innym zestawem ataków) nie należy do żadnej rodziny: zostaje w scenariuszach pojedynczych ataków,
+    ale nie wchodzi do agregatów rodzin.
+    """
+    families = attacked["attack"].map(_attack_family)
+    columns = _family_columns(metric)
+    keys = list(SERIES_COLUMNS)
+    table = pd.DataFrame(columns=keys)
+    for family in FAMILIES:
+        rows = attacked[families == family]
+        if rows.empty:
+            continue
+        part = _equal_weight_robustness(rows, metric).rename(columns=dict(zip(columns, _prefixed(columns, family), strict=True)))
+        table = part if table.empty else table.merge(part, on=keys, how="outer")
+    table = table.reindex(columns=[*keys, *(column for family in FAMILIES for column in _prefixed(columns, family))])
+    counts = [column for family in FAMILIES for column in _prefixed([SUMMARY_COUNT_COLUMN, ATTACK_COUNT_COLUMN], family)]
+    table[counts] = table[counts].fillna(0).astype(int)
+    return table
+
+
+def _attack_family(attack: str) -> str | None:
+    try:
+        return attack_mgr.attack_family(attack)
+    except KeyError:
+        return None
+
+
+def _family_columns(metric: str) -> list[str]:
+    """Kolumny agregatu rodziny ataków (``_equal_weight_robustness``) w nazwach rodziny klasycznej."""
+    return [*_metric_columns((metric,)), *_attack_spread_columns(metric), SUMMARY_COUNT_COLUMN, ATTACK_COUNT_COLUMN]
+
+
+def _prefixed(columns: Sequence[str], family: str) -> list[str]:
+    return [f"{FAMILY_COLUMN_PREFIXES[family]}{column}" for column in columns]
 
 
 def _equal_weight_robustness(attacked: pd.DataFrame, metric: str) -> pd.DataFrame:
@@ -1136,19 +1255,21 @@ def _whisker_lengths(table: pd.DataFrame, metric: str, low_suffix: str, high_suf
 
 
 def _comparison_overview(results: pd.DataFrame) -> pd.DataFrame:
-    """Wiersz zestawienia na wariant wtyczki jednej sesji: pojemność, PSNR osadzenia i BER kompromisu z 95% CI."""
+    """Wiersz zestawienia na wariant wtyczki jednej sesji: pojemność, PSNR osadzenia i BER kompromisu z 95% CI
+    osobno dla ataków klasycznych (``ber_…``) i DL (``dl_ber_…``)."""
     keys = list(COMPARISON_KEY_COLUMNS)
     grouped = results.groupby(keys, sort=False)
     overview = grouped[["capacity_bits", "bpp"]].first()
     overview[SUMMARY_COUNT_COLUMN] = grouped[IMAGE_COLUMN].nunique()
     quality_metric, robustness_metric = COMPARISON_INTERVAL_METRICS
+    robustness_columns = [column for family in FAMILIES for column in _prefixed(_interval_columns(robustness_metric), family)]
     baseline = results[results["attack"] == NO_ATTACK]
     attacked = results[results["attack"] != NO_ATTACK]
     if not baseline.empty:
         overview = overview.join(metrics.summarize_results(baseline).set_index(keys)[_interval_columns(quality_metric)])
     if not attacked.empty:
-        overview = overview.join(_equal_weight_robustness(attacked, robustness_metric).set_index(keys)[_interval_columns(robustness_metric)])
-    for column in (*_interval_columns(quality_metric), *_interval_columns(robustness_metric)):
+        overview = overview.join(_family_robustness(attacked, robustness_metric).set_index(keys)[robustness_columns])
+    for column in (*_interval_columns(quality_metric), *robustness_columns):
         if column not in overview.columns:
             overview[column] = math.nan
     return overview.reset_index()
@@ -1638,9 +1759,11 @@ def _scenario_chips(scenario: Scenario, table: pd.DataFrame, workspace: Path) ->
         chips.append(f"Obraz: {layout.image}")
         if layout.hidden:
             chips.append(layout.hidden)
+    elif scenario.kind == SCENARIO_TRADEOFF and not table.empty:
+        families = tradeoff_families(table)
+        chips.extend([f"n = {format_count_range(families[SUMMARY_COUNT_COLUMN])}", *family_category_chips(families)])
     elif SUMMARY_COUNT_COLUMN in table.columns and not table.empty:
-        counts = table[SUMMARY_COUNT_COLUMN].astype(int)
-        chips.append(f"n = {counts.min()}" if counts.min() == counts.max() else f"n = {counts.min()}–{counts.max()}")
+        chips.append(f"n = {format_count_range(table[SUMMARY_COUNT_COLUMN])}")
     return " · ".join(chips)
 
 
@@ -1748,23 +1871,28 @@ def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario, w
 
 
 def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
-    """BER po atakach (równe ważenie kategorii) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach; warianty wtyczki połączone linią."""
+    """BER po atakach (równe ważenie kategorii w obrębie rodziny) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach.
+
+    Seria na wtyczkę × rodzinę ataków (``tradeoff_families``): kolor – wtyczka, znacznik i linia – rodzina
+    (``FAMILY_PLOT_STYLES``); warianty wtyczki w obrębie rodziny połączone linią.
+    """
     quality_metric, robustness_metric = scenario.metrics
     axis = figure.subplots()
-    for plugin, points in table.groupby("plugin", sort=False):
+    for (family, plugin), points in tradeoff_families(table).groupby([FAMILY_COLUMN, "plugin"], sort=False):
         ordered = points.sort_values(f"{quality_metric}{MEAN_SUFFIX}")
         x_values = ordered[f"{quality_metric}{MEAN_SUFFIX}"]
         y_values = ordered[f"{robustness_metric}{MEAN_SUFFIX}"]
+        style = FAMILY_PLOT_STYLES[str(family)]
         axis.errorbar(
             x_values,
             y_values,
             xerr=_confidence_err(ordered, quality_metric),
             yerr=_confidence_err(ordered, robustness_metric),
             color=plugin_color(str(plugin), workspace),
-            marker="o",
-            linestyle="-" if len(ordered) > 1 else "none",
+            marker=style["marker"],
+            linestyle=style["linestyle"] if len(ordered) > 1 else "none",
             capsize=3,
-            label=plugin_name(str(plugin), workspace),
+            label=family_series_label(plugin_name(str(plugin), workspace), str(family)),
         )
         if len(ordered) > 1:
             for label, x_value, y_value in zip(ordered[PLUGIN_LABEL_COLUMN], x_values, y_values):

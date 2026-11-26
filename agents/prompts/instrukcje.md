@@ -194,7 +194,7 @@ D2. Scrambling ładunku.
 D3. HiDDeN. [wykonane]
  Przeczytaj plugin.md §4.6 i aplikacja.md §2 D3. Utwórz plugins/deep_learning/hidden_plugin.py (domyślne wagi Meta hidden_replicate.pth, wariant własny hidden64.pt) oraz minimalny training/train_hidden.py. Weryfikacja: test.py --profile A dla wtyczki z oboma checkpointami. Wyniki raportuj osobno od metod klasycznych.
 D4. Opracowanie ataku adwersarialnego (szczegóły: `audyt_poprawki.md` §D4 oraz `aplikacja.md` §D4).
- 1) Zatwierdzenie ścieżki optymalizacji (rekomendowane różniczkowalne odpowiedniki ekstraktorów), składu wyroczni, kluczy treningowych, architektury generatora, funkcji straty oraz rozłącznego podziału zbioru danych trening vs test (`audyt_poprawki.md` §D4 – etap `D4.1`).
+ 1) Zatwierdzenie ścieżki optymalizacji (rekomendowane różniczkowalne odpowiedniki ekstraktorów), składu wyroczni, kluczy treningowych, architektury generatora, funkcji straty oraz rozłącznego podziału zbioru danych trening vs test (`audyt_poprawki.md` §D4 – etap `D4.1`). [wykonane]
  2) Różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni z testem zgodności bitów ≥ 99% względem `plugin.extract()` (`audyt_poprawki.md` §D4 – etap `D4.2`).
  3) Implementacja środowiska treningowego `training/adversarial_env.py` w RAM z ewaluacją prawdziwymi wtyczkami (`audyt_poprawki.md` §D4 – etap `D4.3`).
  4) Trening, kalibracja wag straty i budżetu perturbacji na zbiorze rozłącznym ze zbiorem testowym `E.3`, ocena przewagi nad szumem o równym PSNR i transferu oraz zapis wag z SHA-256 (`audyt_poprawki.md` §D4 – etap `D4.4`).

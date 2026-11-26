@@ -278,6 +278,97 @@ def test_tradeoff_mean_is_not_dominated_by_many_variants_of_one_attack() -> None
     assert lsb["n"] == len(IMAGES)
 
 
+DL_ATTACK_VARIANTS: list[tuple[str, list[dict[str, Any]], float]] = [
+    ("dl_regen", [{"quality": 1}], 0.45),
+    ("dl_regen", [{"quality": 6}], 0.15),
+    ("jpeg+dl_regen", [{"quality": 50}, {"quality": 3}], 0.35),
+]
+
+
+def _with_dl_rows(results: pd.DataFrame) -> pd.DataFrame:
+    """Sesja ``results`` uzupełniona o ataki DL: dwa warianty ``dl_regen`` i kaskadę mieszaną ``jpeg+dl_regen``."""
+    rows = [
+        _result_row(image_index, plugin, params, offset, attack, attack_params, level)
+        for image_index in range(len(IMAGES))
+        for plugin, params, offset in PLUGIN_VARIANTS
+        for attack, attack_params, level in DL_ATTACK_VARIANTS
+    ]
+    return pd.concat([results, pd.DataFrame(rows, columns=list(storage_mgr.RESULT_COLUMNS))], ignore_index=True)
+
+
+def _classical_columns(table: pd.DataFrame) -> list[str]:
+    return [column for column in table.columns if not column.startswith(report_mgr.DL_COLUMN_PREFIX)]
+
+
+def test_tradeoff_classical_aggregate_equals_session_without_dl_rows(results: pd.DataFrame) -> None:
+    with_dl = _with_dl_rows(results)
+    scenario = _scenario(with_dl, report_mgr.SCENARIO_TRADEOFF)
+
+    table = report_mgr.scenario_table(with_dl, scenario)
+    classical_only = report_mgr.scenario_table(results, scenario)
+
+    pd.testing.assert_frame_equal(table[_classical_columns(classical_only)], classical_only[_classical_columns(classical_only)])
+    assert (classical_only[f"{report_mgr.DL_COLUMN_PREFIX}{report_mgr.ATTACK_COUNT_COLUMN}"] == 0).all()
+    assert classical_only[f"{report_mgr.DL_COLUMN_PREFIX}ber_mean"].isna().all()
+    assert _row(table, plugin="lsb")[report_mgr.ATTACK_COUNT_COLUMN] == len(_category_levels())
+
+
+def test_tradeoff_dl_family_has_own_columns_and_takes_mixed_cascade(results: pd.DataFrame) -> None:
+    with_dl = _with_dl_rows(results)
+
+    lsb = _row(report_mgr.scenario_table(with_dl, _scenario(with_dl, report_mgr.SCENARIO_TRADEOFF)), plugin="lsb")
+
+    mean_image_offset = 0.01
+    category_means = [np.mean([0.45, 0.15]) + mean_image_offset, 0.35 + mean_image_offset]
+    image_scores = [np.mean([np.mean([0.45, 0.15]), 0.35]) + 0.02 * index for index in range(len(IMAGES))]
+    assert lsb["dl_ber_mean"] == pytest.approx(np.mean(category_means))
+    assert lsb["dl_n_attacks"] == 2
+    assert lsb["dl_n"] == len(IMAGES)
+    assert (lsb["dl_ber_attack_min"], lsb["dl_ber_attack_max"]) == pytest.approx((min(category_means), max(category_means)))
+    assert lsb["dl_ber_std"] == pytest.approx(np.std(image_scores, ddof=1))
+    assert lsb["dl_ber_ci_low"] < lsb["dl_ber_mean"] < lsb["dl_ber_ci_high"]
+    assert report_mgr.metric_of_column("dl_ber_attack_std") == "ber"
+
+
+def test_tradeoff_families_give_one_row_per_variant_and_present_family(results: pd.DataFrame) -> None:
+    with_dl = _with_dl_rows(results)
+    table = report_mgr.scenario_table(with_dl, _scenario(with_dl, report_mgr.SCENARIO_TRADEOFF))
+
+    families = report_mgr.tradeoff_families(table)
+    classical_only = report_mgr.tradeoff_families(report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_TRADEOFF)))
+
+    assert list(families[report_mgr.FAMILY_COLUMN]) == ["classical"] * len(PLUGIN_VARIANTS) + ["dl"] * len(PLUGIN_VARIANTS)
+    dl_lsb = _row(families, plugin="lsb", family="dl")
+    assert dl_lsb["ber_mean"] == pytest.approx(_row(table, plugin="lsb")["dl_ber_mean"])
+    assert dl_lsb[report_mgr.ATTACK_COUNT_COLUMN] == 2 and dl_lsb[report_mgr.FAMILY_LABEL_COLUMN] == "ataki DL"
+    assert dl_lsb["psnr_mean"] == pytest.approx(_row(table, plugin="lsb")["psnr_mean"])
+    assert not [column for column in families.columns if column.startswith(report_mgr.DL_COLUMN_PREFIX)]
+    assert report_mgr.family_category_chips(families) == ["kategorie (ataki klasyczne) = 3", "kategorie (ataki DL) = 2"]
+    assert set(classical_only[report_mgr.FAMILY_COLUMN]) == {"classical"}
+    assert report_mgr.family_series_label("LSB", "dl") == "LSB · ataki DL"
+
+
+def test_dl_only_session_has_tradeoff_with_dl_family_only(results: pd.DataFrame) -> None:
+    dl_only = _with_dl_rows(results[results["attack"] == metrics.NO_ATTACK])
+
+    table = report_mgr.scenario_table(dl_only, _scenario(dl_only, report_mgr.SCENARIO_TRADEOFF))
+
+    assert len(table) == len(PLUGIN_VARIANTS)
+    assert (table[report_mgr.ATTACK_COUNT_COLUMN] == 0).all() and table["ber_mean"].isna().all()
+    assert set(report_mgr.tradeoff_families(table)[report_mgr.FAMILY_COLUMN]) == {"dl"}
+
+
+def test_unknown_attack_name_stays_outside_family_aggregates(results: pd.DataFrame) -> None:
+    unknown = results[results["attack"] == "gaussian_noise"].assign(attack="atak_spoza_rejestru", ber=0.5)
+    extended = pd.concat([results, unknown], ignore_index=True)
+    scenario = _scenario(extended, report_mgr.SCENARIO_TRADEOFF)
+
+    table = report_mgr.scenario_table(extended, scenario)
+
+    pd.testing.assert_frame_equal(table, report_mgr.scenario_table(results, scenario))
+    assert "atak_spoza_rejestru" in {scenario.attack for scenario in report_mgr.detect_scenarios(extended)}
+
+
 def test_cascade_label_joins_steps(results: pd.DataFrame) -> None:
     table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_ROBUSTNESS, attack="jpeg+gaussian_noise"))
 
@@ -579,9 +670,34 @@ def test_user_plugin_of_isolated_workspace_has_registry_color_order_and_name(tmp
         assert [to_hex(bar.get_facecolor()) for bar in axis.patches] == [report_mgr.plugin_color("lsb", workspace), user_color]
     tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
     assert {series.get_label(): to_hex(series.lines[0].get_color()) for series in tradeoff.axes[0].containers} == {
-        "LSB": report_mgr.plugin_color("lsb", workspace),
-        USER_PLUGIN_NAME: user_color,
+        "LSB · ataki klasyczne": report_mgr.plugin_color("lsb", workspace),
+        f"{USER_PLUGIN_NAME} · ataki klasyczne": user_color,
     }
+
+
+def test_export_pdf_of_session_with_dl_attacks_draws_family_series(
+    results: pd.DataFrame, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = tmp_path / "sesja_dl"
+    _write_manifest(session, list(IMAGES))
+    _with_dl_rows(results).to_csv(storage_mgr.results_path(session), index=False)
+
+    document = _export_without_glyph_warnings(session, caplog)
+    pages = report_mgr.report_pages(session, tmp_path)
+
+    tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
+    labels = [series.get_label() for series in tradeoff.axes[0].containers]
+    assert labels == ["DCT-RDH · ataki klasyczne", "LSB · ataki klasyczne", "DCT-RDH · ataki DL", "LSB · ataki DL"]
+    assert "n = 2 · kategorie (ataki klasyczne) = 3 · kategorie (ataki DL) = 2" in tradeoff.get_suptitle()
+    robustness_titles = [_page_title(page) for page in pages if _page_title(page).startswith("Wpływ algorytmu na odporność")]
+    assert [title.split("\n")[0].removeprefix("Wpływ algorytmu na odporność na ") for title in robustness_titles] == [
+        "jpeg",
+        "gaussian_noise",
+        "dl_regen",
+        "jpeg+dl_regen",
+        "jpeg+gaussian_noise",
+    ]
+    assert _page_count(document) == len(pages)
 
 
 def _stage_page(session: Path, workspace: Path) -> Figure:
@@ -868,6 +984,22 @@ def test_compare_sessions_keeps_unpaired_variants_and_rejects_other_images(resul
     assert _row(text, plugin="lsb")["n"] == "2 → 2"
     with pytest.raises(ValueError, match="różne zbiory obrazów"):
         report_mgr.compare_sessions(results, results[results["image"] == IMAGES[0]])
+    assert "dl_ber_mean" not in text.columns
+
+
+def test_compare_sessions_separates_classical_and_dl_families(results: pd.DataFrame) -> None:
+    with_dl = _with_dl_rows(results)
+
+    comparison = report_mgr.compare_sessions(results, with_dl)
+
+    tradeoff = report_mgr.scenario_table(with_dl, _scenario(with_dl, report_mgr.SCENARIO_TRADEOFF))
+    lsb = _row(comparison.overview, plugin="lsb")
+    assert lsb["ber_mean_1"] == pytest.approx(lsb["ber_mean_2"]) and lsb["ber_mean_delta"] == pytest.approx(0.0)
+    assert math.isnan(lsb["dl_ber_mean_1"])
+    assert lsb["dl_ber_mean_2"] == pytest.approx(_row(tradeoff, plugin="lsb")["dl_ber_mean"])
+    assert lsb["dl_ber_ci_low_2"] == pytest.approx(_row(tradeoff, plugin="lsb")["dl_ber_ci_low"])
+    text = report_mgr.format_comparison(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS)
+    assert _row(text, plugin="lsb")["dl_ber_mean"] == f"— → {_row(tradeoff, plugin='lsb')['dl_ber_mean']:.4f}"
 
 
 def test_cli_report_compare_prints_comparison_of_two_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

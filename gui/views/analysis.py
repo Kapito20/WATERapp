@@ -38,7 +38,7 @@ LAB_PLAN_QUERY: Mapping[str, str] = {"plan": "1"}
 COMPARE_TOGGLE_KEY: str = "analysis-compare"
 COMPARE_SESSION_KEY: str = "analysis-compare-session"
 SESSION_COLUMN: str = "session"
-COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po atakach (równe ważenie kategorii)"
+COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po atakach klasycznych (równe ważenie kategorii)"
 
 ROBUSTNESS_METRICS: Mapping[str, str] = report_mgr.ROBUSTNESS_METRIC_NAMES
 QUALITY_METRICS: tuple[str, ...] = ("psnr", "ssim")
@@ -65,9 +65,17 @@ COUNT_HELP: str = (
 )
 POOLED_COUNT_HELP: str = (
     "Liczba obrazów na punkt wykresu: BER obrazu to średnia po kategoriach ataków (nazwach) średnich BER w obrębie "
-    "kategorii, więc każda kategoria waży tyle samo niezależnie od liczby wariantów; wąsy – 95% CI po obrazach."
+    "kategorii, więc każda kategoria waży tyle samo niezależnie od liczby wariantów; wąsy – 95% CI po obrazach. "
+    "Ataki klasyczne i ataki DL tworzą osobne serie."
 )
-ATTACK_COUNT_HELP: str = "Liczba kategorii ataków (nazw; kaskada to jedna nazwa) uśrednionych z równą wagą."
+ATTACK_COUNT_HELP: str = (
+    "Liczba kategorii ataków (nazw; kaskada to jedna nazwa) uśrednionych z równą wagą w obrębie rodziny – ataków "
+    "klasycznych albo DL (kaskada z krokiem DL należy do rodziny DL)."
+)
+FAMILY_SYMBOLS: Mapping[str, str] = dict(zip(report_mgr.FAMILIES, ("circle", "square"), strict=True))
+FAMILY_LINE_DASHES: Mapping[str, str] = dict(zip(report_mgr.FAMILIES, ("solid", "dash"), strict=True))
+FAMILY_LEGEND_TITLE: str = f"{report_mgr.SERIES_AXIS_TITLE} · rodzina ataków"
+FAMILY_SERIES_COLUMN: str = "family_series"
 SCENARIO_CACHE_ENTRIES: int = 16
 
 CHART_VIEW_KEY: str = "analysis-chart-view"
@@ -560,18 +568,17 @@ def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, context
         if context.image is not None:
             badges.append((f"Obraz: {context.image}", "gray"))
         return badges
-    tradeoff = scenario.kind == report_mgr.SCENARIO_TRADEOFF
+    if scenario.kind == report_mgr.SCENARIO_TRADEOFF:
+        if not table.empty:
+            families = report_mgr.tradeoff_families(table)
+            pooled = report_mgr.format_count_range(families[metrics.SUMMARY_COUNT_COLUMN])
+            badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {pooled}", "gray", POOLED_COUNT_HELP))
+            badges.extend((chip, "gray", ATTACK_COUNT_HELP) for chip in report_mgr.family_category_chips(families))
+        return badges
     counts = table[metrics.SUMMARY_COUNT_COLUMN]
     if not counts.empty:
-        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {_count_range(counts)}", "gray", POOLED_COUNT_HELP if tradeoff else COUNT_HELP))
-    if tradeoff and not table.empty:
-        badges.append((f"kategorie ataków = {_count_range(table[report_mgr.ATTACK_COUNT_COLUMN])}", "gray", ATTACK_COUNT_HELP))
+        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {report_mgr.format_count_range(counts)}", "gray", COUNT_HELP))
     return badges
-
-
-def _count_range(counts: pd.Series) -> str:
-    low, high = int(counts.min()), int(counts.max())
-    return f"{low}" if low == high else f"{low}–{high}"
 
 
 def _quality_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
@@ -675,14 +682,29 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
 
 
 def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """BER po atakach (równe ważenie kategorii) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach.
+    """BER po atakach (równe ważenie kategorii w obrębie rodziny) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach.
 
-    Warianty jednego algorytmu są połączone linią; dymek podaje też rozrzut między kategoriami ataków.
+    Seria na algorytm × rodzinę ataków (``report_mgr.tradeoff_families``): kolor – algorytm, znacznik i linia –
+    rodzina (ataki klasyczne, ataki DL). Warianty jednego algorytmu w obrębie rodziny są połączone linią; dymek
+    podaje też rozrzut między kategoriami ataków rodziny.
     """
     quality_metric, robustness_metric = scenario.metrics
     x_column = f"{quality_metric}{report_mgr.MEAN_SUFFIX}"
-    ordered = frame.sort_values([PLUGIN_NAME_COLUMN, x_column], key=_plugin_name_rank(frame), kind="stable")
-    colors = {name: report_mgr.plugin_color(plugin) for plugin, name in zip(frame[ui.PLUGIN_COLUMN], frame[PLUGIN_NAME_COLUMN])}
+    families = report_mgr.tradeoff_families(frame)
+    lower, upper = report_mgr.confidence_whiskers(families, robustness_metric)
+    families = families.assign(
+        **{
+            f"{robustness_metric}{CI_MINUS_SUFFIX}": lower,
+            f"{robustness_metric}{CI_PLUS_SUFFIX}": upper,
+            FAMILY_SERIES_COLUMN: [
+                report_mgr.family_series_label(name, family)
+                for name, family in zip(families[PLUGIN_NAME_COLUMN], families[report_mgr.FAMILY_COLUMN])
+            ],
+        }
+    )
+    ordered = families.sort_values([PLUGIN_NAME_COLUMN, report_mgr.FAMILY_COLUMN, x_column], key=_plugin_name_rank(families), kind="stable")
+    colors = dict(zip(ordered[FAMILY_SERIES_COLUMN], map(report_mgr.plugin_color, ordered[ui.PLUGIN_COLUMN])))
+    family_of = dict(zip(ordered[FAMILY_SERIES_COLUMN], ordered[report_mgr.FAMILY_COLUMN]))
     spread = {
         f"{robustness_metric}{suffix}": f":.{metrics.METRIC_DECIMALS[robustness_metric]}f"
         for suffix in report_mgr.ATTACK_SPREAD_SUFFIXES
@@ -691,7 +713,7 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         ordered,
         x=x_column,
         y=f"{robustness_metric}{report_mgr.MEAN_SUFFIX}",
-        color=PLUGIN_NAME_COLUMN,
+        color=FAMILY_SERIES_COLUMN,
         color_discrete_map=colors,
         markers=True,
         hover_name=SERIES_COLUMN,
@@ -700,14 +722,20 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
             **_hover_data(quality_metric, confidence_whiskers=True),
             **spread,
             report_mgr.ATTACK_COUNT_COLUMN: True,
-            PLUGIN_NAME_COLUMN: False,
+            report_mgr.FAMILY_LABEL_COLUMN: True,
+            FAMILY_SERIES_COLUMN: False,
         },
         error_x=f"{quality_metric}{CI_PLUS_SUFFIX}",
         error_x_minus=f"{quality_metric}{CI_MINUS_SUFFIX}",
         error_y=f"{robustness_metric}{CI_PLUS_SUFFIX}",
         error_y_minus=f"{robustness_metric}{CI_MINUS_SUFFIX}",
     )
-    figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
+    figure.for_each_trace(
+        lambda trace: trace.update(
+            marker_symbol=FAMILY_SYMBOLS[family_of[trace.name]], line_dash=FAMILY_LINE_DASHES[family_of[trace.name]]
+        )
+    )
+    figure.update_layout(legend_title_text=FAMILY_LEGEND_TITLE)
     psnr_threshold = report_mgr.METRIC_THRESHOLDS[quality_metric][0]
     figure.add_vline(
         x=psnr_threshold.value,
