@@ -23,6 +23,7 @@ działa wyłącznie na ``localhost``, więc okno otwiera się na komputerze uży
 
 import functools
 import json
+import math
 import os
 import re
 import threading
@@ -111,6 +112,11 @@ SOURCE_SESSION: str = "Bieżąca sesja"
 SOURCE_OWN_FILE: str = "Plik własny"
 SOURCES: tuple[str, ...] = (SOURCE_SESSION, SOURCE_OWN_FILE)
 SESSION_CAPTION_IMAGES: int = 3
+SUMMARY_LIST_ENUM_MAX: int = 4
+SUMMARY_SUBGROUP_MAX: int = 4
+SUMMARY_STEP_REL_TOL: float = 1e-6
+SUMMARY_STEP_ABS_TOL: float = 1e-9
+FPR_NO_ATTACKS_NOTE: str = "Plan FPR: odczyt z obrazów nieznakowanych (bez osadzania i ataków)."
 NONE_VARIANT_NOTE: str = (
     f"Wariant `{metrics.NO_ATTACK}` (ocena obrazu ze znakiem bez ataku) jest wykonywany zawsze, także przy pustej liście ataków."
 )
@@ -358,11 +364,15 @@ class PluginRangeTarget:
 
 @dataclass(frozen=True)
 class PluginChoice:
-    """Lista algorytmów konfiguracji wspólnej i opcjonalny zakres parametru wpisu (wybór poza kafelkami)."""
+    """Lista algorytmów konfiguracji wspólnej i aktywne zakresy parametrów w kafelkach wpisów."""
 
     entries: list[QueueEntry]
-    range_enabled: bool
-    range_target: PluginRangeTarget | None
+    range_targets: tuple[PluginRangeTarget, ...] = ()
+
+    @property
+    def range_enabled(self) -> bool:
+        """Czy co najmniej jeden wpis listy algorytmów ma włączony zakres parametru."""
+        return bool(self.range_targets)
 
 
 @dataclass(frozen=True)
@@ -372,6 +382,16 @@ class AttackChoice:
     cascades: list[AttackCascade]
     range_enabled: bool
     range_target: RangeTarget | None
+
+
+@dataclass(frozen=True)
+class PluginSummaryItem:
+    """Zwięzły opis wariantu albo grupy wariantów jednej wtyczki w podsumowaniu konfiguracji sesji."""
+
+    plugin: str
+    params_text: str
+    params_help: str
+    count: int
 
 
 @dataclass(frozen=True)
@@ -435,10 +455,15 @@ def danger_key(key: str) -> str:
 def panel(label: str, key: str, expanded: bool) -> DeltaGenerator:
     """Panel zwijany konfiguracji widoku (``gui.md`` §6) ze stanem w ``st.session_state[key]``.
 
-    ``expanded`` obowiązuje przy pierwszym wyświetleniu (zwykle: brak wyników). Przycisk akcji
-    zwija panel funkcją zwrotną ``collapse_panel``, więc wyniki zajmują całą szerokość.
+    ``expanded`` ustawia stan początkowy przy pierwszym wyświetleniu widoku (gdy ``key`` nie ma
+    jeszcze w ``st.session_state``). Do ``st.expander`` trafia stałe ``expanded=False``, aby zmiana
+    warunku początkowego (np. jednorazowe ``?plan=1``) nie zmieniała tożsamości widżetu i nie
+    zwijała otwartego panelu przy interakcjach wewnątrz. Przycisk akcji zwija panel funkcją zwrotną
+    ``collapse_panel``, więc wyniki zajmują całą szerokość.
     """
-    return st.expander(label, expanded=expanded, key=key, on_change="rerun")
+    if key not in st.session_state:
+        st.session_state[key] = expanded
+    return st.expander(label, expanded=False, key=key, on_change="rerun")
 
 
 def collapse_panel(key: str) -> None:
@@ -1229,11 +1254,15 @@ def attack_count_label() -> str:
     return f"{len(attack_mgr.classical_attack_names())} klasycznych + {len(attack_mgr.dl_attack_names())} DL"
 
 
-def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> PluginChoice:
-    """Lista algorytmów konfiguracji wspólnej (``plugin_queue_editor``) i kontrolka zakresu parametru algorytmu."""
+def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> list[QueueEntry]:
+    """Lista algorytmów konfiguracji wspólnej (``plugin_queue_editor``); zakres parametru ma każdy kafelek wpisu."""
     entries = plugin_queue_editor(plugins, CONFIG_PREFIX)
-    enabled, target = plugin_range_control(entries, plugins)
-    return PluginChoice(entries, enabled, target)
+    if entries:
+        st.caption(
+            "Zakres parametru ustawisz niezależnie w kafelku każdego algorytmu; ten sam algorytm możesz dodać "
+            "ponownie, aby zbadać drugi parametr."
+        )
+    return entries
 
 
 def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator) -> AttackChoice:
@@ -1251,14 +1280,11 @@ def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator) -> AttackC
     return AttackChoice(cascades, enabled, target)
 
 
-def range_missing(plugin_choice: PluginChoice | None, attack_choice: AttackChoice | None) -> list[str]:
-    """Brakujące wybory zakresów (W17): włączony zakres bez parametru liczbowego."""
-    missing: list[str] = []
-    if plugin_choice is not None and plugin_choice.range_enabled and plugin_choice.range_target is None:
-        missing.append("parametru zakresu algorytmu (lista algorytmów nie ma parametru liczbowego z granicami)")
+def range_missing(attack_choice: AttackChoice | None) -> list[str]:
+    """Brakujące wybory zakresów ataku (W17): włączony zakres bez parametru liczbowego."""
     if attack_choice is not None and attack_choice.range_enabled and attack_choice.range_target is None:
-        missing.append("parametru zakresu ataku (lista ataków nie ma parametru liczbowego)")
-    return missing
+        return ["parametru zakresu ataku (lista ataków nie ma parametru liczbowego)"]
+    return []
 
 
 def range_value_count(value: Any) -> int:
@@ -1317,23 +1343,114 @@ def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConf
 def session_configuration(session: Path) -> None:
     """Konfiguracja sesji ``session`` z ``manifest.json`` w kafelku „Źródło wyników” (``gui.md`` §7.6).
 
-    Podpis: plik wyników, data utworzenia i tryb analizy; pod nim obrazy, ładunek, algorytmy z ``params`` i ataki.
+    Podpis: faktyczne pliki wyników (``results.csv`` / ``fpr_results.csv``), data utworzenia i tryb analizy;
+    pod nim obrazy, ładunek, zwinięte grupy algorytmów oraz ataków (dla samego planu FPR – informacja o braku
+    osadzania i ataków) oraz zwinięty expander z pełną listą, gdy jakakolwiek sekcja została skrócona.
     """
-    location = display_path(storage_mgr.results_path(session))
+    results_file = storage_mgr.results_path(session)
+    fpr_file = storage_mgr.fpr_results_path(session)
+    has_results = results_file.is_file()
+    has_fpr = fpr_file.is_file()
+    location = _session_result_locations(session, has_results, has_fpr)
     if not storage_mgr.manifest_path(session).is_file():
         st.caption(f"{location} · sesja nie ma manifest.json.")
         return
     manifest = storage_mgr.read_manifest(session)
     created = str(manifest.get("created", "")).replace("T", " ")
-    st.caption(f"{location} · utworzona {created} · tryb analizy: {manifest['mode']}")
+    mode = str(manifest.get("mode", ""))
+    st.caption(f"{location} · utworzona {created} · tryb analizy: {mode}")
+    images = manifest_image_names(manifest)
     _configuration_lines(
         [
-            (f"Obrazy ({len(manifest['images'])})", _image_names_text(manifest_image_names(manifest))),
+            (f"Obrazy ({len(images)})", _image_names_text(images)),
             ("Ładunek", f"profil `{manifest['profile']}` · `{format_payload(manifest['payload'])}`"),
         ]
     )
-    _configuration_plugins([(manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest["plugins"]])
-    _configuration_attacks(manifest_cascades(manifest))
+    requests = [(manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest.get("plugins", [])]
+    plugins_compacted = session_plugins_summary(requests)
+    is_fpr_only = mode == engine.MODE_FPR and not has_results
+    cascades = manifest_cascades(manifest)
+    if is_fpr_only:
+        st.caption(FPR_NO_ATTACKS_NOTE)
+        attacks_compacted = False
+    else:
+        attacks_compacted = session_attacks_summary(cascades)
+    images_compacted = len(images) > SESSION_CAPTION_IMAGES
+    if images_compacted or plugins_compacted or attacks_compacted:
+        session_details_expander(
+            images if images_compacted else (),
+            requests if plugins_compacted else (),
+            cascades if attacks_compacted else (),
+        )
+
+
+def session_plugins_summary(requests: Sequence[PluginRequest]) -> bool:
+    """Kompaktowy rząd chipów algorytmów sesji ze zwijaniem zakresów parametrów; zwraca, czy lista została skrócona."""
+    st.markdown(f"**Algorytmy ({len(requests)})**")
+    if not requests:
+        st.caption("Brak algorytmów.")
+        return False
+    items, compacted = summarize_plugin_requests(requests)
+    badge_row([_plugin_summary_badge(item) for item in items])
+    return compacted
+
+
+def session_attacks_summary(cascades: Sequence[AttackCascade], include_none: bool = True) -> bool:
+    """Kompaktowy rząd chipów ataków i kaskad ze zwijaniem zakresów parametrów; zwraca, czy lista została skrócona."""
+    heading = f"**Ataki i kaskady ({len(cascades)} + {metrics.NO_ATTACK})**" if include_none else f"**Ataki i kaskady ({len(cascades)})**"
+    st.markdown(heading)
+    chips, compacted = summarize_attack_cascades(cascades)
+    all_chips = [attack_chip([]), *chips] if include_none else (chips or [attack_chip([])])
+    badge_row(all_chips)
+    return compacted
+
+
+def format_param_series(values: Sequence[Any]) -> str:
+    """Zwięzły zapis serii co najmniej 2 wartości parametru: zakres ze stałym krokiem albo lista/przedział."""
+    if _all_finite_numbers(values):
+        ordered = sorted(values, key=float)
+        unique_numbers = _deduplicate_values(ordered)
+        if len(unique_numbers) >= 3:
+            step = _uniform_step(unique_numbers)
+            if step is not None:
+                step_text = _format_step(step, unique_numbers)
+                return f"{format_value(unique_numbers[0])}..{format_value(unique_numbers[-1])} [krok {step_text}, {len(unique_numbers)}×]"
+        if len(unique_numbers) <= SUMMARY_LIST_ENUM_MAX:
+            return "{" + PARAMS_DISPLAY_SEPARATOR.join(format_value(value) for value in unique_numbers) + "}"
+        return f"{format_value(unique_numbers[0])}…{format_value(unique_numbers[-1])} [{len(unique_numbers)}×]"
+    unique_values = _deduplicate_values(values)
+    if len(unique_values) <= SUMMARY_LIST_ENUM_MAX:
+        return "{" + PARAMS_DISPLAY_SEPARATOR.join(format_value(value) for value in unique_values) + "}"
+    return f"{len(unique_values)} wartości"
+
+
+def summarize_plugin_requests(requests: Sequence[PluginRequest]) -> tuple[list[PluginSummaryItem], bool]:
+    """Grupuje wpisy wtyczek w zwięzłe opisy zakresów/wariantów po ``(wtyczka, stałe parametry)``."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for key, params in requests:
+        grouped.setdefault(key, []).append(plugin_params(key, params))
+    items: list[PluginSummaryItem] = []
+    compacted = False
+    for key, param_sets in grouped.items():
+        plugin_items, plugin_compacted = _summarize_single_plugin_variants(key, param_sets)
+        items.extend(plugin_items)
+        compacted = compacted or plugin_compacted
+    return items, compacted
+
+
+def summarize_attack_cascades(cascades: Sequence[AttackCascade]) -> tuple[list[Badge], bool]:
+    """Grupuje kaskady o tej samej sekwencji kroków w zwięzłe chipy zakresów parametrów."""
+    grouped: dict[tuple[str, ...], list[AttackCascade]] = {}
+    for cascade in cascades:
+        signature = tuple(name for name, _ in cascade)
+        grouped.setdefault(signature, []).append(cascade)
+    chips: list[Badge] = []
+    compacted = False
+    for signature, group in grouped.items():
+        group_chips, group_compacted = _summarize_attack_signature_group(signature, group)
+        chips.extend(group_chips)
+        compacted = compacted or group_compacted
+    return chips, compacted
 
 
 def dataset_folder_control(key: str) -> Path | None:
@@ -1430,48 +1547,6 @@ def plugin_range_params(info: engine.PluginInfo) -> list[str]:
     ]
 
 
-def plugin_range_targets(entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]) -> list[PluginRangeTarget]:
-    """Parametry wpisów listy algorytmów dostępne dla zakresu (``plugin_range_params``) w kolejności listy."""
-    return [
-        PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
-        for number, entry in enumerate(entries, start=1)
-        if entry.plugin in plugins
-        for param in plugin_range_params(plugins[entry.plugin])
-    ]
-
-
-def plugin_range_control(
-    entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]
-) -> tuple[bool, PluginRangeTarget | None]:
-    """Kontrolka zakresu parametru algorytmu (``gui.md`` §6): „Zakres parametru algorytmu” i wybór parametru wpisu.
-
-    Pola ``start``, ``stop``, ``step`` leżą w kafelku wpisu (``plugin_queue_tiles``) w miejscu kontrolki parametru.
-
-    Returns:
-        Czy zakres jest włączony oraz wybrany parametr (``None`` przy wyłączonym zakresie albo braku parametrów).
-    """
-    enabled_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_ENABLED)
-    _seed(enabled_key, False)
-    enabled = st.checkbox(
-        "Zakres parametru algorytmu",
-        key=enabled_key,
-        help="Jeden parametr wpisu listy algorytmów zastąpiony zakresem start..stop..step; silnik tworzy gałąź na każdą wartość.",
-    )
-    if not enabled:
-        return False, None
-    targets = {target.key: target for target in plugin_range_targets(entries, plugins)}
-    if not targets:
-        st.caption("Lista algorytmów nie ma parametru liczbowego z granicami – dodaj algorytm.")
-        return True, None
-    choice = _target_choice(
-        "Parametr zakresu algorytmu",
-        targets,
-        _range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_TARGET),
-        lambda key: targets[key].label,
-    )
-    return True, targets[choice]
-
-
 def plugin_range_bounds_control(info: engine.PluginInfo, param: str, entry_id: int) -> str:
     """Kontrolka zakresu parametru wpisu ``entry_id`` listy algorytmów: pola ``start``, ``stop``, ``step``.
 
@@ -1487,9 +1562,11 @@ def plugin_range_bounds_control(info: engine.PluginInfo, param: str, entry_id: i
     domain = f"{plugin_label(info.key)} {plugin_param_label(param, spec)}"
     bounds_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, info.key, param)
     text = _range_bounds_inputs(domain, low, high, is_int, decimals, defaults, bounds_key)
+    count = range_value_count(text)
+    count_text = f"{count} wariantów, " if count else ""
     st.caption(
-        f"`{info.key}{engine.ATTACK_NAME_SEPARATOR}{param}={text}` (składnia `--plugin` CLI) – wartości "
-        f"włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
+        f"`{info.key}{engine.ATTACK_NAME_SEPARATOR}{param}={text}` (składnia `--plugin` CLI) – "
+        f"{count_text}wartości włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
     )
     return text
 
@@ -1545,18 +1622,18 @@ def plugin_queue_tiles(
     entries: Sequence[QueueEntry],
     plugins: Mapping[str, engine.PluginInfo],
     key_prefix: str,
-    plugin_range: PluginRangeTarget | None = None,
-) -> list[PluginRequest]:
-    """Siatka kafelków wpisów listy algorytmów (``gui.md`` §6) jako lista ``(klucz, params)``.
+) -> PluginChoice:
+    """Siatka kafelków wpisów listy algorytmów (``gui.md`` §6) z niezależnym zakresem parametru na kafelek.
 
-    Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, kontrolki parametrów
-    sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>``, chipy parametrów stałych i czerwony
-    przycisk „Usuń” – jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek
-    pozostałych wpisów się nie przesuwają). Wpis objęty zakresem ``plugin_range`` ma pola ``start``,
-    ``stop``, ``step`` w miejscu kontrolki parametru.
+    Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, przełącznik „Zakres parametru” (dla
+    wtyczek z parametrem liczbowym z granicami) z wyborem parametru i polami ``start``, ``stop``,
+    ``step`` w miejscu suwaka tego parametru, kontrolki pozostałych parametrów sterowalnych z kluczem
+    ``<key_prefix>-<id wpisu>-<parametr>``, chipy parametrów stałych i czerwony przycisk „Usuń” –
+    jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek pozostałych
+    wpisów się nie przesuwają).
     """
     numbered = list(enumerate(entries, start=1))
-    requests: list[PluginRequest] = []
+    range_targets: list[PluginRangeTarget] = []
     for start in range(0, len(numbered), QUEUE_GRID_COLUMNS):
         row = numbered[start : start + QUEUE_GRID_COLUMNS]
         for column, (number, entry) in zip(st.columns(QUEUE_GRID_COLUMNS), row):
@@ -1564,10 +1641,10 @@ def plugin_queue_tiles(
             with column, tile(TILE_INPUT, f"{key_prefix}-entry-{entry.entry_id}", fill_row=True):
                 st.markdown(f"**#{number} · {plugin_title(info)}**")
                 st.caption(plugin_footer(info))
-                ranged: dict[str, str] = {}
-                if plugin_range is not None and plugin_range.entry_id == entry.entry_id:
-                    ranged[plugin_range.param] = plugin_range_bounds_control(info, plugin_range.param, entry.entry_id)
-                params = plugin_params_controls(info, _entry_key_prefix(key_prefix, entry.entry_id), ranged=ranged)
+                ranged, target = _entry_range_controls(entry, number, info)
+                if target is not None:
+                    range_targets.append(target)
+                plugin_params_controls(info, _entry_key_prefix(key_prefix, entry.entry_id), ranged=ranged)
                 st.button(
                     "Usuń",
                     key=danger_key(f"{key_prefix}-queue-remove-{entry.entry_id}"),
@@ -1576,8 +1653,7 @@ def plugin_queue_tiles(
                     on_click=_remove_queue_entry,
                     args=(key_prefix, entry.entry_id),
                 )
-                requests.append((entry.plugin, params))
-    return requests
+    return PluginChoice(list(entries), tuple(range_targets))
 
 
 def plugin_title(info: engine.PluginInfo) -> str:
@@ -2605,10 +2681,12 @@ def _param_key(key_prefix: str, name: str) -> str:
 def _range_key(base: str, *parts: object) -> str:
     """Klucz kontrolki zakresu ``<base>-<część>-…`` – drugi z pary pomocników kluczy stanu.
 
-    ``_range_key(base, RANGE_ENABLED)`` – przełącznik zakresu, ``_range_key(base, RANGE_TARGET)`` – wybór
-    parametru, ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, wtyczka, parametr)`` i
-    ``_range_key(CONFIG_ATTACK_RANGE_KEY, RangeTarget.key)`` – prefiks pól ``start``, ``stop``, ``step``
-    (``_param_key``). Te same wywołania mają kontrolki zakresu i ``_state_plugin_requests``/``_state_attacks``.
+    Dla zakresu ataku: ``_range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_ENABLED)`` i ``RANGE_TARGET`` oraz
+    ``_range_key(CONFIG_ATTACK_RANGE_KEY, RangeTarget.key)``. Dla zakresu wpisu algorytmu:
+    ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, RANGE_ENABLED)``, ``RANGE_TARGET`` oraz
+    ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, wtyczka, parametr)`` (prefiks pól ``start``, ``stop``,
+    ``step`` w ``_param_key``). Te same wywołania mają kontrolki zakresu i ``_state_plugin_requests`` /
+    ``_state_attacks``.
     """
     return KEY_SEPARATOR.join(str(part) for part in (base, *parts))
 
@@ -2659,26 +2737,67 @@ def _plugin_range_domain(spec: Mapping[str, Any]) -> tuple[bool, int, tuple[int 
     return is_int, decimals, _default_range(spec["min"], spec["max"], is_int, decimals)
 
 
-def _state_plugin_range_target(
-    entries: Sequence[QueueEntry], plugins: Mapping[str, engine.PluginInfo]
-) -> PluginRangeTarget | None:
-    if not _stored(_range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_ENABLED), False):
+def _entry_range_enabled_key(entry_id: int) -> str:
+    return _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, RANGE_ENABLED)
+
+
+def _entry_range_target_key(entry_id: int) -> str:
+    return _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, RANGE_TARGET)
+
+
+def _entry_range_controls(
+    entry: QueueEntry, number: int, info: engine.PluginInfo
+) -> tuple[dict[str, str], PluginRangeTarget | None]:
+    range_params = plugin_range_params(info)
+    if not range_params:
+        return {}, None
+    enabled_key = _entry_range_enabled_key(entry.entry_id)
+    _seed(enabled_key, False)
+    enabled = st.checkbox(
+        "Zakres parametru",
+        key=enabled_key,
+        help=(
+            "Jeden parametr tego wpisu zastąpiony zakresem start..stop..step; silnik tworzy gałąź na każdą "
+            "wartość. Możesz włączyć zakresy niezależnie na kilku kafelkach."
+        ),
+    )
+    if not enabled:
+        return {}, None
+    schema: Mapping[str, Mapping[str, Any]] = info.config["params"]
+    if len(range_params) > 1:
+        param = _target_choice(
+            "Parametr zakresu",
+            {name: name for name in range_params},
+            _entry_range_target_key(entry.entry_id),
+            lambda name: plugin_param_label(name, schema[name]),
+        )
+    else:
+        param = range_params[0]
+        st.caption(f"Zakres: {plugin_param_label(param, schema[param])}")
+    text = plugin_range_bounds_control(info, param, entry.entry_id)
+    return {param: text}, PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
+
+
+def _state_entry_range_target(entry: QueueEntry, number: int, info: engine.PluginInfo) -> PluginRangeTarget | None:
+    if not _stored(_entry_range_enabled_key(entry.entry_id), False):
         return None
-    targets = {target.key: target for target in plugin_range_targets(entries, plugins)}
-    if not targets:
+    range_params = plugin_range_params(info)
+    if not range_params:
         return None
-    return targets.get(_stored(_range_key(CONFIG_PLUGIN_RANGE_KEY, RANGE_TARGET), ""), next(iter(targets.values())))
+    chosen = _stored(_entry_range_target_key(entry.entry_id), range_params[0])
+    param = chosen if chosen in range_params else range_params[0]
+    return PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
 
 
 def _state_plugin_requests(plugins: Mapping[str, engine.PluginInfo]) -> list[PluginRequest]:
-    """Żądania wtyczek konfiguracji wspólnej ze stanu, z tekstem zakresu w miejscu parametru objętego zakresem."""
+    """Żądania wtyczek konfiguracji wspólnej ze stanu, z tekstem zakresu dla każdego wpisu z włączonym zakresem."""
     entries = [entry for entry in queue_entries(CONFIG_PREFIX) if entry.plugin in plugins]
-    target = _state_plugin_range_target(entries, plugins)
     requests: list[PluginRequest] = []
-    for entry in entries:
+    for number, entry in enumerate(entries, start=1):
         info = plugins[entry.plugin]
         params = _state_params(info, _entry_key_prefix(CONFIG_PREFIX, entry.entry_id))
-        if target is not None and target.entry_id == entry.entry_id:
+        target = _state_entry_range_target(entry, number, info)
+        if target is not None:
             is_int, decimals, defaults = _plugin_range_domain(info.config["params"][target.param])
             bounds_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, entry.entry_id, info.key, target.param)
             params[target.param] = _stored_range_text(bounds_key, is_int, decimals, defaults)
@@ -2701,22 +2820,226 @@ def _state_attacks() -> list[AttackCascade]:
     return with_attack_range(cascades, target, text)
 
 
+def _session_result_locations(session: Path, has_results: bool, has_fpr: bool) -> str:
+    results_text = display_path(storage_mgr.results_path(session))
+    fpr_text = display_path(storage_mgr.fpr_results_path(session))
+    if has_results and has_fpr:
+        return f"{results_text} · {storage_mgr.FPR_RESULTS_NAME}"
+    if has_fpr:
+        return fpr_text
+    return results_text
+
+
+def session_details_expander(
+    images: Sequence[str], requests: Sequence[PluginRequest], cascades: Sequence[AttackCascade]
+) -> None:
+    """Zwinięty panel pełnych list obrazów, wariantów algorytmów i ataków skróconych w podsumowaniu sesji."""
+    with st.expander("Pełna lista parametrów sesji"):
+        if images:
+            st.markdown(f"**Obrazy ({len(images)})**")
+            st.markdown(", ".join(f"`{name}`" for name in images))
+        if requests:
+            st.markdown(f"**Algorytmy ({len(requests)})**")
+            lines = [
+                f"- `#{number}` **{plugin_label(key)}**"
+                + (f" – `{format_plugin_params(key, params)}`" if params else "")
+                for number, (key, params) in enumerate(requests, start=1)
+            ]
+            st.markdown("\n".join(lines))
+        if cascades:
+            st.markdown(f"**Ataki i kaskady ({len(cascades)})**")
+            st.markdown("\n".join(f"- `#{number}` `{cascade_label(cascade)}`" for number, cascade in enumerate(cascades, start=1)))
+
+
+def _plugin_summary_badge(item: PluginSummaryItem) -> Badge:
+    name = plugin_label(item.plugin)
+    label = f"{name} ({item.params_text})" if item.params_text else name
+    _, _, *plugin_help = plugin_chip(item.plugin)
+    help_parts = [part for part in (plugin_help[0] if plugin_help else "", item.params_help) if part]
+    return label, "blue", "\n\n".join(help_parts) if help_parts else None
+
+
+def _all_finite_numbers(values: Sequence[Any]) -> bool:
+    return bool(values) and all(
+        isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(float(value)) for value in values
+    )
+
+
+def _deduplicate_values(values: Sequence[Any]) -> list[Any]:
+    seen: set[str] = set()
+    unique: list[Any] = []
+    for value in values:
+        marker = storage_mgr.canonical_json(value)
+        if marker not in seen:
+            seen.add(marker)
+            unique.append(value)
+    return unique
+
+
+def _uniform_step(sorted_numbers: Sequence[int | float]) -> float | None:
+    steps = [float(second) - float(first) for first, second in zip(sorted_numbers, sorted_numbers[1:])]
+    first_step = steps[0]
+    if first_step <= 0.0:
+        return None
+    if all(math.isclose(step, first_step, rel_tol=SUMMARY_STEP_REL_TOL, abs_tol=SUMMARY_STEP_ABS_TOL) for step in steps[1:]):
+        return first_step
+    return None
+
+
+def _format_step(step: float, numbers: Sequence[int | float]) -> str:
+    if all(isinstance(value, int) and not isinstance(value, bool) for value in numbers):
+        return format_value(int(round(step)))
+    return f"{step:.10g}"
+
+
+def _varying_keys(param_sets: Sequence[Mapping[Any, Any]]) -> list[Any]:
+    keys = list(dict.fromkeys(name for params in param_sets for name in params))
+    return [name for name in keys if len({storage_mgr.canonical_json(params.get(name)) for params in param_sets}) > 1]
+
+
+def _best_single_key_partition(
+    items: Sequence[Mapping[Any, Any]], varying: Sequence[Any]
+) -> list[list[Mapping[Any, Any]]] | None:
+    """Dzieli listę słowników po stałych kluczach dla jednego zmiennego klucza, minimalizując liczbę grup."""
+    best: list[list[Mapping[Any, Any]]] | None = None
+    best_score: tuple[int, int] | None = None
+    for candidate in varying:
+        buckets: dict[str, list[Mapping[Any, Any]]] = {}
+        for item in items:
+            if candidate not in item:
+                buckets = {}
+                break
+            fixed = {key: value for key, value in item.items() if key != candidate}
+            buckets.setdefault(storage_mgr.canonical_json(list(sorted(fixed.items(), key=lambda pair: str(pair[0])))), []).append(item)
+        if not buckets:
+            continue
+        groups = list(buckets.values())
+        if len(groups) < len(items):
+            singletons = sum(1 for group in groups if len(group) == 1)
+            score = (len(groups), singletons)
+            if best_score is None or score < best_score:
+                best = groups
+                best_score = score
+    return best
+
+
+def _summarize_single_plugin_variants(key: str, param_sets: Sequence[dict[str, Any]]) -> tuple[list[PluginSummaryItem], bool]:
+    if len(param_sets) == 1:
+        params = param_sets[0]
+        return [PluginSummaryItem(key, format_plugin_params(key, params), plugin_params_help(key, params), 1)], False
+    varying = _varying_keys(param_sets)
+    if not varying:
+        params = param_sets[0]
+        base = format_plugin_params(key, params)
+        text = f"{base} ({len(param_sets)}×)" if base else f"{len(param_sets)}×"
+        return [PluginSummaryItem(key, text, plugin_params_help(key, params), len(param_sets))], True
+    if len(varying) == 1 and all(varying[0] in params for params in param_sets):
+        return [_format_plugin_sweep_item(key, param_sets, varying[0])], True
+    partition = _best_single_key_partition(param_sets, varying)
+    if partition is not None and len(partition) <= SUMMARY_SUBGROUP_MAX:
+        sub_items: list[PluginSummaryItem] = []
+        for group in partition:
+            group_items, _ = _summarize_single_plugin_variants(key, [dict(entry) for entry in group])
+            sub_items.extend(group_items)
+        return sub_items, True
+    if len(param_sets) <= 3:
+        return [
+            PluginSummaryItem(key, format_plugin_params(key, params), plugin_params_help(key, params), 1) for params in param_sets
+        ], False
+    summary_text = f"{len(param_sets)} wariantów ({PARAMS_DISPLAY_SEPARATOR.join(varying)})"
+    return [PluginSummaryItem(key, summary_text, "", len(param_sets))], True
+
+
+def _format_plugin_sweep_item(key: str, param_sets: Sequence[Mapping[str, Any]], swept_param: str) -> PluginSummaryItem:
+    series = format_param_series([params[swept_param] for params in param_sets])
+    reference = plugin_params(key, param_sets[0])
+    ordered_parts = [f"{swept_param}={series}"]
+    ordered_parts.extend(f"{name}={format_value(value)}" for name, value in reference.items() if name != swept_param)
+    schema = _plugin_schema(key)
+    help_rows: list[ParamHelpRow] = [
+        (plugin_param_label(swept_param, schema.get(swept_param, {})), series, str(schema.get(swept_param, {}).get("description", "")))
+    ]
+    help_rows.extend(
+        (plugin_param_label(name, schema.get(name, {})), value, str(schema.get(name, {}).get("description", "")))
+        for name, value in reference.items()
+        if name != swept_param
+    )
+    return PluginSummaryItem(key, PARAMS_DISPLAY_SEPARATOR.join(ordered_parts), params_help(help_rows), len(param_sets))
+
+
+def _flatten_cascade_params(cascade: AttackCascade) -> dict[tuple[int, str], Any]:
+    return {
+        (step_index, param_name): value
+        for step_index, (_, params) in enumerate(cascade)
+        for param_name, value in params.items()
+    }
+
+
+def _summarize_attack_signature_group(signature: tuple[str, ...], group: Sequence[AttackCascade]) -> tuple[list[Badge], bool]:
+    if len(group) == 1:
+        return [attack_chip(group[0])], False
+    flattened = [_flatten_cascade_params(cascade) for cascade in group]
+    varying = _varying_keys(flattened)
+    if not varying:
+        base_label, color, *help_text = attack_chip(group[0])
+        return [(f"{base_label} ({len(group)}×)", color, help_text[0] if help_text else None)], True
+    if len(varying) == 1 and all(varying[0] in item for item in flattened):
+        return [_format_attack_sweep_chip(signature, group, varying[0])], True
+    partition = _best_single_key_partition(flattened, varying)
+    if partition is not None and len(partition) <= SUMMARY_SUBGROUP_MAX:
+        # Odtwarzamy odpowiadające podgrupy kaskad po ich spłaszczonych kluczach.
+        by_flat: dict[str, list[AttackCascade]] = {}
+        for cascade, flat in zip(group, flattened, strict=True):
+            by_flat.setdefault(storage_mgr.canonical_json(list(sorted(flat.items(), key=lambda pair: str(pair[0])))), []).append(cascade)
+        chips: list[Badge] = []
+        for flat_group in partition:
+            sub_cascades: list[AttackCascade] = []
+            for flat_item in flat_group:
+                key = storage_mgr.canonical_json(list(sorted(flat_item.items(), key=lambda pair: str(pair[0]))))
+                if by_flat.get(key):
+                    sub_cascades.append(by_flat[key].pop(0))
+            sub_chips, _ = _summarize_attack_signature_group(signature, sub_cascades)
+            chips.extend(sub_chips)
+        return chips, True
+    if len(group) <= 3:
+        return [attack_chip(cascade) for cascade in group], False
+    label = f"{CASCADE_DISPLAY_SEPARATOR.join(signature)} ({len(group)} wariantów)"
+    return [(label, "gray", None)], True
+
+
+def _format_attack_sweep_chip(
+    signature: tuple[str, ...], group: Sequence[AttackCascade], swept_key: tuple[int, str]
+) -> Badge:
+    swept_step, swept_param = swept_key
+    series = format_param_series([cascade[swept_step][1][swept_param] for cascade in group])
+    reference = group[0]
+    step_labels: list[str] = []
+    help_sections: list[str] = []
+    for step_index, (name, params) in enumerate(reference):
+        if step_index == swept_step:
+            parts = [f"{swept_param}={series}"]
+            parts.extend(f"{param}={format_value(value)}" for param, value in params.items() if param != swept_param)
+            step_labels.append(f"{name}({PARAMS_DISPLAY_SEPARATOR.join(parts)})")
+            texts = attack_mgr.PARAM_INFO.get(name, {})
+            rows: list[ParamHelpRow] = [(swept_param, series, texts[swept_param].description if swept_param in texts else "")]
+            rows.extend(
+                (param, value, texts[param].description if param in texts else "")
+                for param, value in params.items()
+                if param != swept_param
+            )
+            step_help = params_help(rows)
+        else:
+            step_labels.append(step_chip(name, params))
+            step_help = attack_params_help(name, params)
+        if len(signature) == 1:
+            help_sections.append(step_help)
+        else:
+            help_sections.append(f"{step_role(step_index + 1, name)}\n\n{step_help}")
+    return CASCADE_DISPLAY_SEPARATOR.join(step_labels), "gray", "\n\n".join(help_sections)
+
+
 def _configuration_lines(lines: Sequence[tuple[str, str]]) -> None:
     st.markdown("\n".join(f"- {label}: {value}" for label, value in lines))
-
-
-def _configuration_plugins(requests: Sequence[PluginRequest]) -> None:
-    st.markdown(f"**Algorytmy ({len(requests)})**")
-    if not requests:
-        st.caption("Brak algorytmów.")
-    for number, (key, params) in enumerate(requests, start=1):
-        badge_row([(f"#{number}", "gray"), *plugin_badges(key, params)])
-
-
-def _configuration_attacks(cascades: Sequence[AttackCascade]) -> None:
-    """Chipy wariantu ``none`` (wykonywany zawsze) i każdej kaskady listy."""
-    st.markdown(f"**Ataki i kaskady ({len(cascades)} + {metrics.NO_ATTACK})**")
-    badge_row([attack_chip(cascade) for cascade in [[], *cascades]])
 
 
 def _image_names_text(names: Sequence[str]) -> str:

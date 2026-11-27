@@ -29,6 +29,7 @@ WATERapp/
 │   ├── prompts/
 │   │   ├── instrukcje.md        # Cele wymierne i nadrzędna lista zadań z promptami (cele 1–14, D1–D4, E)
 │   │   ├── audyt_poprawki.md    # Szczegółowe etapy realizacji poprawek poaudytowych (cele 9–14, D4, E.1–E.3)
+│   │   ├── poprawki_gui.md      # Zamknięty plan poprawek GUI, kreatora Lab, wizualizacji, PDF i presetów (etapy G.1–G.6)
 │   │   └── gui.md               # Przewodnik stylu GUI (7 zakładek, komponenty, scenariusze analizy)
 │   ├── tool/                    # Narzędzia agenta ograniczające zużycie tokenów (CLAUDE.md §2)
 │   │   ├── doc_section.py       # Wybrane sekcje dokumentu zamiast całego pliku
@@ -46,7 +47,7 @@ WATERapp/
 │   ├── metrics.py               # PSNR, SSIM, BER, NCC, FPR (cel 9), progi robocze, raport zbiorczy
 │   ├── report_mgr.py            # Scenariusze analizy wyników (gui.md §8) i raport PDF sesji
 │   ├── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
-│   └── checkpoints/             # Wagi ataków DL: bmshj2018-factorized-prior-<q>-<hash>.pth.tar (CompressAI, pobierane, poza git; SHA-256 w dl_attacks.py)
+│   └── checkpoints/             # Wagi ataków DL: bmshj2018-factorized-prior-<q>-<hash>.pth.tar (CompressAI, pobierane, poza git; SHA-256 w dl_attacks.py), dl_adv_generator.pt (D4.4, wagi własne z metadanymi; SHA-256 w logs/dev_journal.md)
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
@@ -64,7 +65,7 @@ WATERapp/
 ├── training/                    # DODATKI D3 i D4 (poza plugins/, dozwolone I/O)
 │   ├── train_hidden.py          # D3: minimalny trening HiDDeN-64 (wagi własne hidden64.pt)
 │   ├── surrogate_extractors.py  # D4: różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni (marginesy decyzji, BPDA)
-│   └── adversarial_env.py       # D4: trening generatora dl_adv (osadzanie wtyczkami w RAM, walidacja plugin.extract(), checkpoint, --resume)
+│   └── adversarial_env.py       # D4: trening generatora dl_adv (osadzanie wtyczkami w RAM, walidacja plugin.extract(), checkpoint, --resume, ocena checkpointu --evaluate)
 │
 ├── cli/
 │   └── cli_app.py               # Komendy: plugins, embed, attack, extract, run, benchmark, report, session

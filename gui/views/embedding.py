@@ -62,9 +62,9 @@ def _render_configuration() -> EmbeddingRequest | None:
         st.markdown("**2. Ładunek**")
         ui.payload_step(VIEW_KEY)
     with plugins_column, ui.tile(ui.TILE_INPUT, "embedding-step-plugins", fill_row=True):
-        choice = _render_plugins_step(plugins)
+        entries = _render_plugins_step(plugins)
 
-    ui.plugin_queue_tiles(choice.entries, plugins, ui.CONFIG_PREFIX, choice.range_target)
+    choice = ui.plugin_queue_tiles(entries, plugins, ui.CONFIG_PREFIX)
     config = ui.shared_configuration(plugins)
     distinct = ui.queue_distinct(config.plugins)
     ready = ui.action_ready(_missing_choices(source, choice))
@@ -92,7 +92,7 @@ def _missing_choices(source: Path | None, choice: ui.PluginChoice) -> list[str]:
     missing = [] if source is not None else ["folderu obrazów (krok 1. Obraz nośny)"]
     if not choice.entries:
         missing.append("algorytmu (krok 3. Algorytmy)")
-    return missing + ui.range_missing(choice, None)
+    return missing
 
 
 def _render_cover_step() -> Path | None:
@@ -111,11 +111,11 @@ def _render_cover_preview(source: Path) -> None:
         ui.cover_preview(images[0])
 
 
-def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> ui.PluginChoice:
+def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> list[ui.QueueEntry]:
     st.markdown("**3. Algorytmy**")
     if not plugins:
         st.info("Nie wykryto żadnej wtyczki; szczegóły w workspace/logs/app_errors.jsonl.")
-        return ui.PluginChoice([], False, None)
+        return []
     st.caption(
         "Każdy algorytm dodany do analizy to osobna gałąź tego samego nośnika (nigdy wynik poprzedniego algorytmu); "
         "ten sam algorytm można dodać kilka razy z innymi parametrami."

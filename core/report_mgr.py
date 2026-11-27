@@ -41,10 +41,10 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.cm import ScalarMappable
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, to_hex
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
+from scipy.interpolate import PchipInterpolator
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
 from core.metrics import METRIC_DECIMALS, NO_ATTACK, SUMMARY_COUNT_COLUMN, SUMMARY_GROUP_COLUMNS, SUMMARY_VALUE_COLUMNS
@@ -221,7 +221,20 @@ PLUGIN_PALETTE: tuple[str, ...] = (
 """Paleta wtyczek: kolor przypisany według kolejności rejestru (``engine.plugin_keys(workspace)``)."""
 
 DEGRADATION_COLOR_SCALE: str = "plasma"
-"""Ciągła paleta kolorów wykresu degradacji dla przebiegu jednego parametru liczbowego wtyczki (Plotly i PDF)."""
+"""Ciągła paleta kolorów dla przebiegu jednego parametru liczbowego wtyczki (Plotly i PDF)."""
+
+APPROXIMATION_METHOD_LABEL: str = "LOESS (lokalna regresja wielomianowa)"
+APPROXIMATION_FRAC: float = 0.28
+APPROXIMATION_GRID_POINTS: int = 120
+ROBUSTNESS_DENSE_GROUP_MAX: int = 8
+BAR_LABEL_MAX_ITEMS: int = 12
+DENSE_WHISKER_MAX: int = 12
+DEGRADATION_WHISKER_MAX_POINTS: int = 25
+TRADEOFF_ANNOTATE_MAX: int = 6
+BER_MATRIX_PDF_MAX_ROWS: int = 24
+MAX_MARK_SERIES_PAGE: int = 10
+ZERO_FLOOR_MARGIN: float = -0.025
+APPROXIMATION_FLOOR_ZERO_METRICS: frozenset[str] = frozenset({"psnr", "attack_psnr", "embed_time_s", "extract_time_s"})
 
 DEGRADATION_SIGNAL_TITLE: str = "Ataki sygnałowe"
 DEGRADATION_SIGNAL_DL_TITLE: str = "Ataki sygnałowe i DL"
@@ -585,10 +598,8 @@ def degradation_groups(table: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
     return groups
 
 
-def degradation_numeric_sweep(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> DegradationNumericSweep | None:
-    """Dane ciągłej skali kolorów, gdy tabela degradacji obejmuje 1 wtyczkę i co najmniej 2 wartości jednego parametru liczbowego."""
-    if table.empty or table["plugin"].nunique() != 1:
-        return None
+def _single_plugin_numeric_sweep(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> DegradationNumericSweep | None:
+    """Przebieg jednego parametru liczbowego dla ramki obejmującej dokładnie jedną wtyczkę."""
     unique_params = list(dict.fromkeys(table["params"]))
     if len(unique_params) < 2:
         return None
@@ -613,6 +624,155 @@ def degradation_numeric_sweep(table: pd.DataFrame, workspace: Path = WORKSPACE_D
         max_value=max_value,
         values_by_params=MappingProxyType(values_by_params),
     )
+
+
+def degradation_numeric_sweep(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> DegradationNumericSweep | None:
+    """Dane ciągłej skali kolorów, gdy tabela degradacji obejmuje 1 wtyczkę i co najmniej 2 wartości jednego parametru liczbowego."""
+    if table.empty or table["plugin"].nunique() != 1:
+        return None
+    return _single_plugin_numeric_sweep(table, workspace)
+
+
+def plugin_numeric_sweeps(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> dict[str, DegradationNumericSweep]:
+    """Przebiegi jednego parametru liczbowego dla każdej wtyczki obecnej w tabeli (także przy wielu wtyczkach).
+
+    Wtyczki o pojedynczym wariancie lub zmiennym parametrze nieliczbowym są pomijane – wykresy
+    porównawcze prezentują je jako odniesienia obok wtyczek z przebiegiem parametru.
+    """
+    if table.empty or "plugin" not in table.columns or "params" not in table.columns:
+        return {}
+    sweeps: dict[str, DegradationNumericSweep] = {}
+    for plugin in plugin_order(table["plugin"], workspace):
+        subset = table[table["plugin"] == plugin]
+        sweep = _single_plugin_numeric_sweep(subset, workspace)
+        if sweep is not None:
+            sweeps[plugin] = sweep
+    return sweeps
+
+
+def metric_bounds(metric: str | None) -> tuple[float | None, float | None]:
+    """Granice dziedziny metryki dla przycinania krzywej aproksymacji (brak wartości ujemnych dla BER/czasów/PSNR)."""
+    if metric is None:
+        return None, None
+    if metric in metrics.METRIC_DOMAINS:
+        low, high = metrics.METRIC_DOMAINS[metric]
+        return low, high
+    if metric in APPROXIMATION_FLOOR_ZERO_METRICS:
+        return 0.0, None
+    return None, None
+
+
+def approximation_curve(
+    x_values: Sequence[float] | np.ndarray | pd.Series,
+    y_values: Sequence[float] | np.ndarray | pd.Series,
+    metric: str | None = None,
+    frac: float = APPROXIMATION_FRAC,
+    grid_points: int = APPROXIMATION_GRID_POINTS,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Gładka linia aproksymacji LOESS (lokalna regresja wielomianowa z wagami trój sześciennymi) w zakresie danych.
+
+    Krzywa nie ekstrapoluje poza ``[min(x), max(x)]``, obsługuje powtarzające się wartości ``x`` i przycina
+    wynik do dziedziny metryki (``metric_bounds``). Dla mniej niż 3 różnych wartości ``x`` zwraca posortowane
+    punkty (lub średnie po powtórzonych ``x``).
+    """
+    raw_x = np.asarray(x_values, dtype=float)
+    raw_y = np.asarray(y_values, dtype=float)
+    valid = np.isfinite(raw_x) & np.isfinite(raw_y)
+    x = raw_x[valid]
+    y = raw_y[valid]
+    if len(x) < 2:
+        return x, y
+    order = np.argsort(x, kind="stable")
+    x, y = x[order], y[order]
+    if math.isclose(float(x[0]), float(x[-1]), rel_tol=0.0, abs_tol=1e-12):
+        return np.array([float(x[0])]), np.array([float(np.mean(y))])
+    unique_x = np.unique(x)
+    if len(unique_x) == 2:
+        means = np.array([float(np.mean(y[x == value])) for value in unique_x])
+        return unique_x, means
+
+    n = len(x)
+    n_grid = max(32, min(grid_points, n * 4))
+    grid = np.linspace(float(x[0]), float(x[-1]), n_grid)
+    if len(unique_x) <= 6:
+        grouped_y = np.array([float(np.mean(y[x == value])) for value in unique_x], dtype=float)
+        smoothed = np.asarray(PchipInterpolator(unique_x, grouped_y)(grid), dtype=float)
+    else:
+        span = max(frac, min(0.65, 7.0 / n))
+        neighbors = min(n, max(7, int(math.ceil(span * n))))
+        smoothed = np.empty_like(grid)
+        for index, x0 in enumerate(grid):
+            distances = np.abs(x - x0)
+            bandwidth = float(np.partition(distances, neighbors - 1)[neighbors - 1])
+            if bandwidth <= 1e-12:
+                smoothed[index] = float(np.mean(y[distances <= 1e-12]))
+                continue
+            scaled = np.clip(distances / (bandwidth * 1.0001), 0.0, 1.0)
+            weights = (1.0 - scaled**3) ** 3
+            active = weights > 0.0
+            active_unique = len(np.unique(x[active]))
+            degree = 2 if active_unique >= 4 else 1
+            dx = (x[active] - x0) / bandwidth
+            design = np.vstack([dx**power for power in range(degree + 1)]).T
+            sqrt_w = np.sqrt(weights[active])
+            try:
+                coeffs, *_ = np.linalg.lstsq(design * sqrt_w[:, None], y[active] * sqrt_w, rcond=None)
+                smoothed[index] = float(coeffs[0])
+            except np.linalg.LinAlgError:
+                smoothed[index] = float(np.average(y[active], weights=weights[active]))
+    low, high = metric_bounds(metric)
+    if low is not None:
+        smoothed = np.maximum(smoothed, low)
+    if high is not None:
+        smoothed = np.minimum(smoothed, high)
+    return grid, smoothed
+
+
+def rgba_color(hex_color: str, alpha: float) -> str:
+    """Konwersja koloru ``#rrggbb`` na zapis ``rgba(r, g, b, alpha)`` dla półprzezroczystych pasm niepewności."""
+    cleaned = hex_color.lstrip("#")
+    if len(cleaned) != 6:
+        return hex_color
+    red, green, blue = (int(cleaned[offset : offset + 2], 16) for offset in (0, 2, 4))
+    return f"rgba({red}, {green}, {blue}, {alpha:.3f})"
+
+
+def representative_series(
+    table: pd.DataFrame,
+    label_column: str = PLUGIN_LABEL_COLUMN,
+    max_items: int = MAX_MARK_SERIES_PAGE,
+    workspace: Path = WORKSPACE_DIR,
+) -> list[str]:
+    """Próbka przekrojowa wariantów dla dużej sesji: wszystkie wtyczki pojedyncze + równomierne punkty przebiegów.
+
+    Gwarantuje obecność wtyczek odniesienia oraz krańców i środka każdego przebiegu bez przekraczania ``max_items``
+    (chyba że samych wtyczek jest więcej niż ``max_items``, wtedy po 1 wariancie na wtyczkę).
+    """
+    all_labels = list(dict.fromkeys(table[label_column]))
+    if len(all_labels) <= max_items:
+        return all_labels
+    by_plugin: list[tuple[str, list[str]]] = []
+    for plugin in plugin_order(table["plugin"], workspace):
+        labels = list(dict.fromkeys(table.loc[table["plugin"] == plugin, label_column]))
+        if labels:
+            by_plugin.append((plugin, labels))
+    fixed_count = sum(1 for _, labels in by_plugin if len(labels) == 1)
+    swept = [(plugin, labels) for plugin, labels in by_plugin if len(labels) > 1]
+    remaining = max(len(swept), max_items - fixed_count)
+    selected: list[str] = []
+    swept_used = 0
+    for plugin, labels in by_plugin:
+        if len(labels) == 1:
+            selected.append(labels[0])
+            continue
+        swept_left = len(swept) - swept_used
+        quota = max(2, round(remaining / max(1, swept_left))) if remaining >= 2 else 1
+        quota = min(quota, len(labels))
+        indices = sorted({int(round(pos)) for pos in np.linspace(0, len(labels) - 1, quota)})
+        selected.extend(labels[index] for index in indices)
+        remaining = max(0, remaining - len(indices))
+        swept_used += 1
+    return selected
 
 
 def degradation_sweep_note(sweep: DegradationNumericSweep) -> str:
@@ -950,8 +1110,9 @@ def report_pages(session: str | Path, workspace: Path = WORKSPACE_DIR) -> list[F
             *_stage_pages(session_dir, manifest, workspace),
             *_summary_pages(results, workspace),
             *(
-                _scenario_page(results, scenario, session_dir, manifest, workspace)
+                page
                 for scenario in detect_scenarios(results, workspace)
+                for page in _scenario_pages(results, scenario, session_dir, manifest, workspace)
             ),
             *_fpr_pages(fpr_results, results, workspace),
         ]
@@ -1545,8 +1706,9 @@ def _thresholds_pages() -> list[Figure]:
                 "psnr, ssim – nośnik względem obrazu ze znakiem; attack_psnr, attack_ssim – obraz ze znakiem względem "
                 "obrazu po ataku (kaskada: obraz końcowy). Dla ataków geometrycznych (rotation, scaling, cropping) "
                 "PSNR po ataku mierzy także przesunięcie treści, a nie tylko degradację widoczną dla oka.",
-                "Wykresy scenariuszy: punkty i słupki – średnia, wąsy – zakres min–max po obrazach; linie przerywane "
-                f"– progi; linia kropkowana – odczyt losowy BER = {metrics.RANDOM_GUESS_BER}.",
+                "Wykresy scenariuszy: duże punkty – średnia, linia aproksymacji – "
+                f"{APPROXIMATION_METHOD_LABEL}, wąsy lub półprzezroczyste pasmo – zakres min–max po obrazach; "
+                f"linie przerywane – progi; linia kropkowana – odczyt losowy BER = {metrics.RANDOM_GUESS_BER}.",
                 "Kompromis niewidoczność–odporność: PSNR osadzenia (none) i średni BER po atakach z równym ważeniem "
                 "kategorii ataków (najpierw średnia w obrębie nazwy ataku, potem średnia kategorii – wiele wariantów "
                 f"jednego ataku nie dominuje wyniku); wąsy – {metrics.CONFIDENCE_LEVEL:.0%} CI po obrazach, rozrzut między "
@@ -1812,16 +1974,18 @@ def _draw_table_row(
         )
 
 
-def _scenario_page(
+def _scenario_pages(
     results: pd.DataFrame, scenario: Scenario, session: Path, manifest: Mapping[str, Any], workspace: Path
-) -> Figure:
+) -> list[Figure]:
     table = scenario_table(results, scenario, workspace)
-    note = _degradation_page_note(table, workspace) if scenario.kind == SCENARIO_DEGRADATION else ""
+    if scenario.kind == SCENARIO_BER_MATRIX:
+        return _ber_matrix_pages(table, scenario, workspace)
+    note = _scenario_page_note(scenario, table, workspace)
     figure = _chart_figure(A4_LANDSCAPE, note)
     figure.suptitle(f"{scenario.title}\n{_scenario_chips(scenario, table, workspace)}", fontsize=12, x=0.02, ha="left")
     if scenario.kind == SCENARIO_MARKS:
         _draw_marks(figure, table, session, manifest)
-        return figure
+        return [figure]
     drawers: Mapping[str, Callable[[Figure, pd.DataFrame, Scenario, Path], None]] = {
         SCENARIO_QUALITY: _draw_quality,
         SCENARIO_ROBUSTNESS: _draw_robustness,
@@ -1829,16 +1993,24 @@ def _scenario_page(
         SCENARIO_TRADEOFF: _draw_tradeoff,
         SCENARIO_ATTACK_PARAM: _draw_attack_param,
         SCENARIO_PLUGIN_PARAM: _draw_plugin_param,
-        SCENARIO_BER_MATRIX: _draw_ber_matrix,
         SCENARIO_TIMING: _draw_timing,
     }
     drawers[scenario.kind](figure, table, scenario, workspace)
-    return figure
+    return [figure]
+
+
+def _scenario_page_note(scenario: Scenario, table: pd.DataFrame, workspace: Path) -> str:
+    if scenario.kind == SCENARIO_DEGRADATION:
+        return _degradation_page_note(table, workspace)
+    if scenario.kind in (SCENARIO_QUALITY, SCENARIO_ROBUSTNESS, SCENARIO_TIMING) and plugin_numeric_sweeps(table, workspace):
+        return f"Linia aproksymacji: {APPROXIMATION_METHOD_LABEL}; pasmo – zakres min–max po obrazach."
+    return ""
 
 
 def _degradation_page_note(table: pd.DataFrame, workspace: Path) -> str:
-    sweep = degradation_numeric_sweep(table, workspace)
-    parts = [text for text in (degradation_sweep_note(sweep) if sweep else "", geometric_note(table["attack"])) if text]
+    sweeps = plugin_numeric_sweeps(table, workspace)
+    single_sweep = next(iter(sweeps.values())) if len(sweeps) == 1 else None
+    parts = [text for text in (degradation_sweep_note(single_sweep) if single_sweep else "", geometric_note(table["attack"])) if text]
     return " ".join(parts)
 
 
@@ -1871,14 +2043,15 @@ def _scenario_chips(scenario: Scenario, table: pd.DataFrame, workspace: Path) ->
 
 
 def _series_styles(table: pd.DataFrame, workspace: Path) -> dict[str, dict[str, Any]]:
+    colors = series_variant_colors(table, workspace=workspace)
     styles: dict[str, dict[str, Any]] = {}
     variant_counts: dict[str, int] = {}
     for plugin, label in dict.fromkeys(zip(table["plugin"], table[PLUGIN_LABEL_COLUMN])):
         variant = variant_counts.get(plugin, 0)
         variant_counts[plugin] = variant + 1
-        styles[label] = {
-            "color": plugin_color(plugin, workspace),
-            "hatch": VARIANT_HATCHES[variant % len(VARIANT_HATCHES)],
+        styles[str(label)] = {
+            "color": colors[str(label)],
+            "hatch": "",
             "marker": VARIANT_MARKERS[variant % len(VARIANT_MARKERS)],
         }
     return styles
@@ -1903,55 +2076,242 @@ def _plugin_list(plugins: Iterable[str], workspace: Path) -> str:
     return ", ".join(plugin_name(plugin, workspace) for plugin in plugin_order(plugins, workspace))
 
 
+def _apply_zero_floor(axis: Axes, metric: str) -> None:
+    """Niewielki dolny margines dla metryk nieujemnych na wykresach punktowo-liniowych, by 0.000 nie było ucięte."""
+    if metric != RANDOM_GUESS_METRIC:
+        return
+    low, high = axis.get_ylim()
+    if low > ZERO_FLOOR_MARGIN:
+        axis.set_ylim(ZERO_FLOOR_MARGIN, high)
+
+
+def _shared_numeric_sweep_param(sweeps: Mapping[str, DegradationNumericSweep]) -> str | None:
+    """Nazwa parametru, gdy wszystkie wtyczki z przebiegiem zmieniają ten sam parametr liczbowy; inaczej ``None``."""
+    if not sweeps:
+        return None
+    names = {sweep.param_name for sweep in sweeps.values()}
+    return next(iter(names)) if len(names) == 1 else None
+
+
+def _draw_point_comparison_axis(
+    axis: Axes,
+    table: pd.DataFrame,
+    metric: str,
+    styles: Mapping[str, Mapping[str, Any]],
+    workspace: Path,
+    thresholds: Sequence[Threshold] | None = None,
+    title: str = "",
+) -> bool:
+    """Porównanie 1-D na osi Matplotlib: duże punkty + linia aproksymacji LOESS zamiast zasłaniających słupków.
+
+    Zwraca ``True``, gdy dodano wpisy legendy (przebieg + wtyczki odniesienia).
+    """
+    sweeps = plugin_numeric_sweeps(table, workspace)
+    shared_param = _shared_numeric_sweep_param(sweeps)
+    has_legend = False
+    if shared_param is not None:
+        all_x: list[float] = []
+        single_plugin = table["plugin"].nunique() == 1
+        for plugin, sweep in sweeps.items():
+            sub = table[table["plugin"] == plugin].assign(_param_value=lambda df: df["params"].map(sweep.values_by_params))
+            ordered = sub.sort_values("_param_value", kind="stable")
+            x_values = ordered["_param_value"].to_numpy(dtype=float)
+            y_values = ordered[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            y_low = ordered[f"{metric}{MIN_SUFFIX}"].to_numpy(dtype=float)
+            y_high = ordered[f"{metric}{MAX_SUFFIX}"].to_numpy(dtype=float)
+            all_x.extend(x_values.tolist())
+            color = plugin_color(plugin, workspace)
+            if np.isfinite(y_low).any() and np.isfinite(y_high).any() and float(np.nanmax(y_high - y_low)) > 0.0:
+                axis.fill_between(x_values, y_low, y_high, color=color, alpha=0.14, linewidth=0, zorder=1)
+            gx, gy = approximation_curve(x_values, y_values, metric=metric)
+            axis.plot(gx, gy, color=color, linewidth=1.8, label=f"{sweep.plugin_name} (aproksymacja)", zorder=2)
+            point_colors = [styles[str(label)]["color"] for label in ordered[PLUGIN_LABEL_COLUMN]] if single_plugin else color
+            point_size = 46 if len(x_values) <= BAR_LABEL_MAX_ITEMS else 30
+            axis.scatter(x_values, y_values, c=point_colors, s=point_size, edgecolors="#1e293b", linewidths=0.55, zorder=3)
+            has_legend = True
+        x_min, x_max = (min(all_x), max(all_x)) if all_x else (0.0, 1.0)
+        for plugin in plugin_order(table["plugin"], workspace):
+            if plugin in sweeps:
+                continue
+            ref_rows = table[table["plugin"] == plugin]
+            color = plugin_color(plugin, workspace)
+            for _, row in ref_rows.iterrows():
+                mean_val = float(row[f"{metric}{MEAN_SUFFIX}"])
+                min_val = float(row[f"{metric}{MIN_SUFFIX}"])
+                max_val = float(row[f"{metric}{MAX_SUFFIX}"])
+                label = f"{row[PLUGIN_LABEL_COLUMN]} ({format_metric(metric, mean_val)})"
+                if math.isfinite(min_val) and math.isfinite(max_val) and max_val > min_val:
+                    axis.axhspan(min_val, max_val, color=color, alpha=0.10, zorder=1)
+                axis.axhline(mean_val, color=color, linestyle="-.", linewidth=1.6, label=label, zorder=2.5)
+                axis.scatter([x_min, x_max], [mean_val, mean_val], color=color, marker="D", s=42, edgecolors="#1e293b", linewidths=0.6, zorder=3.5)
+                has_legend = True
+        x_title = f"{next(iter(sweeps.values())).plugin_name}: {shared_param}" if len(sweeps) == 1 else shared_param
+    else:
+        labels = list(table[PLUGIN_LABEL_COLUMN])
+        positions = np.arange(len(labels), dtype=float)
+        values = table[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+        lower, upper = whiskers(table, metric)
+        point_colors = [styles[label]["color"] for label in labels]
+        if len(positions) >= 3:
+            gx, gy = approximation_curve(positions, values, metric=metric)
+            axis.plot(gx, gy, color="#94a3b8", linestyle="--", linewidth=1.4, zorder=2)
+        elif len(positions) == 2:
+            axis.plot(positions, values, color="#94a3b8", linestyle="--", linewidth=1.4, zorder=2)
+        if len(positions) <= DENSE_WHISKER_MAX:
+            axis.errorbar(
+                positions,
+                values,
+                yerr=np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)]),
+                fmt="none",
+                ecolor="#64748b",
+                elinewidth=1.1,
+                capsize=3,
+                zorder=2.5,
+            )
+        else:
+            y_low = table[f"{metric}{MIN_SUFFIX}"].to_numpy(dtype=float)
+            y_high = table[f"{metric}{MAX_SUFFIX}"].to_numpy(dtype=float)
+            if np.isfinite(y_low).any() and np.isfinite(y_high).any():
+                axis.fill_between(positions, y_low, y_high, color="#94a3b8", alpha=0.15, linewidth=0, zorder=1)
+        point_size = 70 if len(positions) <= BAR_LABEL_MAX_ITEMS else 32
+        axis.scatter(positions, values, c=point_colors, s=point_size, edgecolors="#1e293b", linewidths=0.65, zorder=3.5)
+        if len(labels) <= BAR_LABEL_MAX_ITEMS:
+            decimals = METRIC_DECIMALS[metric]
+            for pos, value, up in zip(positions, values, upper.to_numpy(dtype=float)):
+                if math.isfinite(value):
+                    anchor = value + (up if math.isfinite(up) else 0.0)
+                    axis.annotate(
+                        format_number(value, decimals),
+                        (pos, anchor),
+                        textcoords="offset points",
+                        xytext=(0, 5),
+                        ha="center",
+                        va="bottom",
+                        fontsize=6.5,
+                    )
+            low_y, high_y = axis.get_ylim()
+            if math.isfinite(high_y) and high_y > low_y:
+                axis.set_ylim(low_y, high_y + (high_y - low_y) * 0.12)
+        step = max(1, math.ceil(len(labels) / BAR_LABEL_MAX_ITEMS))
+        axis.set_xticks(positions[::step], labels[::step], rotation=30, ha="right")
+        x_title = SERIES_AXIS_TITLE
+    if title:
+        axis.set_title(title, loc="left", fontsize=8.5)
+    active_thresholds = METRIC_THRESHOLDS.get(metric, ()) if thresholds is None else thresholds
+    if active_thresholds:
+        low_y, high_y = axis.get_ylim()
+        t_values = [threshold.value for threshold in active_thresholds]
+        new_low = min(low_y, *t_values)
+        new_high = max(high_y, *t_values)
+        if new_low < low_y or new_high > high_y:
+            margin = max((new_high - new_low) * 0.06, 0.005)
+            axis.set_ylim(new_low - margin if new_low < low_y else low_y, new_high + margin if new_high > high_y else high_y)
+    _finish_axis(axis, metric, x_title, thresholds=thresholds)
+    _apply_zero_floor(axis, metric)
+    return has_legend
+
+
 def _draw_quality(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     styles = _series_styles(table, workspace)
-    labels = list(table[PLUGIN_LABEL_COLUMN])
-    for axis, metric in zip(figure.subplots(1, 2), scenario.metrics):
-        axis.bar(
-            labels,
-            table[f"{metric}{MEAN_SUFFIX}"],
-            yerr=_yerr(table, metric),
-            color=[styles[label]["color"] for label in labels],
-            hatch=[styles[label]["hatch"] for label in labels],
-            capsize=3,
-        )
-        _finish_axis(axis, metric, SERIES_AXIS_TITLE)
-        axis.tick_params(axis="x", labelrotation=30)
+    axes = figure.subplots(1, 2)
+    legend_added = False
+    for axis, metric in zip(axes, scenario.metrics):
+        legend_added = _draw_point_comparison_axis(axis, table, metric, styles, workspace) or legend_added
+    if legend_added:
+        axes[0].legend(fontsize=6.5)
 
 
 def _draw_robustness(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     styles = _series_styles(table, workspace)
-    for axis, metric in zip(figure.subplots(1, 2), scenario.metrics):
-        _grouped_bars(axis, table, metric, ATTACK_LABEL_COLUMN, styles)
-        _finish_axis(axis, metric, "Wariant ataku")
-    figure.axes[0].legend(fontsize=7)
+    attacks = list(dict.fromkeys(table[ATTACK_LABEL_COLUMN]))
+    axes = figure.subplots(1, 2)
+    if len(attacks) == 1:
+        legend_added = False
+        for axis_index, (axis, metric) in enumerate(zip(axes, scenario.metrics)):
+            attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
+            legend_added = (
+                _draw_point_comparison_axis(
+                    axis,
+                    table,
+                    metric,
+                    styles,
+                    workspace,
+                    thresholds=attacked_only,
+                    title=str(attacks[0]) if axis_index == 0 else "",
+                )
+                or legend_added
+            )
+        if legend_added:
+            axes[0].legend(fontsize=6.5)
+        return
+    for axis, metric in zip(axes, scenario.metrics):
+        _grouped_lines(axis, table, metric, ATTACK_LABEL_COLUMN, styles)
+        attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
+        _finish_axis(axis, metric, "Wariant ataku", thresholds=attacked_only)
+        _apply_zero_floor(axis, metric)
+    if len(styles) <= BAR_LABEL_MAX_ITEMS:
+        axes[0].legend(fontsize=6.5)
+    else:
+        plugin_handles = [
+            Line2D([], [], color=plugin_color(plugin, workspace), marker="o", linestyle="-", label=plugin_name(plugin, workspace))
+            for plugin in plugin_order(table["plugin"], workspace)
+        ]
+        axes[0].legend(handles=plugin_handles, fontsize=6.5)
 
 
-def _grouped_bars(
+def _grouped_lines(
     axis: Axes, table: pd.DataFrame, metric: str, category_column: str, styles: Mapping[str, Mapping[str, Any]]
 ) -> None:
     categories = list(dict.fromkeys(table[category_column]))
-    width = 0.8 / len(styles)
-    for index, (label, style) in enumerate(styles.items()):
+    dense = len(styles) > ROBUSTNESS_DENSE_GROUP_MAX
+    for label, style in styles.items():
         series = table[table[PLUGIN_LABEL_COLUMN] == label]
-        positions = [categories.index(category) + (index - (len(styles) - 1) / 2) * width for category in series[category_column]]
-        axis.bar(
+        positions = np.array([categories.index(category) for category in series[category_column]], dtype=float)
+        values = series[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+        if len(positions) >= 3:
+            gx, gy = approximation_curve(positions, values, metric=metric)
+            axis.plot(gx, gy, color=style["color"], linewidth=1.6 if not dense else 1.0, alpha=0.85 if not dense else 0.5, zorder=2)
+        else:
+            axis.plot(positions, values, color=style["color"], linewidth=1.6 if not dense else 1.0, alpha=0.85 if not dense else 0.5, zorder=2)
+        if not dense:
+            axis.errorbar(
+                positions,
+                values,
+                yerr=_yerr(series, metric),
+                fmt="none",
+                ecolor=style["color"],
+                alpha=0.55,
+                elinewidth=1.0,
+                capsize=2,
+                zorder=2.2,
+            )
+        axis.scatter(
             positions,
-            series[f"{metric}{MEAN_SUFFIX}"],
-            width,
-            yerr=_yerr(series, metric),
+            values,
             color=style["color"],
-            hatch=style["hatch"],
-            capsize=2,
-            label=label,
+            marker=style["marker"],
+            s=48 if not dense else 24,
+            edgecolors="#1e293b",
+            linewidths=0.5,
+            label=label if not dense else None,
+            zorder=3,
         )
     axis.set_xticks(range(len(categories)), categories, rotation=30, ha="right")
 
 
-def degradation_series_colors(
+def series_variant_colors(
     table: pd.DataFrame, label_column: str = PLUGIN_LABEL_COLUMN, workspace: Path = WORKSPACE_DIR
 ) -> dict[str, str]:
-    """Kolory wariantów na wykresie degradacji: odcienie koloru wtyczki, gdy jedna wtyczka ma kilka wariantów."""
+    """Jednolita paleta wariantów na wykresach: stały kolor wtyczki (1 wariant), odcienie jasności (wiele wariantów)
+    albo ciągła skala ``DEGRADATION_COLOR_SCALE`` (przebieg jednego parametru liczbowego jednej wtyczki)."""
+    sweep = degradation_numeric_sweep(table, workspace)
+    if sweep is not None:
+        cmap = matplotlib.colormaps[DEGRADATION_COLOR_SCALE]
+        span = sweep.max_value - sweep.min_value
+        return {
+            str(label): to_hex(cmap((sweep.values_by_params[str(params)] - sweep.min_value) / span))
+            for params, label in dict.fromkeys(zip(table["params"], table[label_column]))
+        }
     colors: dict[str, str] = {}
     for plugin, labels in table.groupby("plugin", sort=False)[label_column]:
         unique_labels = list(dict.fromkeys(labels))
@@ -1961,34 +2321,63 @@ def degradation_series_colors(
     return colors
 
 
+def degradation_series_colors(
+    table: pd.DataFrame, label_column: str = PLUGIN_LABEL_COLUMN, workspace: Path = WORKSPACE_DIR
+) -> dict[str, str]:
+    """Alias zgodności dla ``series_variant_colors`` na wykresie degradacji."""
+    return series_variant_colors(table, label_column=label_column, workspace=workspace)
+
+
 def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     """Metryka odporności w funkcji PSNR po ataku: osobne wiersze dla ataków sygnałowych i geometrycznych.
 
-    Dla pojedynczej wtyczki ze zmiennym jednym parametrem liczbowym kolor koduje wartość parametru w skali
-    ciągłej ``DEGRADATION_COLOR_SCALE`` ze wspólnym paskiem kolorów, a cienka linia łączy punkty jednego
-    wariantu ataku w kolejności parametru. W pozostałych przypadkach kolor oznacza wariant wtyczki (odcienie
-    koloru wtyczki przy kilku wariantach), a znacznik – nazwę ataku.
+    Dla jednego przebiegu liczbowego (także z wtyczkami odniesienia) kolor koduje wartość parametru w skali
+    ciągłej ``DEGRADATION_COLOR_SCALE`` ze wspólnym paskiem kolorów, linia aproksymacji LOESS łączy punkty
+    wariantu ataku, a wtyczki odniesienia rysowane są dużymi kontrastowymi punktami. Dla pozostałych sesji
+    kolor oznacza wtyczkę/wariant, a przy wielu wariantach legenda jest grupowana po wtyczce.
     """
     quality_metric, *robustness_metrics = scenario.metrics
     groups = degradation_groups(table)
     if not groups:
         return
-    sweep = degradation_numeric_sweep(table, workspace)
+    sweeps = plugin_numeric_sweeps(table, workspace)
+    single_sweep = next(iter(sweeps.items())) if len(sweeps) == 1 else None
     series_colors = degradation_series_colors(table, workspace=workspace)
     all_markers = _attack_markers(table)
     axes_grid = np.atleast_2d(figure.subplots(len(groups), len(robustness_metrics)))
-    norm = Normalize(vmin=sweep.min_value, vmax=sweep.max_value) if sweep is not None else None
-    cmap = matplotlib.colormaps[DEGRADATION_COLOR_SCALE] if sweep is not None else None
+    norm = Normalize(vmin=single_sweep[1].min_value, vmax=single_sweep[1].max_value) if single_sweep is not None else None
+    cmap = matplotlib.colormaps[DEGRADATION_COLOR_SCALE] if single_sweep is not None else None
     for row_index, (group_title, group_table) in enumerate(groups):
         row_axes = axes_grid[row_index]
         panel_title = group_title if len(groups) > 1 else ""
-        if sweep is not None and norm is not None and cmap is not None:
-            _draw_degradation_sweep_row(row_axes, group_table, quality_metric, robustness_metrics, sweep, all_markers, norm, cmap, panel_title)
+        if single_sweep is not None and norm is not None and cmap is not None:
+            _draw_degradation_sweep_row(
+                row_axes,
+                group_table,
+                quality_metric,
+                robustness_metrics,
+                single_sweep[0],
+                single_sweep[1],
+                all_markers,
+                norm,
+                cmap,
+                panel_title,
+                workspace,
+            )
         else:
-            _draw_degradation_series_row(row_axes, group_table, quality_metric, robustness_metrics, series_colors, all_markers, panel_title)
-    if sweep is not None and norm is not None and cmap is not None:
+            _draw_degradation_series_row(
+                row_axes, group_table, quality_metric, robustness_metrics, series_colors, all_markers, panel_title, workspace
+            )
+    if single_sweep is not None and norm is not None and cmap is not None:
         mappable = ScalarMappable(norm=norm, cmap=cmap)
-        figure.colorbar(mappable, ax=axes_grid, location="right", shrink=0.85, pad=0.02, label=f"{sweep.plugin_name}: {sweep.param_name}")
+        figure.colorbar(
+            mappable,
+            ax=axes_grid,
+            location="right",
+            shrink=0.85,
+            pad=0.02,
+            label=f"{single_sweep[1].plugin_name}: {single_sweep[1].param_name}",
+        )
 
 
 def _draw_degradation_series_row(
@@ -1999,27 +2388,49 @@ def _draw_degradation_series_row(
     series_colors: Mapping[str, str],
     all_markers: Mapping[str, str],
     panel_title: str,
+    workspace: Path,
 ) -> None:
     present_labels = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
     present_attacks = ordered_attacks(table["attack"].unique())
+    show_whiskers = len(table) <= DEGRADATION_WHISKER_MAX_POINTS
+    compact_legend = len(present_labels) > BAR_LABEL_MAX_ITEMS
     for axis_index, (axis, metric) in enumerate(zip(axes, robustness_metrics)):
-        for (label, attack), points in table.groupby([PLUGIN_LABEL_COLUMN, "attack"], sort=False):
+        group_cols = ["plugin", "attack"] if compact_legend else [PLUGIN_LABEL_COLUMN, "attack"]
+        for (group_key, attack), points in table.groupby(group_cols, sort=False):
             ordered = points.sort_values(f"{quality_metric}{MEAN_SUFFIX}")
-            axis.errorbar(
-                ordered[f"{quality_metric}{MEAN_SUFFIX}"],
-                ordered[f"{metric}{MEAN_SUFFIX}"],
-                yerr=_yerr(ordered, metric),
-                color=series_colors[label],
+            x_vals = ordered[f"{quality_metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            y_vals = ordered[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            color = plugin_color(str(group_key), workspace) if compact_legend else series_colors[str(group_key)]
+            if len(ordered) >= 3:
+                gx, gy = approximation_curve(x_vals, y_vals, metric=metric)
+                axis.plot(gx, gy, color=color, linewidth=1.3, alpha=0.8, zorder=2)
+            elif len(ordered) == 2:
+                axis.plot(x_vals, y_vals, color=color, linewidth=1.3, alpha=0.8, zorder=2)
+            if show_whiskers:
+                axis.errorbar(x_vals, y_vals, yerr=_yerr(ordered, metric), fmt="none", ecolor=color, alpha=0.55, capsize=2, zorder=2.2)
+            axis.scatter(
+                x_vals,
+                y_vals,
+                color=color,
                 marker=all_markers[str(attack)],
-                linestyle="-" if len(ordered) > 1 else "none",
-                capsize=2,
+                s=44 if show_whiskers else 28,
+                edgecolors="#1e293b",
+                linewidths=0.45,
+                zorder=3,
             )
         axis.ticklabel_format(useOffset=False)
         if panel_title and axis_index == 0:
             axis.set_title(panel_title, loc="left", fontsize=9, weight="bold")
         attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
         _finish_axis(axis, metric, METRIC_AXIS_TITLES[quality_metric], thresholds=attacked_only)
-    series_handles = [Line2D([], [], color=series_colors[label], label=label) for label in present_labels]
+        _apply_zero_floor(axis, metric)
+    if compact_legend:
+        series_handles = [
+            Line2D([], [], color=plugin_color(plugin, workspace), linewidth=2.0, label=plugin_name(plugin, workspace))
+            for plugin in plugin_order(table["plugin"], workspace)
+        ]
+    else:
+        series_handles = [Line2D([], [], color=series_colors[label], linewidth=2.0, label=label) for label in present_labels]
     attack_handles = [
         Line2D([], [], color="gray", marker=all_markers[attack], linestyle="none", label=attack) for attack in present_attacks
     ]
@@ -2031,30 +2442,31 @@ def _draw_degradation_sweep_row(
     table: pd.DataFrame,
     quality_metric: str,
     robustness_metrics: Sequence[str],
+    swept_plugin: str,
     sweep: DegradationNumericSweep,
     all_markers: Mapping[str, str],
     norm: Normalize,
     cmap: Any,
     panel_title: str,
+    workspace: Path,
 ) -> None:
     present_attacks = ordered_attacks(table["attack"].unique())
+    swept_rows = table[table["plugin"] == swept_plugin]
+    ref_rows = table[table["plugin"] != swept_plugin]
+    show_whiskers = len(swept_rows) <= DEGRADATION_WHISKER_MAX_POINTS
     for axis_index, (axis, metric) in enumerate(zip(axes, robustness_metrics)):
-        for (attack, _attack_variant), points in table.groupby(["attack", ATTACK_LABEL_COLUMN], sort=False):
+        for (attack, _attack_variant), points in swept_rows.groupby(["attack", ATTACK_LABEL_COLUMN], sort=False):
             ordered = points.assign(_param_value=points["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
             x_values = ordered[f"{quality_metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
             y_values = ordered[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
             param_values = ordered["_param_value"].to_numpy(dtype=float)
-            axis.errorbar(
-                x_values,
-                y_values,
-                yerr=_yerr(ordered, metric),
-                color="#94a3b8",
-                fmt="-" if len(ordered) > 1 else "none",
-                linewidth=0.9,
-                alpha=0.65,
-                capsize=2,
-                zorder=2,
-            )
+            if len(ordered) >= 3:
+                gx, gy = approximation_curve(x_values, y_values, metric=metric)
+                axis.plot(gx, gy, color="#64748b", linewidth=1.2, alpha=0.7, zorder=2)
+            elif len(ordered) == 2:
+                axis.plot(x_values, y_values, color="#64748b", linewidth=1.2, alpha=0.7, zorder=2)
+            if show_whiskers:
+                axis.errorbar(x_values, y_values, yerr=_yerr(ordered, metric), fmt="none", ecolor="#94a3b8", alpha=0.65, capsize=2, zorder=2.1)
             axis.scatter(
                 x_values,
                 y_values,
@@ -2062,67 +2474,133 @@ def _draw_degradation_sweep_row(
                 cmap=cmap,
                 norm=norm,
                 marker=all_markers[str(attack)],
-                s=34,
-                edgecolors="#334155",
+                s=36 if show_whiskers else 26,
+                edgecolors="#1e293b",
                 linewidths=0.45,
                 zorder=3,
+            )
+        for (plugin, attack), points in ref_rows.groupby(["plugin", "attack"], sort=False):
+            x_values = points[f"{quality_metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            y_values = points[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            color = plugin_color(str(plugin), workspace)
+            axis.scatter(
+                x_values,
+                y_values,
+                color=color,
+                marker=all_markers[str(attack)],
+                s=76,
+                edgecolors="#0f172a",
+                linewidths=1.1,
+                zorder=4,
             )
         axis.ticklabel_format(useOffset=False)
         if panel_title and axis_index == 0:
             axis.set_title(panel_title, loc="left", fontsize=9, weight="bold")
         attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
         _finish_axis(axis, metric, METRIC_AXIS_TITLES[quality_metric], thresholds=attacked_only)
+        _apply_zero_floor(axis, metric)
+    ref_handles = [
+        Line2D(
+            [],
+            [],
+            color=plugin_color(plugin, workspace),
+            marker="o",
+            linestyle="none",
+            markersize=7.0,
+            markeredgecolor="#0f172a",
+            label=f"{plugin_name(plugin, workspace)} (odniesienie)",
+        )
+        for plugin in plugin_order(ref_rows["plugin"], workspace)
+    ]
     attack_handles = [
         Line2D([], [], color="#475569", marker=all_markers[attack], linestyle="none", markersize=5.5, label=attack)
         for attack in present_attacks
     ]
-    axes[0].legend(handles=attack_handles, title="Atak (znacznik)", fontsize=6.5, title_fontsize=6.5)
+    axes[0].legend(handles=[*ref_handles, *attack_handles], title="Atak (znacznik)", fontsize=6.2, title_fontsize=6.2, framealpha=0.88, loc="best")
 
 
 def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
-    """BER po atakach (równe ważenie kategorii w obrębie rodziny) w funkcji PSNR osadzenia; wąsy – 95% CI po obrazach.
+    """BER po atakach (równe ważenie kategorii w obrębie rodziny) w funkcji PSNR osadzenia; wąsy lub pasmo 95% CI.
 
     Seria na wtyczkę × rodzinę ataków (``tradeoff_families``): kolor – wtyczka, znacznik i linia – rodzina
-    (``FAMILY_PLOT_STYLES``); warianty wtyczki w obrębie rodziny połączone linią.
+    (``FAMILY_PLOT_STYLES``); przy gęstym przebiegu (> 6 wariantów) linia aproksymacji LOESS, półprzezroczyste
+    pasmo 95% CI oraz opisy wyłącznie punktów kluczowych (krańce i środek).
     """
     quality_metric, robustness_metric = scenario.metrics
     axis = figure.subplots()
     for (family, plugin), points in tradeoff_families(table).groupby([FAMILY_COLUMN, "plugin"], sort=False):
         ordered = points.sort_values(f"{quality_metric}{MEAN_SUFFIX}")
-        x_values = ordered[f"{quality_metric}{MEAN_SUFFIX}"]
-        y_values = ordered[f"{robustness_metric}{MEAN_SUFFIX}"]
+        x_values = ordered[f"{quality_metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+        y_values = ordered[f"{robustness_metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
         style = FAMILY_PLOT_STYLES[str(family)]
-        axis.errorbar(
-            x_values,
-            y_values,
-            xerr=_confidence_err(ordered, quality_metric),
-            yerr=_confidence_err(ordered, robustness_metric),
-            color=plugin_color(str(plugin), workspace),
-            marker=style["marker"],
-            linestyle=style["linestyle"] if len(ordered) > 1 else "none",
-            capsize=3,
-            label=family_series_label(plugin_name(str(plugin), workspace), str(family)),
-        )
-        if len(ordered) > 1:
+        color = plugin_color(str(plugin), workspace)
+        dense = len(ordered) > TRADEOFF_ANNOTATE_MAX
+        if dense:
+            ci_low = ordered[f"{robustness_metric}{CI_LOW_SUFFIX}"].to_numpy(dtype=float)
+            ci_high = ordered[f"{robustness_metric}{CI_HIGH_SUFFIX}"].to_numpy(dtype=float)
+            if np.isfinite(ci_low).any() and np.isfinite(ci_high).any():
+                axis.fill_between(x_values, ci_low, ci_high, color=color, alpha=0.14, linewidth=0, zorder=1)
+            gx, gy = approximation_curve(x_values, y_values, metric=robustness_metric)
+            axis.plot(gx, gy, color=color, linestyle=style["linestyle"], linewidth=1.9, zorder=2)
+            axis.errorbar(
+                x_values,
+                y_values,
+                color=color,
+                marker=style["marker"],
+                markersize=5.5,
+                markeredgecolor="#1e293b",
+                markeredgewidth=0.5,
+                linestyle="none",
+                label=family_series_label(plugin_name(str(plugin), workspace), str(family)),
+                zorder=3,
+            )
+            key_indices = sorted({0, len(ordered) // 2, len(ordered) - 1})
+            for index in key_indices:
+                label = str(ordered[PLUGIN_LABEL_COLUMN].iloc[index])
+                axis.annotate(label, (x_values[index], y_values[index]), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=6)
+        else:
+            if len(ordered) >= 3:
+                gx, gy = approximation_curve(x_values, y_values, metric=robustness_metric)
+                axis.plot(gx, gy, color=color, linestyle=style["linestyle"], linewidth=1.7, zorder=2)
+            axis.errorbar(
+                x_values,
+                y_values,
+                xerr=_confidence_err(ordered, quality_metric),
+                yerr=_confidence_err(ordered, robustness_metric),
+                color=color,
+                marker=style["marker"],
+                markersize=7.5 if len(ordered) == 1 else 6.0,
+                markeredgecolor="#1e293b",
+                markeredgewidth=0.6,
+                linestyle=style["linestyle"] if len(ordered) == 2 else "none",
+                capsize=3,
+                label=family_series_label(plugin_name(str(plugin), workspace), str(family)),
+                zorder=3,
+            )
             for label, x_value, y_value in zip(ordered[PLUGIN_LABEL_COLUMN], x_values, y_values):
-                axis.annotate(label, (x_value, y_value), textcoords="offset points", xytext=(4, 4), fontsize=6)
+                axis.annotate(str(label), (x_value, y_value), textcoords="offset points", xytext=(5, 4), fontsize=6.5)
     _labelled_vline(axis, METRIC_THRESHOLDS[quality_metric][0])
     axis.ticklabel_format(useOffset=False)
     _finish_axis(axis, robustness_metric, METRIC_AXIS_TITLES[quality_metric], thresholds=ATTACKED_BER_THRESHOLDS)
+    _apply_zero_floor(axis, robustness_metric)
     axis.legend(fontsize=7)
 
 
 def _draw_attack_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     styles = _series_styles(table, workspace)
+    dense_multi = len(styles) > 2 and table[VALUE_COLUMN].nunique() > DENSE_WHISKER_MAX
     for axis, metric in zip(figure.subplots(1, len(scenario.metrics)), scenario.metrics):
         if not has_values(table, f"{metric}{MEAN_SUFFIX}"):
             _no_values(axis, metric)
             continue
         for label, style in styles.items():
             series = table[table[PLUGIN_LABEL_COLUMN] == label]
-            _line(axis, series, metric, label, color=style["color"], marker=style["marker"])
-        _finish_axis(axis, metric, f"{scenario.attack}.{scenario.param}")
-    figure.axes[0].legend(fontsize=7)
+            _line(axis, series, metric, label, color=style["color"], marker=style["marker"], suppress_whiskers=dense_multi)
+        attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
+        _finish_axis(axis, metric, f"{scenario.attack}.{scenario.param}", thresholds=attacked_only)
+        _apply_zero_floor(axis, metric)
+    if len(styles) <= BAR_LABEL_MAX_ITEMS:
+        figure.axes[0].legend(fontsize=7)
 
 
 def _draw_plugin_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
@@ -2130,23 +2608,70 @@ def _draw_plugin_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, 
     x_title = f"{plugin_name(str(scenario.plugin), workspace)}: {scenario.param}"
     quality_axes, robustness_axes = figure.subplots(2, 2)
     baseline = table[table["attack"] == NO_ATTACK]
+    attack_labels = list(dict.fromkeys(table[ATTACK_LABEL_COLUMN]))
+    attack_markers = _attack_markers(table)
+    dense_multi = len(attack_labels) > 2 and table[VALUE_COLUMN].nunique() > DENSE_WHISKER_MAX
     for axis, metric in zip(quality_axes, PLUGIN_SWEEP_QUALITY_METRICS):
         _line(axis, baseline, metric, NO_ATTACK, color=plugin_color(str(scenario.plugin), workspace), marker="o")
         _finish_axis(axis, metric, x_title)
     for axis, metric in zip(robustness_axes, PLUGIN_SWEEP_ROBUSTNESS_METRICS):
-        for label in dict.fromkeys(table[ATTACK_LABEL_COLUMN]):
-            _line(axis, table[table[ATTACK_LABEL_COLUMN] == label], metric, label, marker="o")
+        for index, label in enumerate(attack_labels):
+            sub = table[table[ATTACK_LABEL_COLUMN] == label]
+            attack_name = str(sub["attack"].iloc[0])
+            _line(
+                axis,
+                sub,
+                metric,
+                label,
+                color=PLUGIN_PALETTE[index % len(PLUGIN_PALETTE)],
+                marker=attack_markers.get(attack_name, "o"),
+                suppress_whiskers=dense_multi,
+            )
         _finish_axis(axis, metric, x_title)
-    robustness_axes[0].legend(fontsize=6)
+        _apply_zero_floor(axis, metric)
+    handles, labels = robustness_axes[0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="outside lower center", ncol=min(4, max(1, len(labels))), fontsize=6.2, frameon=True)
 
 
-def _line(axis: Axes, series: pd.DataFrame, metric: str, label: str, **style: Any) -> None:
+def _line(axis: Axes, series: pd.DataFrame, metric: str, label: str, suppress_whiskers: bool = False, **style: Any) -> None:
     values = list(series[VALUE_COLUMN])
-    positions = values if all(isinstance(value, int | float) and not isinstance(value, bool) for value in values) else [str(value) for value in values]
+    numeric = all(isinstance(value, int | float) and not isinstance(value, bool) for value in values)
+    y_values = series[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+    color = style.get("color")
+    marker = style.get("marker", "o")
+    if numeric:
+        x_values = np.asarray(values, dtype=float)
+        if len(x_values) > DENSE_WHISKER_MAX:
+            if not suppress_whiskers:
+                y_low = series[f"{metric}{MIN_SUFFIX}"].to_numpy(dtype=float)
+                y_high = series[f"{metric}{MAX_SUFFIX}"].to_numpy(dtype=float)
+                if np.isfinite(y_low).any() and np.isfinite(y_high).any():
+                    axis.fill_between(x_values, y_low, y_high, color=color, alpha=0.14, linewidth=0, zorder=1)
+            gx, gy = approximation_curve(x_values, y_values, metric=metric)
+            axis.plot(gx, gy, color=color, linewidth=1.6, label=label, zorder=2.5)
+            axis.scatter(x_values, y_values, color=color, marker=marker, s=22, edgecolors="#1e293b", linewidths=0.35, zorder=3)
+            return
+        if len(x_values) >= 3:
+            gx, gy = approximation_curve(x_values, y_values, metric=metric)
+            axis.plot(gx, gy, color=color, linewidth=1.6, zorder=2)
+        if not suppress_whiskers:
+            axis.errorbar(
+                x_values,
+                y_values,
+                yerr=_yerr(series, metric),
+                fmt="none",
+                ecolor=color,
+                alpha=0.55,
+                capsize=2.5,
+                zorder=2.2,
+            )
+        axis.scatter(x_values, y_values, color=color, marker=marker, s=42, edgecolors="#1e293b", linewidths=0.45, label=label, zorder=3)
+        return
+    positions = [str(value) for value in values]
     axis.errorbar(
         positions,
-        series[f"{metric}{MEAN_SUFFIX}"],
-        yerr=_yerr(series, metric),
+        y_values,
+        yerr=None if suppress_whiskers else _yerr(series, metric),
         capsize=3,
         label=label,
         **style,
@@ -2163,6 +2688,21 @@ def _no_values(axis: Axes, metric: str) -> None:
         va="center",
         transform=axis.transAxes,
     )
+
+
+def _ber_matrix_pages(table: pd.DataFrame, scenario: Scenario, workspace: Path) -> list[Figure]:
+    """Mapa ciepła średniego BER dzielona na strony A4 przy > ``BER_MATRIX_PDF_MAX_ROWS`` wariantach."""
+    rows = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
+    chunks = [rows[start : start + BER_MATRIX_PDF_MAX_ROWS] for start in range(0, len(rows), BER_MATRIX_PDF_MAX_ROWS)] or [[]]
+    pages: list[Figure] = []
+    for index, chunk in enumerate(chunks):
+        part = table[table[PLUGIN_LABEL_COLUMN].isin(chunk)] if chunk else table
+        figure = _chart_figure(A4_LANDSCAPE)
+        suffix = f" – część {index + 1}/{len(chunks)}" if len(chunks) > 1 else ""
+        figure.suptitle(f"{scenario.title}{suffix}\n{_scenario_chips(scenario, part, workspace)}", fontsize=12, x=0.02, ha="left")
+        _draw_ber_matrix(figure, part, scenario, workspace)
+        pages.append(figure)
+    return pages
 
 
 def _draw_ber_matrix(figure: Figure, table: pd.DataFrame, scenario: Scenario, _workspace: Path) -> None:
@@ -2252,27 +2792,13 @@ def _draw_mark(axis: Axes, logo: np.ndarray | None, caption: str) -> None:
 
 
 def _draw_timing(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
-    axis = figure.subplots()
     styles = _series_styles(table, workspace)
-    labels = list(table[PLUGIN_LABEL_COLUMN])
-    width = 0.38
-    for offset, metric, hatch in ((-width / 2, "embed_time_s", ""), (width / 2, "extract_time_s", "//")):
-        axis.bar(
-            np.arange(len(labels)) + offset,
-            table[f"{metric}{MEAN_SUFFIX}"],
-            width,
-            yerr=_yerr(table, metric),
-            color=[styles[label]["color"] for label in labels],
-            hatch=hatch,
-            capsize=3,
-        )
-    axis.set_xticks(range(len(labels)), labels, rotation=30, ha="right")
-    axis.set_xlabel(SERIES_AXIS_TITLE)
-    axis.set_ylabel("Czas [s]")
-    axis.legend(
-        handles=[Patch(facecolor="lightgray", label="embed()"), Patch(facecolor="lightgray", hatch="//", label="extract()")],
-        fontsize=7,
-    )
+    axes = figure.subplots(1, 2)
+    legend_added = False
+    for axis, metric in zip(axes, scenario.metrics):
+        legend_added = _draw_point_comparison_axis(axis, table, metric, styles, workspace) or legend_added
+    if legend_added:
+        axes[0].legend(fontsize=6.5)
 
 
 def _fpr_pages(fpr_results: pd.DataFrame, results: pd.DataFrame, workspace: Path) -> list[Figure]:

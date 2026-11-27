@@ -10,7 +10,7 @@ bieżącej sesji.
 """
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,9 +54,10 @@ PLAN_DESCRIPTIONS: Mapping[str, str] = {
         "kafelek porównawczy dla ataku i osobny kafelek przebiegu dla każdego algorytmu."
     ),
     PLAN_PLUGIN_SWEEP: (
-        f"Algorytm z listy z zakresem jednego parametru („Zakres parametru algorytmu”, co najmniej "
-        f"{report_mgr.MIN_SWEEP_VALUES} wartości): PSNR i SSIM (wariant none) oraz BER na liście ataków w funkcji "
-        "wartości parametru."
+        f"Co najmniej jeden algorytm z listy z włączonym zakresem parametru („Zakres parametru” w kafelku algorytmu, "
+        f"co najmniej {report_mgr.MIN_SWEEP_VALUES} wartości): PSNR i SSIM (wariant none) oraz BER na liście ataków "
+        "w funkcji wartości parametru. Zakresy można ustawiać niezależnie na wielu kafelkach (także dla drugiego "
+        "parametru tego samego algorytmu)."
     ),
     PLAN_FPR: (
         "Odczyt ładunku każdym algorytmem z listy z nieznakowanych obrazów folderu (bez osadzania i ataków): "
@@ -100,10 +101,9 @@ def render() -> None:
         "algorytmów, przebieg parametru ataku lub algorytmu, FPR); nowa analiza przenosi bieżącą sesję do "
         "workspace/previous/.",
     )
-    plan_requested = _apply_queries()
-    expanded = plan_requested or not _has_session_results(storage_mgr.current_dir())
+    _apply_queries()
     plugins = engine.discover_plugins()
-    with ui.panel("Konfiguracja analizy", PANEL_KEY, expanded=expanded):
+    with ui.panel("Konfiguracja analizy", PANEL_KEY, expanded=not _has_session_results(storage_mgr.current_dir())):
         request = _render_configuration(plugins)
     if request is not None:
         _run(request)
@@ -127,20 +127,14 @@ def render() -> None:
         )
 
 
-def _apply_queries() -> bool:
-    """Parametr ``plan=1`` (przycisk „Zaplanuj badanie” w ``Menu``) otwiera panel; stosowany jednorazowo.
-
-    Returns:
-        Czy przejście prosi o otwarty panel konfiguracji.
-    """
+def _apply_queries() -> None:
+    """Parametr ``plan=1`` (przycisk „Zaplanuj badanie” w ``Menu``) otwiera panel; stosowany jednorazowo."""
     plan = st.query_params.get(PLAN_QUERY)
     if plan is None:
-        return False
+        return
     del st.query_params[PLAN_QUERY]
-    if plan != PLAN_OPEN:
-        return False
-    st.session_state[PANEL_KEY] = True
-    return True
+    if plan == PLAN_OPEN:
+        st.session_state[PANEL_KEY] = True
 
 
 def _has_session_results(session: Path) -> bool:
@@ -174,7 +168,7 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
         ui.payload_step(VIEW_KEY)
     with plugin_column:
         st.markdown("**Algorytmy**")
-        plugin_choice = ui.plugin_steps(plugins)
+        plugin_entries = ui.plugin_steps(plugins)
     attack_grid = st.container()
     with attack_column:
         st.markdown("**Ataki i kaskady**")
@@ -184,12 +178,12 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
         else:
             attack_choice = ui.AttackChoice([], False, None)
             st.caption(FPR_ONLY_ATTACKS_NOTE)
-    ui.plugin_queue_tiles(plugin_choice.entries, plugins, ui.CONFIG_PREFIX, plugin_choice.range_target)
+    plugin_choice = ui.plugin_queue_tiles(plugin_entries, plugins, ui.CONFIG_PREFIX)
 
     config = ui.shared_configuration(plugins)
     engine_source = _plan_source(plan, config)
     distinct = ui.queue_distinct(config.plugins)
-    ready = ui.action_ready(_missing_choices(plan, engine_source, plugin_choice, attack_choice, config))
+    ready = ui.action_ready(_missing_choices(plan, engine_source, plugin_choice, attack_choice, config, plugins))
     clicked = st.button(
         ACTION_SINGLE if plan == PLAN_SINGLE else ACTION_STUDY,
         type="primary",
@@ -247,6 +241,7 @@ def _missing_choices(
     plugin_choice: ui.PluginChoice,
     attack_choice: ui.AttackChoice,
     config: ui.SharedConfiguration,
+    registry: Mapping[str, engine.PluginInfo],
 ) -> list[str]:
     """Brakujące wybory planu (W17): nośnik, liczba wpisów i zakres wymagany przez plan przebiegu parametru."""
     missing = [] if source is not None else ["obrazu nośnego" if plan == PLAN_SINGLE else "folderu obrazów"]
@@ -258,8 +253,8 @@ def _missing_choices(
     if plan == PLAN_ATTACK_SWEEP:
         missing.extend(_attack_sweep_missing(attack_choice, config.attacks))
     if plan == PLAN_PLUGIN_SWEEP and entries:
-        missing.extend(_plugin_sweep_missing(plugin_choice, config.plugins))
-    return missing + ui.range_missing(plugin_choice, attack_choice)
+        missing.extend(_plugin_sweep_missing(plugin_choice, config.plugins, registry))
+    return missing + ui.range_missing(attack_choice)
 
 
 def _attack_sweep_missing(attack_choice: ui.AttackChoice, attacks: Iterable[ui.AttackCascade]) -> list[str]:
@@ -283,14 +278,29 @@ def _attack_sweep_missing(attack_choice: ui.AttackChoice, attacks: Iterable[ui.A
     return _sweep_count_missing("parametru ataku", values)
 
 
-def _plugin_sweep_missing(plugin_choice: ui.PluginChoice, plugins: Iterable[ui.PluginRequest]) -> list[str]:
-    """Wymagania planu przebiegu parametru algorytmu: włączony zakres z co najmniej ``MIN_SWEEP_VALUES`` wartościami."""
+def _plugin_sweep_missing(
+    plugin_choice: ui.PluginChoice,
+    plugins: Sequence[ui.PluginRequest],
+    registry: Mapping[str, engine.PluginInfo],
+) -> list[str]:
+    """Wymagania planu przebiegu parametru algorytmu: co najmniej jeden włączony zakres, każdy ≥ ``MIN_SWEEP_VALUES``."""
+    if not any(
+        entry.plugin in registry and ui.plugin_range_params(registry[entry.plugin])
+        for entry in plugin_choice.entries
+    ):
+        return ["parametru zakresu algorytmu (lista algorytmów nie ma parametru liczbowego z granicami)"]
     if not plugin_choice.range_enabled:
-        return ["zakresu parametru algorytmu („Zakres parametru algorytmu” pod listą algorytmów)"]
-    if plugin_choice.range_target is None:
-        return []
-    values = (value for _, params in plugins for value in params.values())
-    return _sweep_count_missing("parametru algorytmu", values)
+        return ["zakresu parametru algorytmu („Zakres parametru” w kafelku algorytmu)"]
+    missing: list[str] = []
+    for target in plugin_choice.range_targets:
+        params = plugins[target.number - 1][1] if target.number <= len(plugins) else {}
+        count = ui.range_value_count(params.get(target.param))
+        if count < report_mgr.MIN_SWEEP_VALUES:
+            missing.append(
+                f"zakresu {target.label} z co najmniej {report_mgr.MIN_SWEEP_VALUES} wartościami "
+                f"(start..stop..step; obecnie {count}, limit {engine.MAX_RANGE_VALUES})"
+            )
+    return missing
 
 
 def _sweep_count_missing(domain: str, values: Iterable[Any]) -> list[str]:

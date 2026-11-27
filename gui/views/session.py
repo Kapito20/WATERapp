@@ -194,11 +194,21 @@ def _render_current_session(current: Mapping[str, Any]) -> None:
     images = [Path(image).name for image in manifest.get("images", [])]
     with st.expander(f"Obrazy ({len(images)})"):
         st.markdown("\n".join(f"- `{name}`" for name in images))
-    st.markdown("Algorytmy:")
-    for plugin in manifest.get("plugins", []):
-        ui.badge_row(ui.plugin_badges(ui.manifest_plugin_key(plugin), plugin["params"]))
-    st.markdown("Ataki:")
-    ui.badge_row([ui.attack_chip(cascade) for cascade in ui.manifest_cascades(manifest)] or [ui.attack_chip([])])
+    requests = [(ui.manifest_plugin_key(plugin), dict(plugin["params"])) for plugin in manifest.get("plugins", [])]
+    plugins_compacted = ui.session_plugins_summary(requests)
+    is_fpr_only = manifest.get("mode") == engine.MODE_FPR and not storage_mgr.results_path(storage_mgr.current_dir()).is_file()
+    cascades = ui.manifest_cascades(manifest)
+    if is_fpr_only:
+        st.caption(ui.FPR_NO_ATTACKS_NOTE)
+        attacks_compacted = False
+    else:
+        attacks_compacted = ui.session_attacks_summary(cascades)
+    if plugins_compacted or attacks_compacted:
+        ui.session_details_expander(
+            (),
+            requests if plugins_compacted else (),
+            cascades if attacks_compacted else (),
+        )
     stages = pd.DataFrame(
         {
             "katalog": [*current["stages"], storage_mgr.RESULTS_NAME],

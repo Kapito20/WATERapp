@@ -110,7 +110,7 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     missing = [] if cascades else ["ataku ani kaskady (krok 2)"]
-    missing.extend(ui.range_missing(None, choice))
+    missing.extend(ui.range_missing(choice))
     # Brak obrazów ze znakiem zgłasza jeden komunikat stanu pustego w sekcji wyników (gui.md §6).
     clicked = st.button(
         "Wykonaj ataki",
@@ -187,7 +187,7 @@ def _render_own_file_builder() -> OwnFileRequest | None:
         "Wykonaj i zapisz",
         type="primary",
         width="stretch",
-        disabled=not ui.action_ready(_own_file_missing(source, cascades, output) + ui.range_missing(None, choice)),
+        disabled=not ui.action_ready(_own_file_missing(source, cascades, output) + ui.range_missing(choice)),
         on_click=ui.collapse_panel,
         args=(PANEL_KEY,),
     )

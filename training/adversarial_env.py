@@ -4,7 +4,10 @@ Specyfikacja: ``aplikacja.md`` §D4 oraz decyzje D4.1–D4.3 w ``logs/dev_journa
 ``core.dl_attacks.AdversarialGenerator`` uczy się perturbacji luminancji ``δ_Y = ε·tanh(G)``, która
 zbliża odczyt wtyczek wyroczni do losowego (BER = 0,5, NCC = 0) przy zachowanym SSIM::
 
-    L = λ1·(1 − SSIM) + λ2·mean_k (0,5 − BER~_k)² + λ3·mean_k |NCC~_k|
+    L = λ1·(1 − SSIM) + λ2·mean_k (0,5 − BER~_k)² + λ3·mean_k |NCC~_k| + λ_sat·mean relu(|G| − 3)²
+
+Ostatni wyraz (D4.4) trzyma wyjście ``G`` przed tanh w zakresie z niezerowym gradientem: bez niego
+``|G|`` rosło do tysięcy, tanh nasycało się w każdym pikselu i generator przestawał się uczyć.
 
 * Dane w RAM: procesy robocze ``DataLoader`` osadzają znak prawdziwymi wtyczkami wyroczni potokiem
   silnika (pomost YCbCr ``core.image_mgr``) z losowym ładunkiem profilu A i losowym kluczem
@@ -19,17 +22,23 @@ zbliża odczyt wtyczek wyroczni do losowego (BER = 0,5, NCC = 0) przy zachowanym
   100–499 walidacja, od 500 trening; pozostałe foldery ``--data`` są w całości treningowe, a każda
   epoka losuje z domen po tyle samo obrazów (1:1). Rozłączność ze zbiorem E.3, ``bows2_100/``,
   ``classic/`` i ``src/`` jest sprawdzana po ścieżkach i SHA-256.
-* Po każdej epoce zapisywany jest checkpoint (wagi i metadane). Stan wznowienia ``<output>_state.pt``
+* Po każdej epoce zapisywany jest checkpoint (wagi i metadane), a epoka najlepsza wg kryterium wyboru
+  D4.1 (``SELECTION_EPSILON``, ``SELECTION_MIN_SSIM``) trafia też do ``<output>_best.pt``. Stan wznowienia ``<output>_state.pt``
   powstaje co ``--save-every`` kroków, po treningu epoki i po jej walidacji; ``--resume`` kontynuuje
   od zapisanego kroku z tymi samymi partiami, co przebieg bez przerwy.
 * Zatrzymanie bez utraty postępu: Ctrl+C albo utworzenie pliku ``<output>.stop`` kończy trening po
   bieżącym kroku z zapisem stanu (kod wyjścia 130); ponowne Ctrl+C przerywa natychmiast, a stan
   pozostaje z ostatniego zapisu.
+* Ocena zapisanego checkpointu (D4.4): ``--evaluate <checkpoint> --records <csv>`` – pierwsze
+  ``--val-count`` obrazów walidacji D4.1 (rozłącznych ze zbiorem E.3 i z obrazami treningowymi
+  checkpointu) dla budżetów ``--val-epsilons``; wiersz na obraz × wtyczka × ε trafia do CSV dopiero
+  po ukończeniu oceny, a zatrzymanie (Ctrl+C albo plik ``<csv>.stop``) kończy ją bez pliku wyników.
 
 Uruchomienie z korzenia repozytorium::
 
     python -m training.adversarial_env --data workspace/datasets/BOWS2/cover workspace/datasets/coco9k --device cuda
     python -m training.adversarial_env --data workspace/datasets/BOWS2/cover workspace/datasets/coco9k --resume
+    python -m training.adversarial_env --evaluate core/checkpoints/dl_adv_generator.pt --records agents/scratchpad/dl_adv.csv --val-epsilons 2 4 6 8
 """
 
 import argparse
@@ -88,6 +97,7 @@ VALIDATION_END: int = 500
 PROTECTED_DIRS: tuple[Path, ...] = (DATASETS_DIR / "bows2_100", DATASETS_DIR / "classic", PROJECT_ROOT / "src")
 DEFAULT_OUTPUT: Path = CHECKPOINTS_DIR / "dl_adv_generator.pt"
 TRAINING_STATE_SUFFIX: str = "_state"
+BEST_CHECKPOINT_SUFFIX: str = "_best"
 STOP_FILE_SUFFIX: str = ".stop"
 STOPPED_EXIT_CODE: int = 130
 """Kod wyjścia po zatrzymaniu (128 + SIGINT), aby łańcuch komend siatki kalibracji nie ruszył dalej."""
@@ -106,6 +116,10 @@ EPSILON_DISCRETE: str = "discrete"
 EPSILON_CONTINUOUS: str = "continuous"
 EPSILON_MODES: tuple[str, ...] = (EPSILON_DISCRETE, EPSILON_CONTINUOUS)
 DEFAULT_VALIDATION_EPSILONS: tuple[float, ...] = (4.0,)
+SELECTION_EPSILON: float = 4.0
+SELECTION_MIN_SSIM: float = 0.95
+"""Kryterium wyboru z D4.1 (konfiguracja siatki i najlepsza epoka treningu): największa średnia ΔBER
+wtyczek wyroczni przy ``ε = 4`` przy średnim ``attack_ssim`` wyroczni ≥ 0,95."""
 
 DEFAULT_EPOCHS: int = 10
 DEFAULT_BATCH_SIZE: int = 8
@@ -117,7 +131,15 @@ GENERATOR_BATCH: int = 8
 LOG_EVERY_STEPS: int = 100
 DEFAULT_SAVE_EVERY_STEPS: int = 250
 """Ok. 100 s treningu na RTX 3050 (0,4 s na krok); zapis stanu (generator i Adam, ok. 23 MB) trwa ułamek sekundy."""
-MIXED_PRECISION_DTYPE: torch.dtype = torch.float16
+MIXED_PRECISION_DTYPE: torch.dtype = torch.bfloat16
+"""bfloat16 ma zakres wykładnika float32: aktywacje dekodera rosną w treningu do ok. 6·10⁴ i w float16
+(maks. 65 504) przechodzą w ``inf`` (``logs/dev_journal.md``, D4.4); czas kroku jak float16."""
+SATURATION_THRESHOLD: float = 3.0
+"""Próg ``|G|`` kary nasycenia: ``tanh(3) ≈ 0,995``, więc pełny budżet ``ε`` pozostaje osiągalny,
+a pochodna ``1 − tanh²`` nie spada poniżej ok. 0,01 (D4.4: bez kary ``|G|`` ≈ 6·10³)."""
+MIN_GRADIENT_SCALE: float = 1.0
+"""Skala ``GradScaler`` startuje od 2¹⁶ i maleje o połowę po każdym kroku z nieskończonym gradientem;
+spadek poniżej 1 oznacza powtarzające się kroki odrzucone, a przy skali 0 wagi stają się NaN."""
 SAMPLE_SEED_HIGH: int = 2**63 - 1
 HASH_THREADS: int = 8
 
@@ -140,11 +162,12 @@ R = TypeVar("R")
 
 @dataclass(frozen=True)
 class LossWeights:
-    """Wagi λ straty ``λ1·(1 − SSIM) + λ2·mean_k (0,5 − BER~_k)² + λ3·mean_k |NCC~_k|``."""
+    """Wagi λ straty ``λ1·(1 − SSIM) + λ2·mean_k (0,5 − BER~_k)² + λ3·mean_k |NCC~_k| + λ_sat·mean relu(|G| − 3)²``."""
 
     ssim: float = 3.0
     ber: float = 4.0
     ncc: float = 1.0
+    saturation: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -166,6 +189,18 @@ class TrainingConfig:
     workers: int
     resume: bool
     save_every: int = DEFAULT_SAVE_EVERY_STEPS
+
+
+@dataclass(frozen=True)
+class EvaluationConfig:
+    """Parametry oceny zapisanego checkpointu (``--evaluate``)."""
+
+    checkpoint: Path
+    records: Path
+    val_count: int
+    validation_epsilons: tuple[float, ...]
+    device: torch.device
+    workers: int
 
 
 @dataclass
@@ -233,6 +268,22 @@ class StopRequest:
             raise TrainingStopped(message)
 
 
+@contextmanager
+def stop_on_request(stop_file: Path, interrupted_message: str) -> Iterator[StopRequest]:
+    """``StopRequest``, w którym przerwanie procesów po zgłoszeniu zatrzymania staje się ``TrainingStopped``.
+
+    Na Windows Ctrl+C trafia też do procesów puli ewaluacji: zadanie zwraca ``KeyboardInterrupt`` albo
+    proces kończy się i pula jest uszkodzona. Bez zgłoszonego zatrzymania wyjątek przechodzi bez zmian.
+    """
+    with StopRequest(stop_file) as stop:
+        try:
+            yield stop
+        except (KeyboardInterrupt, concurrent.futures.BrokenExecutor) as error:
+            if not stop.requested:
+                raise
+            raise TrainingStopped(interrupted_message) from error
+
+
 @dataclass(frozen=True)
 class DataSplit:
     """Pliki treningowe (osobno dla każdej domeny ``--data``) i walidacyjne z sumami SHA-256."""
@@ -282,12 +333,30 @@ class Trainer:
 
     @property
     def mixed_precision(self) -> bool:
-        """Autocast float16 generatora wyłącznie na CUDA."""
+        """Autocast bfloat16 generatora wyłącznie na CUDA."""
         return self.device.type == "cuda"
 
     def autocast(self) -> torch.autocast:
-        """Kontekst float16 dla przejścia generatora na CUDA; na CPU nieaktywny."""
+        """Kontekst bfloat16 dla przejścia generatora na CUDA; na CPU nieaktywny.
+
+        ``GradScaler`` pozostaje włączony nie dla zakresu (bfloat16 go nie wymaga), lecz jako pominięcie
+        kroku z nieskończonym gradientem, który bez niego od razu trafiłby do wag przez Adama.
+        """
         return torch.autocast(device_type="cuda", dtype=MIXED_PRECISION_DTYPE, enabled=self.mixed_precision)
+
+
+def require_stable_gradient_scale(scaler: torch.amp.GradScaler, where: str) -> None:
+    """Przerywa trening, zanim powtarzające się nieskończone gradienty wyzerują skalę i wagi staną się NaN.
+
+    Raises:
+        FloatingPointError: Skala włączonego ``GradScaler`` spadła poniżej ``MIN_GRADIENT_SCALE``; stan
+            wznowienia pozostaje z ostatniego zapisu (wagi skończone).
+    """
+    if scaler.is_enabled() and scaler.get_scale() < MIN_GRADIENT_SCALE:
+        raise FloatingPointError(
+            f"Skala gradientu {scaler.get_scale():g} < {MIN_GRADIENT_SCALE:g} {where}: powtarzające się kroki "
+            "z nieskończonym gradientem; stan wznowienia pozostaje z ostatniego zapisu."
+        )
 
 
 def list_images(folder: Path) -> list[Path]:
@@ -577,6 +646,28 @@ def attack_rgb(generator: AdversarialGenerator, images: torch.Tensor, epsilon: t
     return round_ste(images + delta[:, None])
 
 
+def attack_rgb_with_logits(
+    generator: AdversarialGenerator, images: torch.Tensor, epsilon: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``attack_rgb`` oraz wyjście ``G`` ``(B, H, W)`` przed tanh, odczytane z ostatniej warstwy generatora.
+
+    Odczyt przez hak warstwy ``output`` pozostawia ``forward`` generatora (wspólny z inferencją ``dl_adv``)
+    bez zmian.
+    """
+    logits: list[torch.Tensor] = []
+    handle = generator.output.register_forward_hook(lambda module, inputs, output: logits.append(output))
+    try:
+        attacked = attack_rgb(generator, images, epsilon)
+    finally:
+        handle.remove()
+    return attacked, logits[0][:, 0].float()
+
+
+def saturation_penalty(logits: torch.Tensor) -> torch.Tensor:
+    """Kara ``mean relu(|G| − SATURATION_THRESHOLD)²``: zero w aktywnym zakresie tanh, kwadratowa poza nim."""
+    return F.relu(logits.abs() - SATURATION_THRESHOLD).square().mean()
+
+
 def build_trainer(config: TrainingConfig, surrogates: tuple[SurrogateExtractor, ...]) -> Trainer:
     """Generator z ``core.dl_attacks`` na urządzeniu treningu, optymalizator Adam i skaler gradientu."""
     generator = AdversarialGenerator().to(config.device)
@@ -591,14 +682,15 @@ def build_trainer(config: TrainingConfig, surrogates: tuple[SurrogateExtractor, 
 
 
 def train_step(trainer: Trainer, batch: Mapping[str, Any]) -> dict[str, float]:
-    """Jeden krok gradientowy straty D4.1; zwraca wyrazy straty i miary miękkie każdej wtyczki."""
+    """Jeden krok gradientowy straty D4.1 z karą nasycenia; zwraca wyrazy straty i miary miękkie każdej wtyczki."""
     device = trainer.device
     images = batch["image"].to(device, non_blocking=True).float()
     bits = batch["bits"].to(device, non_blocking=True)
     plugins = batch["plugin"].to(device, non_blocking=True)
     epsilon = batch["epsilon"].to(device, non_blocking=True)
     with trainer.autocast():
-        attacked = attack_rgb(trainer.generator, images, epsilon)
+        attacked, logits = attack_rgb_with_logits(trainer.generator, images, epsilon)
+    saturation_loss = saturation_penalty(logits)
     attacked_luminance = rgb_to_luminance_ste(attacked)
     similarity_loss = (1.0 - ssim_per_image(images, attacked)).mean()
     ber_terms: list[torch.Tensor] = []
@@ -618,13 +710,26 @@ def train_step(trainer: Trainer, batch: Mapping[str, Any]) -> dict[str, float]:
     weights = trainer.loss_weights
     ber_loss = torch.stack(ber_terms).mean().float()
     ncc_loss = torch.stack(ncc_terms).mean().float()
-    loss = weights.ssim * similarity_loss + weights.ber * ber_loss + weights.ncc * ncc_loss
+    loss = (
+        weights.ssim * similarity_loss
+        + weights.ber * ber_loss
+        + weights.ncc * ncc_loss
+        + weights.saturation * saturation_loss
+    )
     trainer.optimizer.zero_grad(set_to_none=True)
     trainer.scaler.scale(loss).backward()
     trainer.scaler.step(trainer.optimizer)
     trainer.scaler.update()
     changed = (attacked.detach() - images).abs().mean().item()
-    return {"L": loss.item(), "1-SSIM": similarity_loss.item(), "|dI|": changed, **logs}
+    saturated = (logits.detach().abs() > SATURATION_THRESHOLD).float().mean().item()
+    return {
+        "L": loss.item(),
+        "1-SSIM": similarity_loss.item(),
+        "|dI|": changed,
+        "sat": saturation_loss.item(),
+        f"|G|>{SATURATION_THRESHOLD:g}": saturated,
+        **logs,
+    }
 
 
 def train_epoch(
@@ -650,6 +755,7 @@ def train_epoch(
         loader.batch_sampler.set_epoch(epoch, progress.step)
         for batch in batches_until_stop(loader, stop):
             progress.add(train_step(trainer, batch))
+            require_stable_gradient_scale(trainer.scaler, f"po kroku {progress.step}/{total} epoki {epoch}")
             if progress.step % LOG_EVERY_STEPS == 0:
                 print(f"  epoka {epoch} krok {progress.step}/{total}  {format_metrics(progress.means())}", flush=True)
             if stop.requested:
@@ -712,7 +818,8 @@ def matched_gaussian_noise(image: np.ndarray, target_psnr: float) -> tuple[np.nd
 
     Metoda siecznych na ``ln σ`` dla ``ln MSE(σ)``; zaokrąglenie do ``uint8`` dodaje do wariancji szumu
     ok. 1/12, stąd start ``σ_0 = sqrt(MSE − 1/12)``. Nieskończone ``target_psnr`` (atak nie zmienił
-    obrazu) daje ``σ = 0`` i obraz bez zmian.
+    obrazu) daje ``σ = 0`` i obraz bez zmian, a cel poza zakresem ``[NOISE_SIGMA_MIN, NOISE_SIGMA_MAX]``
+    – najbliższą granicę ``σ``.
 
     Returns:
         Obraz z szumem i ``σ``.
@@ -733,7 +840,8 @@ def matched_gaussian_noise(image: np.ndarray, target_psnr: float) -> tuple[np.nd
     points.append(points[0] + 0.05 if points[0] < bounds[1] else points[0] - 0.05)
     trials = [log_mse_gap(point) for point in points]
     for _ in range(NOISE_SECANT_STEPS):
-        if abs(trials[-1][0]) <= tolerance:
+        # Krok siecznej obcięty drugi raz do tej samej granicy σ powtarza punkt: cel poza zakresem σ.
+        if abs(trials[-1][0]) <= tolerance or points[-1] == points[-2]:
             break
         slope = (trials[-1][0] - trials[-2][0]) / (points[-1] - points[-2])
         if slope == 0.0:
@@ -843,7 +951,7 @@ def evaluate(
     for key, images in watermarked.items():
         for epsilon in epsilons:
             if stop is not None:
-                stop.raise_if_requested("Zatrzymano w trakcie walidacji; wznowienie powtórzy walidację tej epoki.")
+                stop.raise_if_requested("Zatrzymano w trakcie walidacji; wznowienie powtórzy całą walidację.")
             attacked = attack_images(generator, images, epsilon, device)
             tasks = [
                 EvaluationTask(key, index, files[index], float(epsilon), images[index], attacked[index])
@@ -873,6 +981,24 @@ def oracle_means(summary: Sequence[Mapping[str, Any]], epsilon: float) -> dict[s
     """Średnie ΔBER i ``attack_ssim`` wtyczek wyroczni przy budżecie ``epsilon`` (kryterium wyboru z D4.1)."""
     rows = [row for row in summary if row["plugin"] in ORACLE_PLUGIN_KEYS and row["epsilon"] == epsilon]
     return {name: float(np.mean([row[name] for row in rows])) for name in ("ber_advantage", "attack_ssim")}
+
+
+def selection_score(summary: Sequence[Mapping[str, Any]]) -> float | None:
+    """Średnia ΔBER wyroczni przy ``SELECTION_EPSILON`` albo ``None``: brak tego ``ε`` w walidacji lub SSIM poniżej progu D4.1."""
+    if not any(row["epsilon"] == SELECTION_EPSILON for row in summary):
+        return None
+    means = oracle_means(summary, SELECTION_EPSILON)
+    return means["ber_advantage"] if means["attack_ssim"] >= SELECTION_MIN_SSIM else None
+
+
+def best_epoch(history: Sequence[Mapping[str, Any]]) -> int | None:
+    """Epoka historii z największym ``selection_score`` (przy remisie wcześniejsza) albo ``None``."""
+    best: tuple[float, int] | None = None
+    for entry in history:
+        score = selection_score(entry["validation"])
+        if score is not None and (best is None or score > best[0]):
+            best = (score, int(entry["epoch"]))
+    return None if best is None else best[1]
 
 
 def format_metrics(values: Mapping[str, float]) -> str:
@@ -934,17 +1060,25 @@ def epsilon_train_meta(mode: str) -> dict[str, Any]:
     return {"mode": mode, "range": [0.0, EPSILON_MAX]}
 
 
-def checkpoint_meta(
-    config: TrainingConfig, split: DataSplit, surrogates: Sequence[SurrogateExtractor], epochs: int, history: list[Any]
-) -> dict[str, Any]:
-    """Metadane checkpointu (D4.3): architektura i wersja, ``ε_train``, wyrocznia, klucze, dane, epoki, wagi λ."""
+def generator_signature() -> dict[str, Any]:
+    """Architektura generatora w metadanych checkpointu, sprawdzana przy wczytaniu wag."""
     return {
         "architecture": GENERATOR_ARCHITECTURE,
         "version": GENERATOR_VERSION,
         "base_channels": GENERATOR_BASE_CHANNELS,
         "levels": GENERATOR_LEVELS,
         "epsilon_max": EPSILON_MAX,
+    }
+
+
+def checkpoint_meta(
+    config: TrainingConfig, split: DataSplit, surrogates: Sequence[SurrogateExtractor], epochs: int, history: list[Any]
+) -> dict[str, Any]:
+    """Metadane checkpointu (D4.3): architektura i wersja, ``ε_train``, wyrocznia, klucze, dane, epoki, wagi λ."""
+    return {
+        **generator_signature(),
         "epsilon_train": epsilon_train_meta(config.epsilon_mode),
+        "saturation_threshold": SATURATION_THRESHOLD,
         "oracle": [
             {
                 "key": key,
@@ -968,17 +1102,27 @@ def checkpoint_meta(
     }
 
 
-def save_atomically(state: Mapping[str, Any], path: Path) -> None:
-    """Zapis przez plik tymczasowy, aby przerwanie w trakcie zapisu nie uszkodziło pliku."""
+def write_atomically(path: Path, write: Callable[[Path], None]) -> None:
+    """Zapis przez plik tymczasowy: przerwanie w trakcie zapisu nie uszkadza pliku ani nie zostawia niepełnego."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    torch.save(dict(state), temporary)
+    write(temporary)
     os.replace(temporary, path)
+
+
+def save_atomically(state: Mapping[str, Any], path: Path) -> None:
+    """Zapis słownika ``torch.save`` przez plik tymczasowy."""
+    write_atomically(path, functools.partial(torch.save, dict(state)))
 
 
 def training_state_path(output: Path) -> Path:
     """Plik stanu wznowienia obok checkpointu: ``dl_adv_generator.pt`` → ``dl_adv_generator_state.pt``."""
     return output.with_name(f"{output.stem}{TRAINING_STATE_SUFFIX}{output.suffix}")
+
+
+def best_checkpoint_path(output: Path) -> Path:
+    """Checkpoint najlepszej epoki obok checkpointu: ``dl_adv.pt`` → ``dl_adv_best.pt``."""
+    return output.with_name(f"{output.stem}{BEST_CHECKPOINT_SUFFIX}{output.suffix}")
 
 
 def training_stop_path(output: Path) -> Path:
@@ -1050,13 +1194,13 @@ def restore_training_state(trainer: Trainer, config: TrainingConfig) -> tuple[in
 
 
 def require_output_outside_workspace(output: Path) -> None:
-    """Checkpoint nie może trafić do ``workspace/`` (środowisko działa wyłącznie w RAM, D4.3).
+    """Checkpoint i wyniki oceny nie mogą trafić do ``workspace/`` (środowisko działa wyłącznie w RAM, D4.3).
 
     Raises:
         ValueError: Ścieżka wyjściowa leży w ``workspace/``.
     """
     if output.resolve().is_relative_to(WORKSPACE_DIR.resolve()):
-        raise ValueError(f"Checkpoint nie może leżeć w {WORKSPACE_DIR}: {output}.")
+        raise ValueError(f"Checkpoint ani wyniki oceny nie mogą leżeć w {WORKSPACE_DIR}: {output}.")
 
 
 def build_loader(config: TrainingConfig, split: DataSplit, plugin_count: int) -> DataLoader:
@@ -1089,15 +1233,9 @@ def run(config: TrainingConfig) -> list[dict[str, Any]]:
         TrainingStopped: Zatrzymanie na prośbę użytkownika; ``--resume`` kontynuuje od zapisanego stanu.
     """
     require_output_outside_workspace(config.output)
-    with StopRequest(training_stop_path(config.output)) as stop:
-        try:
-            return _run_epochs(config, stop)
-        except (KeyboardInterrupt, concurrent.futures.BrokenExecutor) as error:
-            # Na Windows Ctrl+C trafia też do procesów puli ewaluacji: zadanie zwraca KeyboardInterrupt
-            # albo proces kończy się i pula jest uszkodzona. Ponowne Ctrl+C przerywa bieżący krok bez zapisu.
-            if not stop.requested:
-                raise
-            raise TrainingStopped("Przerwano przed zapisem bieżącego kroku; obowiązuje ostatni zapisany stan.") from error
+    interrupted = "Przerwano przed zapisem bieżącego kroku; obowiązuje ostatni zapisany stan."
+    with stop_on_request(training_stop_path(config.output), interrupted) as stop:
+        return _run_epochs(config, stop)
 
 
 def _run_epochs(config: TrainingConfig, stop: StopRequest) -> list[dict[str, Any]]:
@@ -1108,6 +1246,8 @@ def _run_epochs(config: TrainingConfig, stop: StopRequest) -> list[dict[str, Any
     completed, progress, history = (
         restore_training_state(trainer, config) if config.resume else (0, EpochProgress(), [])
     )
+    if not config.resume:
+        best_checkpoint_path(config.output).unlink(missing_ok=True)
     loader = build_loader(config, split, len(surrogates))
     resumed = f", wznowienie: epoka {completed + 1} od kroku {progress.step + 1}" if config.resume else ""
     print(
@@ -1133,28 +1273,120 @@ def _run_epochs(config: TrainingConfig, stop: StopRequest) -> list[dict[str, Any
             )
         summary = summarize_validation(records)
         history.append({"epoch": epoch, "train": losses, "validation": summary})
-        meta = checkpoint_meta(config, split, surrogates, epoch, history)
-        save_atomically({"state_dict": trainer.generator.state_dict(), "meta": meta}, config.output)
+        checkpoint = {
+            "state_dict": trainer.generator.state_dict(),
+            "meta": checkpoint_meta(config, split, surrogates, epoch, history),
+        }
+        save_atomically(checkpoint, config.output)
+        best = best_epoch(history)
+        if best == epoch:
+            save_atomically(checkpoint, best_checkpoint_path(config.output))
         progress = EpochProgress()
         save_training_state(trainer, epoch, progress, history, config)
         print(
             f"epoka {epoch}/{config.epochs}  {format_metrics(losses)}  trening={trained - started:.1f}s  "
-            f"walidacja={time.perf_counter() - trained:.1f}s\n{format_validation(summary)}",
+            f"walidacja={time.perf_counter() - trained:.1f}s  najlepsza epoka (D4.1): {best}\n"
+            f"{format_validation(summary)}",
             flush=True,
         )
-    print(f"Zapisano checkpoint: {config.output}", flush=True)
+    best = best_epoch(history)
+    saved_best = f"; najlepsza epoka {best}: {best_checkpoint_path(config.output)}" if best is not None else ""
+    print(f"Zapisano checkpoint: {config.output}{saved_best}", flush=True)
     return history
 
 
-def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig:
-    """Argumenty wiersza poleceń z wartościami domyślnymi z D4.1 i D4.3."""
+def load_generator(checkpoint: Path, device: torch.device) -> tuple[AdversarialGenerator, dict[str, Any]]:
+    """Generator w trybie ewaluacji i metadane checkpointu zapisanego przez ``run``.
+
+    Raises:
+        FileNotFoundError: Brak pliku checkpointu.
+        ValueError: Architektura, wersja, rozmiar albo ``ε_max`` inne niż w ``core.dl_attacks``.
+    """
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"Brak checkpointu generatora: {checkpoint}.")
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    meta = saved["meta"]
+    expected = generator_signature()
+    found = {name: meta.get(name) for name in expected}
+    if found != expected:
+        raise ValueError(f"Checkpoint {checkpoint} nie pasuje do generatora z core.dl_attacks: {found} ≠ {expected}.")
+    generator = AdversarialGenerator()
+    generator.load_state_dict(saved["state_dict"])
+    return generator.to(device).eval(), meta
+
+
+def listed_digests(listing: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    """Sumy SHA-256 (zapis szesnastkowy) z listy plików metadanych checkpointu (``file_listing``)."""
+    return {row.tobytes().hex() for folder in listing.values() for row in folder["sha256"].numpy()}
+
+
+def evaluation_files(val_count: int, meta: Mapping[str, Any]) -> list[Path]:
+    """Pierwsze ``val_count`` obrazów walidacji D4.1, rozłącznych ze zbiorem E.3 i z obrazami treningowymi checkpointu.
+
+    Raises:
+        ValueError: Obraz walidacji pokrywa się z plikiem chronionym albo z obrazem treningowym checkpointu.
+    """
+    files = split_source_files()[1][:val_count]
+    digests = file_digests(files)
+    require_disjoint(digests, protected_files())
+    trained = listed_digests(meta["train_files"])
+    leaked = [path.name for path, digest in digests.items() if digest in trained]
+    if leaked:
+        raise ValueError(f"Obrazy walidacji {leaked[:3]} były obrazami treningowymi checkpointu.")
+    return files
+
+
+def evaluate_checkpoint(config: EvaluationConfig) -> pd.DataFrame:
+    """Ocena zapisanego checkpointu w warunkach benchmarku (D4.4) z zapisem wierszy ``evaluate`` do CSV.
+
+    Atak inferencyjny jest deterministyczny w obrębie urządzenia, a szum odniesienia ma stałe ziarno,
+    więc dwa przebiegi na tym samym urządzeniu dają identyczny plik wyników.
+
+    Raises:
+        TrainingStopped: Ctrl+C albo plik ``<records>.stop``; plik wyników nie powstaje.
+    """
+    require_output_outside_workspace(config.records)
+    stop_file = training_stop_path(config.records)
+    with stop_on_request(stop_file, "Przerwano ocenę; plik wyników nie powstał.") as stop:
+        generator, meta = load_generator(config.checkpoint, config.device)
+        files = evaluation_files(config.val_count, meta)
+        print(
+            f"Ocena dl_adv: {config.checkpoint} (epoki {meta['epochs']}, λ={meta['loss_weights']}, "
+            f"ε_train {meta['epsilon_train']['mode']}), {len(files)} obrazów walidacji, "
+            f"ε {list(config.validation_epsilons)}, urządzenie {config.device}\n"
+            f"Zatrzymanie: Ctrl+C albo plik {stop_file}.",
+            flush=True,
+        )
+        with evaluation_executor(config.workers) as executor:
+            watermarked = embed_validation_set(files, executor)
+            records = evaluate(
+                generator, watermarked, files, config.validation_epsilons, config.device, executor, stop
+            )
+    write_atomically(config.records, functools.partial(records.to_csv, index=False))
+    print(
+        f"{format_validation(summarize_validation(records))}\nZapisano wyniki: {config.records} "
+        f"(checkpoint SHA-256 {file_sha256(config.checkpoint)})",
+        flush=True,
+    )
+    return records
+
+
+def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig | EvaluationConfig:
+    """Argumenty wiersza poleceń z wartościami domyślnymi z D4.1 i D4.3; ``--evaluate`` wybiera ocenę checkpointu."""
     default_device = "cuda" if torch.cuda.is_available() else "cpu"
     defaults = LossWeights()
     parser = argparse.ArgumentParser(description="Trening generatora ataku adwersarialnego dl_adv (Dodatek D4).")
     parser.add_argument(
-        "--data", type=Path, nargs="+", required=True,
-        help=f"Foldery domen treningowych; {SPLIT_SOURCE_DIR.relative_to(PROJECT_ROOT).as_posix()} wnosi pozycje od "
-        f"{VALIDATION_END} (podział D4.1), pozostałe – wszystkie obrazy.",
+        "--data", type=Path, nargs="+",
+        help=f"Trening: foldery domen treningowych; {SPLIT_SOURCE_DIR.relative_to(PROJECT_ROOT).as_posix()} wnosi "
+        f"pozycje od {VALIDATION_END} (podział D4.1), pozostałe – wszystkie obrazy.",
+    )
+    parser.add_argument(
+        "--evaluate", type=Path, metavar="CHECKPOINT",
+        help="Ocena zapisanego checkpointu zamiast treningu: pierwsze --val-count obrazów walidacji, budżety --val-epsilons.",
+    )
+    parser.add_argument(
+        "--records", type=Path, help="Plik CSV wyników --evaluate (wiersz na obraz × wtyczka × ε) poza workspace/."
     )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Plik checkpointu (.pt) poza workspace/.")
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
@@ -1172,6 +1404,10 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig:
     parser.add_argument("--lambda-ssim", type=float, default=defaults.ssim, help="λ1 wyrazu 1 − SSIM.")
     parser.add_argument("--lambda-ber", type=float, default=defaults.ber, help="λ2 wyrazu (0,5 − BER~)².")
     parser.add_argument("--lambda-ncc", type=float, default=defaults.ncc, help="λ3 wyrazu |NCC~|.")
+    parser.add_argument(
+        "--lambda-saturation", type=float, default=defaults.saturation,
+        help=f"λ_sat kary nasycenia mean relu(|G| − {SATURATION_THRESHOLD:g})².",
+    )
     parser.add_argument("--epsilon-train", choices=EPSILON_MODES, default=EPSILON_DISCRETE, help="Losowanie ε_train.")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Ziarno inicjalizacji i losowania partii.")
     parser.add_argument("--device", choices=["cpu", "cuda"], default=default_device)
@@ -1189,8 +1425,23 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig:
         parser.error("--device cuda wymaga torch z obsługą CUDA.")
     if not all(0.0 <= epsilon <= EPSILON_MAX for epsilon in args.val_epsilons):
         parser.error(f"--val-epsilons muszą należeć do [0, {EPSILON_MAX:g}].")
-    if min(args.epochs, args.batch_size, args.save_every) < 1 or args.workers < 0:
-        parser.error("--epochs, --batch-size i --save-every muszą być dodatnie, a --workers nieujemne.")
+    if min(args.epochs, args.batch_size, args.save_every, args.val_count) < 1 or args.workers < 0:
+        parser.error("--epochs, --batch-size, --save-every i --val-count muszą być dodatnie, a --workers nieujemne.")
+    if (args.data is None) == (args.evaluate is None):
+        parser.error("Podaj --data (trening) albo --evaluate (ocena checkpointu).")
+    if args.evaluate is not None:
+        if args.records is None or args.resume:
+            parser.error("--evaluate wymaga --records i nie łączy się z --resume.")
+        return EvaluationConfig(
+            checkpoint=args.evaluate,
+            records=args.records,
+            val_count=args.val_count,
+            validation_epsilons=tuple(args.val_epsilons),
+            device=torch.device(args.device),
+            workers=args.workers,
+        )
+    if args.records is not None:
+        parser.error("--records dotyczy wyłącznie --evaluate.")
     return TrainingConfig(
         data=tuple(args.data),
         output=args.output,
@@ -1200,7 +1451,9 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig:
         validation_epsilons=tuple(args.val_epsilons),
         batch_size=args.batch_size,
         learning_rate=args.lr,
-        loss_weights=LossWeights(ssim=args.lambda_ssim, ber=args.lambda_ber, ncc=args.lambda_ncc),
+        loss_weights=LossWeights(
+            ssim=args.lambda_ssim, ber=args.lambda_ber, ncc=args.lambda_ncc, saturation=args.lambda_saturation
+        ),
         epsilon_mode=args.epsilon_train,
         seed=args.seed,
         device=torch.device(args.device),
@@ -1218,13 +1471,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")
     config = parse_args(argv)
     try:
-        run(config)
+        if isinstance(config, EvaluationConfig):
+            evaluate_checkpoint(config)
+        else:
+            run(config)
     except TrainingStopped as stopped:
-        state = training_state_path(config.output)
-        hint = f"Kontynuacja: ta sama komenda z --resume (stan {state})." if state.is_file() else "Brak zapisanego stanu."
-        print(f"{stopped} {hint}", flush=True)
+        print(f"{stopped} {continuation_hint(config)}", flush=True)
         return STOPPED_EXIT_CODE
     return 0
+
+
+def continuation_hint(config: TrainingConfig | EvaluationConfig) -> str:
+    """Jak kontynuować po zatrzymaniu: ocena od początku, trening od zapisanego stanu."""
+    if isinstance(config, EvaluationConfig):
+        return "Ponowne uruchomienie tej samej komendy powtórzy ocenę."
+    state = training_state_path(config.output)
+    return f"Kontynuacja: ta sama komenda z --resume (stan {state})." if state.is_file() else "Brak zapisanego stanu."
 
 
 if __name__ == "__main__":

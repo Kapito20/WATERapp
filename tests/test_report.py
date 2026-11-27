@@ -667,7 +667,8 @@ def test_user_plugin_of_isolated_workspace_has_registry_color_order_and_name(tmp
     quality = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_QUALITY))
     assert f"Algorytmy: LSB, {USER_PLUGIN_NAME}" in quality.get_suptitle()
     for axis in quality.axes:
-        assert [to_hex(bar.get_facecolor()) for bar in axis.patches] == [report_mgr.plugin_color("lsb", workspace), user_color]
+        scatter_colors = [to_hex(rgba) for rgba in axis.collections[-1].get_facecolors()]
+        assert scatter_colors == [report_mgr.plugin_color("lsb", workspace), user_color]
     tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
     assert {series.get_label(): to_hex(series.lines[0].get_color()) for series in tradeoff.axes[0].containers} == {
         "LSB · ataki klasyczne": report_mgr.plugin_color("lsb", workspace),
@@ -1089,3 +1090,320 @@ def test_degradation_pdf_draws_two_rows_and_colorbar_for_numeric_sweep(tmp_path:
     # 2 wiersze (sygnałowe + geometryczne) × 2 metryki (BER + NCC) + 1 oś paska kolorów
     assert len(degradation_page.axes) == 5
     assert _page_count(document) == 4 + len(scenarios)
+
+
+def test_session_configuration_compact_param_series_and_groups(tmp_path: Path) -> None:
+    from gui import views as ui
+
+    assert ui.format_param_series([round(0.1 + 0.2 * index, 1) for index in range(20)]) == "0.1..3.9 [krok 0.2, 20×]"
+    assert ui.format_param_series([10, 20, 30, 40]) == "10..40 [krok 10, 4×]"
+    assert ui.format_param_series([0.2, 0.5, 1.5, 3.0]) == "{0.2, 0.5, 1.5, 3.0}"
+    assert ui.format_param_series([0.1, 0.2, 0.5, 1.0, 3.0]) == "0.1…3.0 [5×]"
+    assert ui.format_param_series(["all", "coarsest"]) == "{all, coarsest}"
+    assert ui.format_param_series([False, True]) == "{False, True}"
+
+    # Przebieg 20 wartości jednej wtyczki zwija się do 1 pozycji, a benchmark 2 różnych wtyczek zostaje bez zwijania.
+    sweep_requests = [("dct", {"seed": 42, "quant_scale": round(0.1 + 0.2 * index, 1), "num_sets": 4}) for index in range(20)]
+    sweep_items, sweep_compacted = ui.summarize_plugin_requests(sweep_requests)
+    assert sweep_compacted and len(sweep_items) == 1
+    assert sweep_items[0].plugin == "dct" and "quant_scale=0.1..3.9 [krok 0.2, 20×]" in sweep_items[0].params_text
+
+    # Dwie oddzielne grupy stałego parametru (num_sets=2 vs 4) nie mieszają się w jeden zakres.
+    two_groups = [
+        ("dct", {"seed": 42, "quant_scale": scale, "num_sets": num_sets})
+        for num_sets in (2, 4)
+        for scale in (0.5, 1.0, 1.5)
+    ]
+    split_items, split_compacted = ui.summarize_plugin_requests(two_groups)
+    assert split_compacted and len(split_items) == 2
+    assert {item.params_text for item in split_items} == {
+        "quant_scale=0.5..1.5 [krok 0.5, 3×], seed=42, num_sets=2",
+        "quant_scale=0.5..1.5 [krok 0.5, 3×], seed=42, num_sets=4",
+    }
+
+    # Usunięta/nieznana wtyczka użytkownika nie zgłasza błędu.
+    unknown_items, unknown_compacted = ui.summarize_plugin_requests([("removed_custom", {"alpha": 1.0})])
+    assert not unknown_compacted and unknown_items[0].params_text == "alpha=1.0"
+
+    # Ataki: zakres jakości JPEG, osobna kaskada z JPEG (nie miesza się z pojedynczym JPEG) i parametr logiczny rotation.
+    cascades = [
+        [("jpeg", {"quality": quality})]
+        for quality in (30, 50, 70)
+    ] + [
+        [("jpeg", {"quality": 50}), ("median", {"kernel": 3})],
+        [("rotation", {"angle": 5.0, "oracle_resync": False})],
+        [("rotation", {"angle": 5.0, "oracle_resync": True})],
+    ]
+    attack_chips, attacks_compacted = ui.summarize_attack_cascades(cascades)
+    assert attacks_compacted and len(attack_chips) == 3
+    labels = [chip[0] for chip in attack_chips]
+    assert labels == [
+        "jpeg(quality=30..70 [krok 20, 3×])",
+        "jpeg(quality=50) + median(kernel=3)",
+        "rotation(oracle_resync={False, True}, angle=5.0)",
+    ]
+
+    # Podpis plików sesji: wyłącznie FPR, oba pliki oraz samo results.csv.
+    assert ui._session_result_locations(tmp_path, has_results=False, has_fpr=True).endswith(storage_mgr.FPR_RESULTS_NAME)
+    both = ui._session_result_locations(tmp_path, has_results=True, has_fpr=True)
+    assert storage_mgr.RESULTS_NAME in both and storage_mgr.FPR_RESULTS_NAME in both
+
+
+def test_unified_charts_variant_colors_low_values_and_clean_hover(results: pd.DataFrame) -> None:
+    from gui.views import analysis
+
+    # 1. Jednolita paleta: 1 wariant = dokładny kolor wtyczki, sweep 1 wtyczki = plasma (3 różne kolory).
+    dct_series = [key for key in report_mgr.series_keys(results) if key[0] == "dct"]
+    dct_only = report_mgr.select_results(results, dct_series)
+    sweep_table = report_mgr.scenario_table(dct_only, _scenario(dct_only, report_mgr.SCENARIO_ROBUSTNESS, attack="gaussian_noise"))
+    sweep_colors = report_mgr.series_variant_colors(sweep_table)
+    assert len(set(sweep_colors.values())) == 3
+
+    # 2. PDF _draw_robustness: przy 1 wariancie ataku i sweepie rysuje linię + punkty bez linii progu none.
+    figure = Figure(figsize=report_mgr.A4_LANDSCAPE)
+    report_mgr._draw_robustness(
+        figure, sweep_table, _scenario(dct_only, report_mgr.SCENARIO_ROBUSTNESS, attack="gaussian_noise"), storage_mgr.WORKSPACE_DIR
+    )
+    ber_axis = figure.axes[0]
+    ber_annotations = [child.get_text() for child in ber_axis.texts]
+    assert not any("none" in text for text in ber_annotations)
+    assert ber_axis.get_ylim()[0] <= report_mgr.ZERO_FLOOR_MARGIN
+
+    # 3. Dymek hover: 2× rozmiar (24 px), brak surowego NaN dla n = 1, poprawne 95% CI dla n >= 2.
+    assert analysis.HOVER_FONT_SIZE == 24
+    hover_n1 = analysis._metric_hover_lines(
+        {"ncc_mean": 0.9922, "ncc_ci_low": float("nan"), "ncc_ci_high": float("nan"), "ncc_min": 0.9922, "ncc_max": 0.9922, "n": 1},
+        "ncc",
+    )
+    assert "NaN" not in hover_n1 and "nan" not in hover_n1 and "brak 95% CI dla 1 obrazu" in hover_n1
+    hover_n5 = analysis._metric_hover_lines(
+        {"ncc_mean": 1.0, "ncc_ci_low": 1.0, "ncc_ci_high": 1.0, "ncc_min": 1.0, "ncc_max": 1.0, "n": 5},
+        "ncc",
+    )
+    assert "95% CI: [1.0000; 1.0000]" in hover_n5 and "n = 5 obrazów" in hover_n5
+
+    # 4. Etykiety słupków: 0.0000 wyraźnie widoczne, NaN (brak wtyczki w sesji) puste.
+    assert analysis._bar_value_labels(pd.Series([0.0, float("nan"), 0.0047]), "ber") == ["0.0000", "", "0.0047"]
+
+    # 5. Wykresy Plotly dla odporności: tryb linii sweepu, tryb 1 ataku dla wielu wtyczek (duże punkty + aproksymacja) i zero-floor.
+    sweep_frame = analysis._chart_frame(sweep_table, report_mgr.series_labels(dct_only))
+    sweep_info = report_mgr.degradation_numeric_sweep(sweep_frame)
+    assert sweep_info is not None
+    sweep_fig = analysis._robustness_sweep_line(sweep_frame, "ber", sweep_info)
+    analysis._apply_zero_floor(sweep_fig, "ber")
+    assert sweep_fig.layout.yaxis.range[0] == pytest.approx(report_mgr.ZERO_FLOOR_MARGIN)
+    marker_traces = [trace for trace in sweep_fig.data if getattr(trace, "mode", "") == "markers"]
+    assert marker_traces and "NaN" not in str(marker_traces[0].customdata)
+    assert all(trace.type != "bar" for trace in sweep_fig.data)
+
+    multi_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_ROBUSTNESS, attack="gaussian_noise"))
+    multi_frame = analysis._chart_frame(multi_table, report_mgr.series_labels(results))
+    comp_fig, comp_x_title, used_approx = analysis._single_metric_comparison_figure(multi_frame, "ber", include_attack=True)
+    assert used_approx
+    assert "quant_scale" in comp_x_title
+    assert all(trace.type != "bar" for trace in comp_fig.data)
+    assert any("odniesienie" in (trace.name or "") for trace in comp_fig.data)
+
+    discrete_rows = results[(results["plugin"] == "lsb") | (results["params"] == '{"quant_scale": 1.0, "seed": 42}')]
+    discrete_table = report_mgr.scenario_table(
+        discrete_rows, _scenario(discrete_rows, report_mgr.SCENARIO_ROBUSTNESS, attack="gaussian_noise")
+    )
+    discrete_frame = analysis._chart_frame(discrete_table, report_mgr.series_labels(discrete_rows))
+    discrete_fig, discrete_x_title, _ = analysis._single_metric_comparison_figure(discrete_frame, "ber", include_attack=True)
+    assert discrete_x_title == analysis.SERIES_AXIS_TITLE
+    assert discrete_fig.layout.showlegend is False
+    assert all(trace.type != "bar" for trace in discrete_fig.data)
+    text_traces = [trace for trace in discrete_fig.data if getattr(trace, "mode", "") == "text"]
+    assert len(text_traces) == 1 and len(text_traces[0].text) == 2
+
+
+def _large_mixed_session_results() -> pd.DataFrame:
+    """Syntetyczny odpowiednik sesji TEST_1: 1 wtyczka odniesienia (LSB) + 40 wariantów przebiegu (DCT-RDH)."""
+    rows: list[dict[str, Any]] = []
+    attacks = [
+        ("none", [], 0.0),
+        ("jpeg", [{"quality": 50}], 0.25),
+        ("gaussian_noise", [{"seed": 42, "sigma": 5.0}], 0.18),
+        ("rotation", [{"angle": 5.0, "oracle_resync": False}], 0.45),
+    ]
+    for image_index in range(len(IMAGES)):
+        for attack, attack_params, base_level in attacks:
+            rows.append(_result_row(image_index, "lsb", {"step": 5}, 0.0, attack, attack_params, base_level * 0.5))
+            for step in range(40):
+                scale = round(0.2 + 0.1 * step, 2)
+                decay = base_level * math.exp(-0.08 * step) if attack != "none" else 0.0
+                rows.append(_result_row(image_index, "dct", {"quant_scale": scale, "seed": 42}, 0.0, attack, attack_params, decay))
+    return pd.DataFrame(rows, columns=list(storage_mgr.RESULT_COLUMNS))
+
+
+def test_approximation_curve_plugin_sweeps_and_large_session_readability(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from gui.views import analysis
+
+    # 1. Krzywa aproksymacji LOESS: bez ekstrapolacji, przycięta do dziedziny BER [0, 1], obsługa duplikatów X i małych n.
+    x = np.linspace(8.0, 253.0, 50)
+    y = np.clip(0.5 * np.exp(-0.03 * (x - 8.0)) - 0.02, 0.0, 1.0)
+    gx, gy = report_mgr.approximation_curve(x, y, metric="ber")
+    assert gx[0] == pytest.approx(8.0) and gx[-1] == pytest.approx(253.0)
+    assert (gy >= 0.0).all() and (gy <= 1.0).all()
+    assert np.mean(np.abs(np.interp(x, gx, gy) - y)) < 0.02
+    dup_x, dup_y = report_mgr.approximation_curve([10.0, 10.0, 20.0, 20.0], [0.2, 0.4, 0.1, 0.3], metric="ber")
+    assert len(dup_x) == 2 and list(dup_y) == pytest.approx([0.3, 0.2])
+
+    # 2. Duża sesja mieszana (1 odniesienie + 40 wartości przebiegu = 41 serii): wykrywanie przebiegu i próbka przekrojowa.
+    large = _large_mixed_session_results()
+    quality_table = report_mgr.scenario_table(large, _scenario(large, report_mgr.SCENARIO_QUALITY))
+    sweeps = report_mgr.plugin_numeric_sweeps(quality_table)
+    assert list(sweeps) == ["dct"] and sweeps["dct"].param_name == "quant_scale"
+    assert report_mgr.degradation_numeric_sweep(quality_table) is None
+
+    sample = report_mgr.representative_series(quality_table, max_items=report_mgr.MAX_MARK_SERIES_PAGE)
+    assert len(sample) == report_mgr.MAX_MARK_SERIES_PAGE
+    assert "LSB" in sample
+    assert "DCT-RDH (quant_scale=0.2)" in sample and "DCT-RDH (quant_scale=4.1)" in sample
+
+    # 3. Wykresy porównawcze GUI dla 41 serii: brak słupków, linia aproksymacji LOESS, linia odniesienia LSB i kompaktowa legenda degradacji.
+    labels = report_mgr.series_labels(large)
+    quality_frame = analysis._chart_frame(quality_table, labels)
+    q_fig, q_x_title, q_approx = analysis._single_metric_comparison_figure(quality_frame, "psnr")
+    assert q_approx and "quant_scale" in q_x_title
+    assert all(trace.type != "bar" for trace in q_fig.data)
+    assert any("LSB (odniesienie:" in (trace.name or "") for trace in q_fig.data)
+
+    deg_table = report_mgr.scenario_table(large, _scenario(large, report_mgr.SCENARIO_DEGRADATION))
+    deg_frame = analysis._chart_frame(deg_table, labels)
+    symbols = {attack: analysis.ATTACK_SYMBOLS[i] for i, attack in enumerate(report_mgr.attack_names(deg_frame))}
+    deg_fig, deg_hidden = analysis._degradation_sweep_figure(deg_frame, "ber", "dct", sweeps["dct"], symbols)
+    assert deg_hidden is True
+    legend_entries = [trace.name for trace in deg_fig.data if trace.showlegend is not False]
+    assert len(legend_entries) <= 6 and any("LSB (odniesienie)" == name for name in legend_entries)
+
+    # 4. Raport PDF dla 41 serii: wielostronicowa macierz BER (2 strony dla 41 > 24), brak ostrzeżeń o glifach.
+    session = tmp_path / "duza_sesja"
+    _write_manifest(session, list(IMAGES))
+    large.to_csv(storage_mgr.results_path(session), index=False)
+    pages = report_mgr.report_pages(session, tmp_path)
+    ber_matrix_pages = [page for page in pages if _page_title(page).startswith(report_mgr.TITLE_BER_MATRIX)]
+    assert len(ber_matrix_pages) == 2
+    assert _export_without_glyph_warnings(session, caplog).startswith(b"%PDF")
+
+
+def test_lab_panel_keeps_open_state_across_reruns(monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    state: dict[str, Any] = {}
+    calls: list[tuple[str, bool, str | None, str]] = []
+
+    def fake_expander(label: str, expanded: bool = False, *, key: str | None = None, on_change: str = "ignore") -> None:
+        calls.append((label, expanded, key, on_change))
+
+    monkeypatch.setattr(st, "session_state", state)
+    monkeypatch.setattr(st, "expander", fake_expander)
+
+    # Pierwsze wejście z ?plan=1 (wyniki istnieją, więc expanded=False, ale _apply_queries ustawiło True).
+    state["lab-panel"] = True
+    ui.panel("Konfiguracja analizy", "lab-panel", expanded=False)
+    assert state["lab-panel"] is True
+    assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
+
+    # Kolejny przebieg po kliknięciu „Dodaj do analizy”: warunek początkowy nadal False, element_id stały, panel otwarty.
+    ui.panel("Konfiguracja analizy", "lab-panel", expanded=False)
+    assert state["lab-panel"] is True
+    assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
+
+    # Kliknięcie akcji zwija panel przez collapse_panel przy tej samej sygnaturze expander.
+    ui.collapse_panel("lab-panel")
+    ui.panel("Konfiguracja analizy", "lab-panel", expanded=True)
+    assert state["lab-panel"] is False
+    assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
+
+    # Pierwsze wejście na czystą sesję (brak klucza w stanie): expanded=True inicjuje stan na True przy stałym argumencie False.
+    state.clear()
+    ui.panel("Konfiguracja analizy", "lab-panel", expanded=True)
+    assert state["lab-panel"] is True
+    assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
+
+
+def test_per_entry_plugin_ranges_support_multiple_algorithms_and_second_param(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ast
+    import types
+
+    import streamlit as st
+
+    from core import payload_mgr
+    from gui import views as ui
+
+    plugins = engine.discover_plugins()
+    state: dict[str, Any] = {ui.CONFIG_REGISTRY_KEY: set()}
+    monkeypatch.setattr(st, "session_state", state)
+
+    def seed_bounds(entry_id: int, plugin_key: str, param: str, start: Any, stop: Any, step: Any) -> None:
+        prefix = ui._range_key(ui.CONFIG_PLUGIN_RANGE_KEY, entry_id, plugin_key, param)
+        for suffix, value in zip(ui.RANGE_BOUNDS, (start, stop, step), strict=True):
+            key = ui._param_key(prefix, suffix)
+            ui._seed(key, value)
+
+    # Scenariusz 1: dwa różne algorytmy (DCT-RDH oraz DWT-SVD) mają jednocześnie niezależne zakresy parametrów.
+    entry_dct = ui.QueueEntry(1, "dct")
+    entry_svd = ui.QueueEntry(2, "dwt_svd")
+    state[ui._queue_key(ui.CONFIG_PREFIX)] = [entry_dct, entry_svd]
+    ui._seed(ui._entry_range_enabled_key(1), True)
+    ui._seed(ui._entry_range_target_key(1), "quant_scale")
+    seed_bounds(1, "dct", "quant_scale", 0.5, 1.5, 0.5)
+    ui._seed(ui._entry_range_enabled_key(2), True)
+    seed_bounds(2, "dwt_svd", "delta", 20.0, 60.0, 20.0)
+
+    requests = ui._state_plugin_requests(plugins)
+    assert requests[0][0] == "dct" and requests[0][1]["quant_scale"] == "0.500..1.500..0.500"
+    assert requests[1][0] == "dwt_svd" and requests[1][1]["delta"] == "20.000..60.000..20.000"
+    assert ui._duplicate_groups(requests) == []
+    resolved = engine.resolve_plugins(requests, payload_mgr.get_profile("A"))
+    assert len(resolved) == 6
+    assert sum(1 for item in resolved if item.info.key == "dct") == 3
+    assert sum(1 for item in resolved if item.info.key == "dwt_svd") == 3
+
+    # Scenariusz 2: dwa wpisy tego samego algorytmu (DCT-RDH) badające jednocześnie dwa różne parametry.
+    entry_dct_second = ui.QueueEntry(3, "dct")
+    state[ui._queue_key(ui.CONFIG_PREFIX)] = [entry_dct, entry_dct_second]
+    ui._seed(ui._entry_range_enabled_key(3), True)
+    ui._seed(ui._entry_range_target_key(3), "num_sets")
+    seed_bounds(3, "dct", "num_sets", 1, 3, 1)
+
+    same_algo_requests = ui._state_plugin_requests(plugins)
+    assert same_algo_requests[0][1]["quant_scale"] == "0.500..1.500..0.500"
+    assert same_algo_requests[1][1]["num_sets"] == "1..3..1"
+    assert ui._duplicate_groups(same_algo_requests) == []
+    same_algo_resolved = engine.resolve_plugins(same_algo_requests, payload_mgr.get_profile("A"))
+    assert len(same_algo_resolved) == 6
+
+    # Usunięcie #1 sprząta jego klucze zakresu, nie naruszając zakresu wpisu #3.
+    ui._remove_queue_entry(ui.CONFIG_PREFIX, 1)
+    assert ui._entry_range_enabled_key(1) not in state
+    assert ui._entry_range_enabled_key(3) in state
+    remaining = ui._state_plugin_requests(plugins)
+    assert len(remaining) == 1 and remaining[0][1]["num_sets"] == "1..3..1"
+
+    # Walidacja planu Kompromis parametr wtyczki – jakość (gui/views/lab.py bez uruchamiania render()).
+    lab_source = Path("gui/views/lab.py").read_text(encoding="utf-8")
+    tree = ast.parse(lab_source, filename="gui/views/lab.py")
+    tree.body = [
+        node for node in tree.body
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "") == "render")
+    ]
+    lab_module = types.ModuleType("lab_under_test")
+    exec(compile(tree, "gui/views/lab.py", "exec"), lab_module.__dict__)
+
+    choice_none = ui.PluginChoice([entry_dct, entry_dct_second], ())
+    assert lab_module._plugin_sweep_missing(choice_none, same_algo_requests, plugins)
+
+    target_one = ui.PluginRangeTarget(1, 1, "dct", "quant_scale")
+    target_two = ui.PluginRangeTarget(3, 2, "dct", "num_sets")
+    choice_both = ui.PluginChoice([entry_dct, entry_dct_second], (target_one, target_two))
+    assert lab_module._plugin_sweep_missing(choice_both, same_algo_requests, plugins) == []
+
+    short_second = [same_algo_requests[0], ("dct", {**same_algo_requests[1][1], "num_sets": "1..2..1"})]
+    missing_short = lab_module._plugin_sweep_missing(choice_both, short_second, plugins)
+    assert len(missing_short) == 1 and "#2" in missing_short[0] and "num_sets" in missing_short[0]

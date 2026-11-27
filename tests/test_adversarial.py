@@ -6,6 +6,7 @@ zbioru ``workspace/datasets/BOWS2/cover/`` (poza Gitem), a wtyczka DCT-STDM – 
 """
 
 import math
+import re
 import shutil
 import signal
 from collections.abc import Callable, Mapping
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pytest
 import pywt
 from scipy.fft import dctn
@@ -425,7 +427,9 @@ def test_stopped_run_resumes_mid_epoch_like_uninterrupted_run(tmp_path: Path, mo
     resumed_weights = torch.load(output, weights_only=True)["state_dict"]
     assert all(torch.equal(reference_weights[name], resumed_weights[name]) for name in reference_weights)
     assert resumed[0]["train"] == reference[0]["train"]
-    assert resumed[0]["validation"] == reference[0]["validation"]
+    pd.testing.assert_frame_equal(
+        pd.DataFrame(resumed[0]["validation"]), pd.DataFrame(reference[0]["validation"]), check_exact=True
+    )
 
 
 def test_matched_gaussian_noise_hits_target_attack_psnr() -> None:
@@ -439,6 +443,84 @@ def test_matched_gaussian_noise_hits_target_attack_psnr() -> None:
     unchanged, zero_sigma = adversarial_env.matched_gaussian_noise(watermarked, float("inf"))
     np.testing.assert_array_equal(unchanged, watermarked)
     assert zero_sigma == 0.0
+
+
+def test_saturation_penalty_is_zero_inside_threshold_and_quadratic_outside() -> None:
+    threshold = adversarial_env.SATURATION_THRESHOLD
+    inside = torch.tensor([[-threshold, 0.0, threshold]], dtype=torch.float64)
+    outside = torch.tensor([[threshold + 2.0, -(threshold + 1.0), 0.0, 0.0]], dtype=torch.float64)
+
+    assert adversarial_env.saturation_penalty(inside).item() == 0.0
+    assert adversarial_env.saturation_penalty(outside).item() == pytest.approx((4.0 + 1.0) / 4)
+
+
+def test_attack_rgb_with_logits_returns_pre_tanh_output_of_the_same_attack() -> None:
+    torch.manual_seed(0)
+    generator = dl_attacks.AdversarialGenerator()
+    with torch.no_grad():
+        generator.output.weight.normal_(std=0.1)
+    images = torch.from_numpy(_random_image((2, 3, 64, 64))).double().float()
+    epsilon = torch.tensor([2.0, 8.0])
+
+    with torch.no_grad():
+        attacked, logits = adversarial_env.attack_rgb_with_logits(generator, images, epsilon)
+        expected = adversarial_env.attack_rgb(generator, images, epsilon)
+        delta = generator(surrogate_extractors.rgb_to_luminance_ste(images), epsilon)
+
+    assert torch.equal(attacked, expected)
+    assert logits.shape == (2, 64, 64)
+    torch.testing.assert_close(delta, epsilon[:, None, None] * torch.tanh(logits))
+    assert not generator.output._forward_hooks
+
+
+def test_matched_gaussian_noise_clamps_targets_outside_sigma_range() -> None:
+    watermarked = image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")
+
+    _, sigma_for_low_psnr = adversarial_env.matched_gaussian_noise(watermarked, 3.0)
+    _, sigma_for_high_psnr = adversarial_env.matched_gaussian_noise(watermarked, 90.0)
+
+    assert math.isclose(sigma_for_low_psnr, adversarial_env.NOISE_SIGMA_MAX)
+    assert math.isclose(sigma_for_high_psnr, adversarial_env.NOISE_SIGMA_MIN)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Autocast treningu działa wyłącznie na CUDA.")
+def test_training_autocast_keeps_large_generator_activations_finite() -> None:
+    torch.manual_seed(0)
+    config = _smoke_config(Path("unused.pt"), epochs=1, resume=False, device=torch.device("cuda"))
+    trainer = adversarial_env.build_trainer(config, surrogates=())
+    with torch.no_grad():
+        for module in trainer.generator.modules():
+            if isinstance(module, (torch.nn.Conv2d, torch.nn.ConvTranspose2d)):
+                module.weight.mul_(4.0)
+        trainer.generator.output.weight.fill_(1e-3)
+    images = torch.from_numpy(_random_image((2, 3, 512, 512))).float().cuda()
+    epsilon = torch.full((2,), 4.0, device="cuda")
+    largest: list[float] = []
+    hook = trainer.generator.decoders[-1].register_forward_hook(
+        lambda module, inputs, output: largest.append(float(output.detach().abs().amax().float()))
+    )
+
+    with torch.no_grad():
+        with trainer.autocast():
+            attacked = adversarial_env.attack_rgb(trainer.generator, images, epsilon)
+        with torch.autocast(device_type="cuda", dtype=torch.float16):
+            attacked_float16 = adversarial_env.attack_rgb(trainer.generator, images, epsilon)
+    hook.remove()
+
+    assert largest[0] > torch.finfo(torch.float16).max
+    assert torch.isfinite(attacked).all()
+    assert not torch.isfinite(attacked_float16).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GradScaler jest aktywny wyłącznie na CUDA.")
+def test_collapsing_gradient_scale_stops_training() -> None:
+    stable = torch.amp.GradScaler("cuda", init_scale=adversarial_env.MIN_GRADIENT_SCALE)
+    collapsed = torch.amp.GradScaler("cuda", init_scale=adversarial_env.MIN_GRADIENT_SCALE / 2)
+
+    adversarial_env.require_stable_gradient_scale(stable, "w teście")
+    adversarial_env.require_stable_gradient_scale(torch.amp.GradScaler("cuda", init_scale=0.0, enabled=False), "")
+    with pytest.raises(FloatingPointError, match="w teście"):
+        adversarial_env.require_stable_gradient_scale(collapsed, "w teście")
 
 
 def test_require_disjoint_rejects_protected_path_and_copy(tmp_path: Path) -> None:
@@ -532,7 +614,8 @@ def test_smoke_run_saves_checkpoint_metadata_and_resumes(tmp_path: Path) -> None
     assert [entry["key"] for entry in meta["oracle"]] == list(adversarial_env.ORACLE_PLUGIN_KEYS)
     assert all("seed" not in entry["params"] for entry in meta["oracle"])
     assert meta["keys"] == {"low": 0, "high": 2**31 - 1, "excluded": 42}
-    assert meta["loss_weights"] == {"ssim": 3.0, "ber": 4.0, "ncc": 1.0}
+    assert meta["loss_weights"] == {"ssim": 3.0, "ber": 4.0, "ncc": 1.0, "saturation": 1.0}
+    assert meta["saturation_threshold"] == adversarial_env.SATURATION_THRESHOLD
     assert meta["epochs"] == 2
     split_source = BOWS2_COVER_DIR.relative_to(PROJECT_ROOT).as_posix()
     assert list(meta["train_files"]) == list(meta["validation_files"]) == [split_source]
@@ -544,7 +627,142 @@ def test_smoke_run_saves_checkpoint_metadata_and_resumes(tmp_path: Path) -> None
     validation = meta["history"][-1]["validation"]
     assert {row["plugin"] for row in validation} == set(adversarial_env.evaluation_plugin_keys())
     assert {"ber", "ncc", "attack_psnr", "attack_ssim", "noise_ber", "ber_advantage"} <= set(validation[0])
-    assert {"1-SSIM", "BER~[DWT]", "|NCC~|[DCT-STDM]"} <= set(meta["history"][-1]["train"])
+    assert {"1-SSIM", "sat", "|G|>3", "BER~[DWT]", "|NCC~|[DCT-STDM]"} <= set(meta["history"][-1]["train"])
     assert any(not torch.equal(first_weights[name], checkpoint["state_dict"][name]) for name in first_weights)
     with pytest.raises(ValueError, match="innego przebiegu"):
         adversarial_env.run(_smoke_config(output, epochs=3, resume=True, learning_rate=1e-3))
+
+
+def _validation_summary(ber_advantage: float, attack_ssim: float, epsilon: float = 4.0) -> list[dict[str, Any]]:
+    oracle_rows = [
+        {
+            "plugin": key, "epsilon": epsilon, "ber": 0.1, "ncc": 0.8, "attack_psnr": 38.0, "attack_ssim": attack_ssim,
+            "noise_ber": 0.1 - ber_advantage, "ber_advantage": ber_advantage, "ber_advantage_ci_low": ber_advantage,
+            "ber_advantage_ci_high": ber_advantage, "n": 4.0,
+        }
+        for key in ORACLE_PLUGIN_KEYS
+    ]
+    transfer_row = {**oracle_rows[0], "plugin": NON_ORACLE_PLUGIN_KEY, "ber_advantage": 0.9, "attack_ssim": 1.0}
+    return [*oracle_rows, transfer_row]
+
+
+def test_best_epoch_follows_d41_selection_criterion() -> None:
+    history = [
+        {"epoch": 1, "validation": _validation_summary(0.05, 0.97)},
+        {"epoch": 2, "validation": _validation_summary(0.09, 0.94)},
+        {"epoch": 3, "validation": _validation_summary(0.07, 0.96)},
+        {"epoch": 4, "validation": _validation_summary(0.07, 0.99)},
+        {"epoch": 5, "validation": _validation_summary(0.20, 0.99, epsilon=2.0)},
+    ]
+
+    assert adversarial_env.selection_score(history[1]["validation"]) is None
+    assert adversarial_env.selection_score(history[4]["validation"]) is None
+    assert adversarial_env.best_epoch(history) == 3
+    assert adversarial_env.best_epoch(history[1:2]) is None
+
+
+def test_run_saves_best_epoch_and_fresh_run_drops_stale_best(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bows2_or_skip()
+    for key in adversarial_env.evaluation_plugin_keys():
+        _oracle_info(key)
+    output = tmp_path / "dl_adv.pt"
+    best_path = adversarial_env.best_checkpoint_path(output)
+    scores = iter([(0.08, 0.97), (0.03, 0.97), (0.08, 0.90), (0.09, 0.90)])
+    monkeypatch.setattr(adversarial_env, "summarize_validation", lambda records: _validation_summary(*next(scores)))
+
+    adversarial_env.run(_smoke_config(output, epochs=2, resume=False, val_count=1))
+    best = torch.load(best_path, weights_only=True)
+    last = torch.load(output, weights_only=True)
+    adversarial_env.run(_smoke_config(output, epochs=2, resume=False, val_count=1))
+
+    assert best_path.name == "dl_adv_best.pt"
+    assert (best["meta"]["epochs"], last["meta"]["epochs"]) == (1, 2)
+    assert [entry["epoch"] for entry in best["meta"]["history"]] == [1]
+    assert any(not torch.equal(best["state_dict"][name], last["state_dict"][name]) for name in last["state_dict"])
+    assert not best_path.exists()
+
+
+def _evaluation_config(checkpoint: Path, records: Path) -> Any:
+    return adversarial_env.EvaluationConfig(
+        checkpoint=checkpoint,
+        records=records,
+        val_count=2,
+        validation_epsilons=(2.0, 8.0),
+        device=torch.device("cpu"),
+        workers=0,
+    )
+
+
+def test_evaluate_checkpoint_stops_without_records_and_repeats_identically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _bows2_or_skip()
+    for key in adversarial_env.evaluation_plugin_keys():
+        _oracle_info(key)
+    checkpoint = tmp_path / "dl_adv.pt"
+    adversarial_env.run(_smoke_config(checkpoint, epochs=1, resume=False))
+    stopped, first_config, second_config = (
+        _evaluation_config(checkpoint, tmp_path / name) for name in ("stopped.csv", "first.csv", "second.csv")
+    )
+    original_embed = adversarial_env.embed_validation_set
+
+    def embed_then_request_stop(files: Any, executor: Any) -> Any:
+        adversarial_env.training_stop_path(stopped.records).touch()
+        return original_embed(files, executor)
+
+    monkeypatch.setattr(adversarial_env, "embed_validation_set", embed_then_request_stop)
+    with pytest.raises(adversarial_env.TrainingStopped, match="walidacji"):
+        adversarial_env.evaluate_checkpoint(stopped)
+    monkeypatch.undo()
+    first = adversarial_env.evaluate_checkpoint(first_config)
+    second = adversarial_env.evaluate_checkpoint(second_config)
+
+    assert not stopped.records.exists() and not adversarial_env.training_stop_path(stopped.records).exists()
+    assert first_config.records.read_bytes() == second_config.records.read_bytes()
+    assert first.equals(second)
+    assert len(first) == 2 * 2 * len(adversarial_env.evaluation_plugin_keys())
+    assert set(first["epsilon"]) == {2.0, 8.0} and set(first["image"]) == {0, 1}
+
+
+def test_load_generator_rejects_foreign_architecture_and_missing_file(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "foreign.pt"
+    meta = {**adversarial_env.generator_signature(), "version": "0.0.0"}
+    torch.save({"state_dict": dl_attacks.AdversarialGenerator().state_dict(), "meta": meta}, checkpoint)
+
+    with pytest.raises(ValueError, match="nie pasuje"):
+        adversarial_env.load_generator(checkpoint, torch.device("cpu"))
+    with pytest.raises(FileNotFoundError):
+        adversarial_env.load_generator(tmp_path / "missing.pt", torch.device("cpu"))
+
+
+def test_evaluation_files_reject_training_image_of_checkpoint() -> None:
+    _bows2_or_skip()
+    _, validation, training_pool = adversarial_env.split_source_files()
+    digests = adversarial_env.file_digests([*validation[:2], training_pool[0]])
+    clean = {"train_files": adversarial_env.file_listing([training_pool[0]], digests)}
+    leaked = {"train_files": adversarial_env.file_listing([validation[1]], digests)}
+
+    assert adversarial_env.evaluation_files(2, clean) == validation[:2]
+    with pytest.raises(ValueError, match=re.escape(validation[1].name)):
+        adversarial_env.evaluation_files(2, leaked)
+
+
+def test_parse_args_selects_evaluation_and_rejects_mixed_modes() -> None:
+    config = adversarial_env.parse_args(
+        ["--evaluate", "dl_adv.pt", "--records", "dl_adv.csv", "--val-epsilons", "2", "4", "--device", "cpu"]
+    )
+
+    assert isinstance(config, adversarial_env.EvaluationConfig)
+    assert (config.checkpoint, config.records, config.validation_epsilons) == (
+        Path("dl_adv.pt"), Path("dl_adv.csv"), (2.0, 4.0)
+    )
+    assert config.val_count == adversarial_env.DEFAULT_VAL_COUNT
+    for argv in (
+        [],
+        ["--evaluate", "dl_adv.pt"],
+        ["--evaluate", "dl_adv.pt", "--records", "dl_adv.csv", "--data", "folder"],
+        ["--evaluate", "dl_adv.pt", "--records", "dl_adv.csv", "--resume"],
+        ["--data", "folder", "--records", "dl_adv.csv"],
+    ):
+        with pytest.raises(SystemExit):
+            adversarial_env.parse_args([*argv, "--device", "cpu"])
