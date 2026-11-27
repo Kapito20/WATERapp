@@ -23,6 +23,7 @@ osobno w każdej rodzinie ataków (``attack_mgr.attack_family``, etap 10.2): kol
 obejmują wyłącznie ataki klasyczne, kolumny ``dl_`` – ataki DL.
 """
 
+import colorsys
 import functools
 import io
 import json
@@ -39,6 +40,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
@@ -216,6 +219,13 @@ PLUGIN_PALETTE: tuple[str, ...] = (
     "#bab0ac",
 )
 """Paleta wtyczek: kolor przypisany według kolejności rejestru (``engine.plugin_keys(workspace)``)."""
+
+DEGRADATION_COLOR_SCALE: str = "plasma"
+"""Ciągła paleta kolorów wykresu degradacji dla przebiegu jednego parametru liczbowego wtyczki (Plotly i PDF)."""
+
+DEGRADATION_SIGNAL_TITLE: str = "Ataki sygnałowe"
+DEGRADATION_SIGNAL_DL_TITLE: str = "Ataki sygnałowe i DL"
+DEGRADATION_GEOMETRIC_TITLE: str = "Ataki geometryczne"
 
 VARIANT_HATCHES: tuple[str, ...] = ("", "//", "..", "xx", "\\\\")
 VARIANT_MARKERS: tuple[str, ...] = ("o", "s", "^", "D", "v")
@@ -541,6 +551,91 @@ def scenario_title(scenario: Scenario, robustness_metric: str | None = None, wor
     return _attack_param_title(
         str(scenario.plugin), str(scenario.attack), str(scenario.param), scenario.fixed_params, (robustness_metric,), workspace
     )
+
+
+@dataclass(frozen=True)
+class DegradationNumericSweep:
+    """Przebieg jednego parametru liczbowego pojedynczej wtyczki na wykresie degradacji (ciągła skala kolorów)."""
+
+    plugin_name: str
+    param_name: str
+    min_value: float
+    max_value: float
+    values_by_params: Mapping[str, float]
+
+
+def is_geometric_attack(attack: str) -> bool:
+    """Czy atak (lub którykolwiek krok kaskady) jest atakiem geometrycznym (``GEOMETRIC_ATTACKS``)."""
+    return any(step in GEOMETRIC_ATTACKS for step in str(attack).split(storage_mgr.CASCADE_SEPARATOR))
+
+
+def degradation_groups(table: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
+    """Podział tabeli degradacji na niepuste grupy: ataki sygnałowe (z DL) oraz ataki geometryczne."""
+    if table.empty:
+        return []
+    geometric_mask = table["attack"].map(is_geometric_attack)
+    groups: list[tuple[str, pd.DataFrame]] = []
+    signal = table[~geometric_mask]
+    if not signal.empty:
+        has_dl = any(_attack_family(str(name)) == attack_mgr.FAMILY_DL for name in signal["attack"].unique())
+        groups.append((DEGRADATION_SIGNAL_DL_TITLE if has_dl else DEGRADATION_SIGNAL_TITLE, signal))
+    geometric = table[geometric_mask]
+    if not geometric.empty:
+        groups.append((DEGRADATION_GEOMETRIC_TITLE, geometric))
+    return groups
+
+
+def degradation_numeric_sweep(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> DegradationNumericSweep | None:
+    """Dane ciągłej skali kolorów, gdy tabela degradacji obejmuje 1 wtyczkę i co najmniej 2 wartości jednego parametru liczbowego."""
+    if table.empty or table["plugin"].nunique() != 1:
+        return None
+    unique_params = list(dict.fromkeys(table["params"]))
+    if len(unique_params) < 2:
+        return None
+    parsed = [(params, json.loads(params)) for params in unique_params]
+    keys = list(dict.fromkeys(key for _, mapping in parsed for key in mapping))
+    varying = [key for key in keys if len({storage_mgr.canonical_json(mapping.get(key)) for _, mapping in parsed}) > 1]
+    if len(varying) != 1 or not all(varying[0] in mapping for _, mapping in parsed):
+        return None
+    param_name = varying[0]
+    raw_values = [mapping[param_name] for _, mapping in parsed]
+    if not all(isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(float(value)) for value in raw_values):
+        return None
+    values_by_params = {params: float(mapping[param_name]) for params, mapping in parsed}
+    min_value = min(values_by_params.values())
+    max_value = max(values_by_params.values())
+    if min_value >= max_value:
+        return None
+    return DegradationNumericSweep(
+        plugin_name=plugin_name(str(table["plugin"].iloc[0]), workspace),
+        param_name=param_name,
+        min_value=min_value,
+        max_value=max_value,
+        values_by_params=MappingProxyType(values_by_params),
+    )
+
+
+def degradation_sweep_note(sweep: DegradationNumericSweep) -> str:
+    """Podpis ciągłej skali kolorów dla przebiegu jednego parametru wtyczki na wykresie degradacji (GUI i PDF)."""
+    return (
+        f"Skala kolorów: {sweep.plugin_name} ({sweep.param_name} od {sweep.min_value:g} do {sweep.max_value:g}); "
+        "linia łączy punkty jednego wariantu ataku w kolejności parametru."
+    )
+
+
+def variant_color(base_hex: str, variant: int, total: int) -> str:
+    """Odcień koloru bazowego dla wariantu (``0..total-1``); przy pojedynczym wariancie zwraca ``base_hex`` bez zmian."""
+    if total <= 1:
+        return base_hex
+    red = int(base_hex[1:3], 16) / 255.0
+    green = int(base_hex[3:5], 16) / 255.0
+    blue = int(base_hex[5:7], 16) / 255.0
+    hue, lightness, saturation = colorsys.rgb_to_hls(red, green, blue)
+    low = max(0.30, lightness - 0.16)
+    high = min(0.76, lightness + 0.16)
+    shifted = low + (high - low) * (variant / (total - 1))
+    out_r, out_g, out_b = colorsys.hls_to_rgb(hue, shifted, saturation)
+    return f"#{round(out_r * 255):02x}{round(out_g * 255):02x}{round(out_b * 255):02x}"
 
 
 def geometric_note(attacks: Iterable[str]) -> str:
@@ -1721,7 +1816,7 @@ def _scenario_page(
     results: pd.DataFrame, scenario: Scenario, session: Path, manifest: Mapping[str, Any], workspace: Path
 ) -> Figure:
     table = scenario_table(results, scenario, workspace)
-    note = geometric_note(table["attack"]) if scenario.kind == SCENARIO_DEGRADATION else ""
+    note = _degradation_page_note(table, workspace) if scenario.kind == SCENARIO_DEGRADATION else ""
     figure = _chart_figure(A4_LANDSCAPE, note)
     figure.suptitle(f"{scenario.title}\n{_scenario_chips(scenario, table, workspace)}", fontsize=12, x=0.02, ha="left")
     if scenario.kind == SCENARIO_MARKS:
@@ -1741,13 +1836,21 @@ def _scenario_page(
     return figure
 
 
+def _degradation_page_note(table: pd.DataFrame, workspace: Path) -> str:
+    sweep = degradation_numeric_sweep(table, workspace)
+    parts = [text for text in (degradation_sweep_note(sweep) if sweep else "", geometric_note(table["attack"])) if text]
+    return " ".join(parts)
+
+
 def _chart_figure(size: tuple[float, float], note: str = "") -> Figure:
     """Strona wykresu z miejscem na stopkę; ``note`` – zastrzeżenie pod wykresem (np. ``geometric_note``)."""
     figure = Figure(figsize=size, layout="constrained")
-    bottom = FOOTER_HEIGHT + (NOTE_HEIGHT if note else 0.0)
+    wrapped = textwrap.fill(note, NOTE_WRAP) if note else ""
+    note_height = max(NOTE_HEIGHT, 0.022 * (wrapped.count("\n") + 1) + 0.012) if wrapped else 0.0
+    bottom = FOOTER_HEIGHT + note_height
     figure.get_layout_engine().set(rect=(0, bottom, 1, 1 - bottom))
-    if note:
-        figure.text(0.02, bottom - 0.005, textwrap.fill(note, NOTE_WRAP), fontsize=8, va="top", style="italic")
+    if wrapped:
+        figure.text(0.02, bottom - 0.005, wrapped, fontsize=7.5, va="top", style="italic")
     return figure
 
 
@@ -1845,29 +1948,135 @@ def _grouped_bars(
     axis.set_xticks(range(len(categories)), categories, rotation=30, ha="right")
 
 
+def degradation_series_colors(
+    table: pd.DataFrame, label_column: str = PLUGIN_LABEL_COLUMN, workspace: Path = WORKSPACE_DIR
+) -> dict[str, str]:
+    """Kolory wariantów na wykresie degradacji: odcienie koloru wtyczki, gdy jedna wtyczka ma kilka wariantów."""
+    colors: dict[str, str] = {}
+    for plugin, labels in table.groupby("plugin", sort=False)[label_column]:
+        unique_labels = list(dict.fromkeys(labels))
+        base = plugin_color(str(plugin), workspace)
+        for index, label in enumerate(unique_labels):
+            colors[str(label)] = variant_color(base, index, len(unique_labels))
+    return colors
+
+
 def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
-    """Metryka odporności w funkcji PSNR po ataku: kolor – wariant wtyczki, znacznik – atak, linia – warianty ataku."""
+    """Metryka odporności w funkcji PSNR po ataku: osobne wiersze dla ataków sygnałowych i geometrycznych.
+
+    Dla pojedynczej wtyczki ze zmiennym jednym parametrem liczbowym kolor koduje wartość parametru w skali
+    ciągłej ``DEGRADATION_COLOR_SCALE`` ze wspólnym paskiem kolorów, a cienka linia łączy punkty jednego
+    wariantu ataku w kolejności parametru. W pozostałych przypadkach kolor oznacza wariant wtyczki (odcienie
+    koloru wtyczki przy kilku wariantach), a znacznik – nazwę ataku.
+    """
     quality_metric, *robustness_metrics = scenario.metrics
-    styles = _series_styles(table, workspace)
-    markers = _attack_markers(table)
-    for axis, metric in zip(figure.subplots(1, len(robustness_metrics)), robustness_metrics):
+    groups = degradation_groups(table)
+    if not groups:
+        return
+    sweep = degradation_numeric_sweep(table, workspace)
+    series_colors = degradation_series_colors(table, workspace=workspace)
+    all_markers = _attack_markers(table)
+    axes_grid = np.atleast_2d(figure.subplots(len(groups), len(robustness_metrics)))
+    norm = Normalize(vmin=sweep.min_value, vmax=sweep.max_value) if sweep is not None else None
+    cmap = matplotlib.colormaps[DEGRADATION_COLOR_SCALE] if sweep is not None else None
+    for row_index, (group_title, group_table) in enumerate(groups):
+        row_axes = axes_grid[row_index]
+        panel_title = group_title if len(groups) > 1 else ""
+        if sweep is not None and norm is not None and cmap is not None:
+            _draw_degradation_sweep_row(row_axes, group_table, quality_metric, robustness_metrics, sweep, all_markers, norm, cmap, panel_title)
+        else:
+            _draw_degradation_series_row(row_axes, group_table, quality_metric, robustness_metrics, series_colors, all_markers, panel_title)
+    if sweep is not None and norm is not None and cmap is not None:
+        mappable = ScalarMappable(norm=norm, cmap=cmap)
+        figure.colorbar(mappable, ax=axes_grid, location="right", shrink=0.85, pad=0.02, label=f"{sweep.plugin_name}: {sweep.param_name}")
+
+
+def _draw_degradation_series_row(
+    axes: Sequence[Axes],
+    table: pd.DataFrame,
+    quality_metric: str,
+    robustness_metrics: Sequence[str],
+    series_colors: Mapping[str, str],
+    all_markers: Mapping[str, str],
+    panel_title: str,
+) -> None:
+    present_labels = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
+    present_attacks = ordered_attacks(table["attack"].unique())
+    for axis_index, (axis, metric) in enumerate(zip(axes, robustness_metrics)):
         for (label, attack), points in table.groupby([PLUGIN_LABEL_COLUMN, "attack"], sort=False):
             ordered = points.sort_values(f"{quality_metric}{MEAN_SUFFIX}")
             axis.errorbar(
                 ordered[f"{quality_metric}{MEAN_SUFFIX}"],
                 ordered[f"{metric}{MEAN_SUFFIX}"],
                 yerr=_yerr(ordered, metric),
-                color=styles[label]["color"],
-                marker=markers[attack],
+                color=series_colors[label],
+                marker=all_markers[str(attack)],
                 linestyle="-" if len(ordered) > 1 else "none",
                 capsize=2,
             )
         axis.ticklabel_format(useOffset=False)
+        if panel_title and axis_index == 0:
+            axis.set_title(panel_title, loc="left", fontsize=9, weight="bold")
         attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
         _finish_axis(axis, metric, METRIC_AXIS_TITLES[quality_metric], thresholds=attacked_only)
-    series_handles = [Line2D([], [], color=style["color"], label=label) for label, style in styles.items()]
-    attack_handles = [Line2D([], [], color="gray", marker=marker, linestyle="none", label=attack) for attack, marker in markers.items()]
-    figure.axes[0].legend(handles=[*series_handles, *attack_handles], fontsize=7)
+    series_handles = [Line2D([], [], color=series_colors[label], label=label) for label in present_labels]
+    attack_handles = [
+        Line2D([], [], color="gray", marker=all_markers[attack], linestyle="none", label=attack) for attack in present_attacks
+    ]
+    axes[0].legend(handles=[*series_handles, *attack_handles], fontsize=6.5)
+
+
+def _draw_degradation_sweep_row(
+    axes: Sequence[Axes],
+    table: pd.DataFrame,
+    quality_metric: str,
+    robustness_metrics: Sequence[str],
+    sweep: DegradationNumericSweep,
+    all_markers: Mapping[str, str],
+    norm: Normalize,
+    cmap: Any,
+    panel_title: str,
+) -> None:
+    present_attacks = ordered_attacks(table["attack"].unique())
+    for axis_index, (axis, metric) in enumerate(zip(axes, robustness_metrics)):
+        for (attack, _attack_variant), points in table.groupby(["attack", ATTACK_LABEL_COLUMN], sort=False):
+            ordered = points.assign(_param_value=points["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
+            x_values = ordered[f"{quality_metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            y_values = ordered[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
+            param_values = ordered["_param_value"].to_numpy(dtype=float)
+            axis.errorbar(
+                x_values,
+                y_values,
+                yerr=_yerr(ordered, metric),
+                color="#94a3b8",
+                fmt="-" if len(ordered) > 1 else "none",
+                linewidth=0.9,
+                alpha=0.65,
+                capsize=2,
+                zorder=2,
+            )
+            axis.scatter(
+                x_values,
+                y_values,
+                c=param_values,
+                cmap=cmap,
+                norm=norm,
+                marker=all_markers[str(attack)],
+                s=34,
+                edgecolors="#334155",
+                linewidths=0.45,
+                zorder=3,
+            )
+        axis.ticklabel_format(useOffset=False)
+        if panel_title and axis_index == 0:
+            axis.set_title(panel_title, loc="left", fontsize=9, weight="bold")
+        attacked_only = ATTACKED_BER_THRESHOLDS if metric == RANDOM_GUESS_METRIC else None
+        _finish_axis(axis, metric, METRIC_AXIS_TITLES[quality_metric], thresholds=attacked_only)
+    attack_handles = [
+        Line2D([], [], color="#475569", marker=all_markers[attack], linestyle="none", markersize=5.5, label=attack)
+        for attack in present_attacks
+    ]
+    axes[0].legend(handles=attack_handles, title="Atak (znacznik)", fontsize=6.5, title_fontsize=6.5)
 
 
 def _draw_tradeoff(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:

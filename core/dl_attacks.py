@@ -6,6 +6,9 @@ klasycznych działa bez ``torch``. Atak DL nie zna wtyczki ani klucza: jeden prz
 w ``torch.no_grad()``. Urządzenie wybierane jest automatycznie (GPU, jeśli dostępne, inaczej CPU),
 a model ładowany raz na urządzenie. Wagi leżą w ``core/checkpoints/`` (poza Gitem) i są sprawdzane
 sumą SHA-256 przy pierwszym ładowaniu.
+
+Klasa ``AdversarialGenerator`` (atak ``dl_adv``, Dodatek D4) jest jedynym źródłem architektury
+generatora dla treningu (``training/adversarial_env.py``) i inferencji.
 """
 
 import functools
@@ -35,6 +38,15 @@ GDN_BETA_MIN: float = 1e-6
 REPARAM_OFFSET: float = 2**-18
 HUB_HASH_PREFIX_LENGTH: int = 8
 HASH_CHUNK_BYTES: int = 1 << 20
+
+GENERATOR_ARCHITECTURE: str = "residual-unet"
+GENERATOR_VERSION: str = "1.0.0"
+GENERATOR_BASE_CHANNELS: int = 32
+GENERATOR_LEVELS: int = 4
+GENERATOR_KERNEL_SIZE: int = 3
+GENERATOR_INPUT_CHANNELS: int = 2
+EPSILON_MAX: float = 8.0
+"""Górna granica budżetu L∞ ε w poziomach jasności (siatka WAVES 2/255–8/255); skala kanału ε/ε_max."""
 
 
 @dataclass(frozen=True)
@@ -170,6 +182,63 @@ class FactorizedPriorCodec(nn.Module):
         return self.g_s(quantized).clamp(0.0, 1.0)
 
 
+class AdversarialGenerator(nn.Module):
+    """Generator ataku ``dl_adv`` (D4.1): residual U-Net na luminancji z budżetem L∞ ``ε``.
+
+    Wejście to kanał ``Y/255`` i stały kanał ``ε/ε_max``, wyjście – perturbacja
+    ``δ_Y = ε·tanh(G)``, więc ``|δ_Y| ≤ ε`` wynika z konstrukcji, a nie ze straty. Poziomy mają
+    ``base_channels·2^l`` kanałów (32–256), w dół max-pooling, w górę splot transponowany 2x2
+    i połączenia pomijające. Ostatnia warstwa 1x1 startuje od zer (atak tożsamościowy, ``δ = 0``),
+    pozostałe sploty – od inicjalizacji He (``logs/dev_journal.md``, D4.3).
+    Bok obrazu musi dzielić się przez ``2^(levels − 1)``.
+    """
+
+    def __init__(self, base_channels: int = GENERATOR_BASE_CHANNELS, levels: int = GENERATOR_LEVELS) -> None:
+        super().__init__()
+        widths = [base_channels * 2**level for level in range(levels)]
+        inputs = [GENERATOR_INPUT_CHANNELS, *widths[:-1]]
+        self.encoders = nn.ModuleList(_double_conv(source, width) for source, width in zip(inputs, widths, strict=True))
+        coarse_to_fine = list(reversed(widths))
+        self.upsamplers = nn.ModuleList(
+            nn.ConvTranspose2d(coarse, fine, kernel_size=2, stride=2)
+            for coarse, fine in zip(coarse_to_fine, coarse_to_fine[1:])
+        )
+        self.decoders = nn.ModuleList(_double_conv(2 * fine, fine) for fine in coarse_to_fine[1:])
+        self.output = nn.Conv2d(widths[0], 1, kernel_size=1)
+        self._initialize_weights()
+
+    def _initialize_weights(self) -> None:
+        # He (std = sqrt(2/N), N – wejścia neuronu) jak w U-Net (Ronneberger i in. 2015, §3): domyślna
+        # inicjalizacja PyTorch bez normalizacji wygasza aktywacje do RMS ≈ 0,03 przed warstwą wyjściową,
+        # a wtedy δ < 0,5 znika po zaokrągleniu i generator nie opuszcza ataku tożsamościowego.
+        for module in self.modules():
+            if isinstance(module, (nn.Conv2d, nn.ConvTranspose2d)) and module is not self.output:
+                nn.init.kaiming_normal_(module.weight, nonlinearity="relu")
+                nn.init.zeros_(module.bias)
+        nn.init.zeros_(self.output.weight)
+        nn.init.zeros_(self.output.bias)
+
+    def forward(self, luminance: torch.Tensor, epsilon: torch.Tensor) -> torch.Tensor:
+        """Perturbacja ``δ_Y`` ``(B, H, W)`` w poziomach jasności (float32).
+
+        Args:
+            luminance: Kanał Y ``(B, H, W)`` w poziomach jasności [0, 255].
+            epsilon: Budżet ``(B,)`` w poziomach jasności, ``0 ≤ ε ≤ ε_max``.
+        """
+        budget = epsilon.reshape(-1, 1, 1, 1).to(luminance.dtype)
+        features = torch.cat(
+            [luminance[:, None] / PIXEL_MAX, (budget / EPSILON_MAX).expand(-1, 1, *luminance.shape[1:])], dim=1
+        )
+        skips: list[torch.Tensor] = []
+        for level, encoder in enumerate(self.encoders):
+            features = encoder(features if level == 0 else F.max_pool2d(features, 2))
+            skips.append(features)
+        for upsampler, decoder, skip in zip(self.upsamplers, self.decoders, reversed(skips[:-1]), strict=True):
+            features = decoder(torch.cat([upsampler(features), skip], dim=1))
+        raw = self.output(features)[:, 0].float()
+        return epsilon.reshape(-1, 1, 1).float() * torch.tanh(raw)
+
+
 def inference_device() -> torch.device:
     """Urządzenie ataków DL: GPU, jeśli ``torch.cuda.is_available()``, inaczej CPU.
 
@@ -243,13 +312,14 @@ def _verified_state(path: Path, sha256: str, url: str) -> dict[str, torch.Tensor
     """
     if not path.is_file():
         raise FileNotFoundError(f"Brak pliku wag ataku DL: {path}. Pobierz {url} i zapisz jako {path}.")
-    digest = _file_sha256(path)
+    digest = file_sha256(path)
     if digest != sha256:
         raise ValueError(f"Suma SHA-256 pliku wag {path.name} to {digest}, oczekiwano {sha256}.")
     return torch.load(path, map_location=CPU_DEVICE, weights_only=True)
 
 
-def _file_sha256(path: Path) -> str:
+def file_sha256(path: Path) -> str:
+    """Suma SHA-256 zawartości pliku (szesnastkowo) liczona fragmentami."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(HASH_CHUNK_BYTES), b""):
@@ -260,6 +330,17 @@ def _file_sha256(path: Path) -> str:
 def _conv(in_channels: int, out_channels: int) -> nn.Conv2d:
     return nn.Conv2d(
         in_channels, out_channels, REGEN_KERNEL_SIZE, stride=REGEN_STRIDE, padding=REGEN_KERNEL_SIZE // 2
+    )
+
+
+def _double_conv(in_channels: int, out_channels: int) -> nn.Sequential:
+    """Dwa sploty 3x3 z ReLU (blok poziomu U-Net); bez normalizacji, która usuwałaby stały kanał ε."""
+    padding = GENERATOR_KERNEL_SIZE // 2
+    return nn.Sequential(
+        nn.Conv2d(in_channels, out_channels, GENERATOR_KERNEL_SIZE, padding=padding),
+        nn.ReLU(inplace=True),
+        nn.Conv2d(out_channels, out_channels, GENERATOR_KERNEL_SIZE, padding=padding),
+        nn.ReLU(inplace=True),
     )
 
 

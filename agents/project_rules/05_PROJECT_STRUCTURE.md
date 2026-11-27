@@ -64,7 +64,7 @@ WATERapp/
 ├── training/                    # DODATKI D3 i D4 (poza plugins/, dozwolone I/O)
 │   ├── train_hidden.py          # D3: minimalny trening HiDDeN-64 (wagi własne hidden64.pt)
 │   ├── surrogate_extractors.py  # D4: różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni (marginesy decyzji, BPDA)
-│   └── adversarial_env.py       # D4: środowisko treningu adwersarialnego
+│   └── adversarial_env.py       # D4: trening generatora dl_adv (osadzanie wtyczkami w RAM, walidacja plugin.extract(), checkpoint, --resume)
 │
 ├── cli/
 │   └── cli_app.py               # Komendy: plugins, embed, attack, extract, run, benchmark, report, session
@@ -104,5 +104,5 @@ WATERapp/
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika, wtyczki użytkownika
     ├── test_metrics.py          # PSNR, SSIM, BER, NCC
     ├── test_report.py           # Scenariusze, tabele scenariuszy, raport PDF
-    └── test_adversarial.py      # D4: zgodność odpowiedników ekstraktorów z plugin.extract(), transformaty, gradient (pomijany bez torch)
+    └── test_adversarial.py      # D4: odpowiedniki ekstraktorów (zgodność, transformaty, gradient), środowisko treningu (SSIM, budżet ε, rozłączność danych, przebieg dymny); pomijany bez torch
 ```

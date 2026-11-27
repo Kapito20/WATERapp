@@ -1,10 +1,13 @@
-"""Testy ataku adwersarialnego (Dodatek D4): różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni (D4.2).
+"""Testy ataku adwersarialnego (Dodatek D4): odpowiedniki ekstraktorów (D4.2) i środowisko treningowe (D4.3).
 
-Moduł jest pomijany bez ``torch``. Test zgodności bitów wymaga zbioru ``workspace/datasets/BOWS2/cover/``
-(poza Gitem), a wtyczka DCT-STDM – pliku ``workspace/plugins/dct_stdm_plugin.py``; bez nich odpowiednie
-testy są pomijane z komunikatem.
+Moduł jest pomijany bez ``torch``. Testy zgodności bitów, podziału danych i przebiegu dymnego wymagają
+zbioru ``workspace/datasets/BOWS2/cover/`` (poza Gitem), a wtyczka DCT-STDM – pliku
+``workspace/plugins/dct_stdm_plugin.py``; bez nich odpowiednie testy są pomijane z komunikatem.
 """
 
+import math
+import shutil
+import signal
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -14,10 +17,12 @@ import pytest
 import pywt
 from scipy.fft import dctn
 
-from core import attack_mgr, engine, image_mgr
+from core import attack_mgr, engine, image_mgr, metrics
 
 torch = pytest.importorskip("torch")
 surrogate_extractors = pytest.importorskip("training.surrogate_extractors")
+adversarial_env = pytest.importorskip("training.adversarial_env")
+dl_attacks = pytest.importorskip("core.dl_attacks")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BOWS2_COVER_DIR = PROJECT_ROOT / "workspace" / "datasets" / "BOWS2" / "cover"
@@ -221,3 +226,325 @@ def test_margins_reject_luminance_of_wrong_shape() -> None:
 
     with pytest.raises(ValueError, match="512"):
         surrogate.margins(torch.zeros(1, 256, 256), key)
+
+
+def _bows2_or_skip() -> None:
+    if not BOWS2_COVER_DIR.is_dir():
+        pytest.skip(f"Brak zbioru źródłowego podziału D4.1: {BOWS2_COVER_DIR}.")
+
+
+def _random_generator(seed: int = 0) -> Any:
+    torch.manual_seed(seed)
+    generator = dl_attacks.AdversarialGenerator()
+    torch.nn.init.normal_(generator.output.weight, std=50.0)
+    return generator.eval()
+
+
+@pytest.mark.parametrize("attack", ["gaussian_noise", "jpeg", "identity"])
+def test_ssim_per_image_matches_core_metrics_ssim(attack: str) -> None:
+    watermarked = image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")
+    attacked = {
+        "gaussian_noise": lambda: attack_mgr.apply_attack(watermarked, "gaussian_noise", {"sigma": 2.0}),
+        "jpeg": lambda: attack_mgr.apply_attack(watermarked, "jpeg", {"quality": 50}),
+        "identity": lambda: watermarked.copy(),
+    }[attack]()
+    as_batch = lambda image: torch.as_tensor(image, dtype=torch.float32).permute(2, 0, 1)[None]  # noqa: E731
+
+    actual = adversarial_env.ssim_per_image(as_batch(watermarked), as_batch(attacked))
+
+    assert abs(actual.item() - metrics.ssim(watermarked, attacked)) <= 1e-3
+
+
+def test_soft_normalized_correlation_is_pearson_correlation() -> None:
+    rng = np.random.default_rng(5)
+    bits = rng.integers(0, 2, (3, 1024), dtype=np.uint8)
+    margins = rng.normal(0.0, 1.0, (3, 1024)) + 0.7 * bits
+
+    actual = adversarial_env.soft_normalized_correlation(torch.as_tensor(margins), torch.as_tensor(bits))
+
+    expected = [np.corrcoef(bits[row], margins[row])[0, 1] for row in range(3)]
+    np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-9)
+
+
+def test_generator_starts_as_identity_attack() -> None:
+    generator = dl_attacks.AdversarialGenerator().eval()
+    luminance = torch.as_tensor(_random_image((2, 512, 512)), dtype=torch.float32)
+
+    with torch.no_grad():
+        delta = generator(luminance, torch.tensor([4.0, 8.0]))
+
+    assert torch.count_nonzero(delta) == 0
+
+
+def test_generator_initialization_keeps_activation_scale_before_output_layer() -> None:
+    torch.manual_seed(0)
+    generator = dl_attacks.AdversarialGenerator().eval()
+    captured: list[Any] = []
+    generator.output.register_forward_hook(lambda module, inputs, output: captured.append(inputs[0]))
+    luminance = torch.as_tensor(image_mgr.split_luminance(image_mgr.load_image(PROJECT_ROOT / "src" / "example.png"))[0])
+
+    with torch.no_grad():
+        generator(luminance[None].float(), torch.tensor([4.0]))
+
+    assert captured[0].pow(2).mean().sqrt().item() >= 0.1
+
+
+@pytest.mark.parametrize("epsilon", [0.0, 0.5, 2.0, 4.0, 6.5, 8.0])
+def test_generator_perturbation_stays_within_epsilon(epsilon: float) -> None:
+    generator = _random_generator()
+    images = np.stack([_random_image((512, 512, 3), seed=1), image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")])
+
+    with torch.no_grad():
+        delta = generator(torch.as_tensor(images[:, :, :, 0], dtype=torch.float32), torch.full((2,), epsilon))
+    attacked = adversarial_env.attack_images(generator, images, epsilon, torch.device("cpu"))
+
+    assert delta.abs().max().item() <= epsilon
+    assert delta.abs().max().item() >= 0.9 * epsilon
+    assert np.abs(attacked.astype(np.int16) - images.astype(np.int16)).max() <= math.ceil(epsilon)
+
+
+def test_attack_images_with_zero_epsilon_returns_input() -> None:
+    images = _random_image((1, 512, 512, 3), seed=2)
+
+    attacked = adversarial_env.attack_images(_random_generator(), images, 0.0, torch.device("cpu"))
+
+    np.testing.assert_array_equal(attacked, images)
+
+
+def test_attack_images_is_deterministic_on_cpu() -> None:
+    images = _random_image((2, 512, 512, 3), seed=4)
+    generator = _random_generator(seed=3)
+
+    first = adversarial_env.attack_images(generator, images, 4.0, torch.device("cpu"))
+    second = adversarial_env.attack_images(generator, images, 4.0, torch.device("cpu"))
+
+    np.testing.assert_array_equal(first, second)
+
+
+def test_draw_training_key_skips_benchmark_key() -> None:
+    class FixedRng:
+        def __init__(self, value: int) -> None:
+            self.value = value
+
+        def integers(self, low: int, high: int) -> int:
+            assert (low, high) == (adversarial_env.KEY_LOW, adversarial_env.KEY_HIGH)
+            return self.value
+
+    shifted = [adversarial_env.draw_training_key(FixedRng(value)) for value in (0, 41, 42, 2**31 - 2)]
+    keys = {adversarial_env.draw_training_key(np.random.default_rng(seed)) for seed in range(2000)}
+
+    assert shifted == [0, 41, 43, 2**31 - 1]
+    assert adversarial_env.BENCHMARK_KEY not in keys
+    assert min(keys) >= adversarial_env.KEY_LOW and max(keys) <= adversarial_env.KEY_HIGH
+
+
+@pytest.mark.parametrize("mode", adversarial_env.EPSILON_MODES)
+def test_draw_epsilons_follow_training_range(mode: str) -> None:
+    epsilons = adversarial_env.draw_epsilons(np.random.default_rng(0), 4000, mode)
+
+    assert epsilons.min() > 0.0 and epsilons.max() <= dl_attacks.EPSILON_MAX
+    if mode == adversarial_env.EPSILON_DISCRETE:
+        assert set(epsilons.tolist()) == set(adversarial_env.EPSILON_GRID)
+
+
+def test_balanced_batch_sampler_balances_domains_and_plugins_deterministically() -> None:
+    sampler = adversarial_env.BalancedBatchSampler([10, 6], plugin_count=4, batch_size=4, epsilon_mode="discrete", seed=7)
+    sampler.set_epoch(3)
+
+    batches = list(sampler)
+    repeated = list(sampler)
+    sampler.set_epoch(4)
+
+    files = [sample.file_index for batch in batches for sample in batch]
+    assert batches == repeated
+    assert list(sampler) != batches
+    assert len(batches) == len(sampler) == 3
+    assert sum(index < 10 for index in files) == sum(index >= 10 for index in files) == 6
+    assert len(set(files)) == len(files)
+    assert all(sorted(sample.plugin_index for sample in batch) == [0, 1, 2, 3] for batch in batches)
+
+
+def test_balanced_batch_sampler_resumes_mid_epoch_with_identical_batches() -> None:
+    sampler = adversarial_env.BalancedBatchSampler([10, 6], plugin_count=4, batch_size=4, epsilon_mode="discrete", seed=7)
+    sampler.set_epoch(3)
+    full_epoch = list(sampler)
+
+    sampler.set_epoch(3, start_batch=2)
+
+    assert list(sampler) == full_epoch[2:]
+    assert len(sampler) == len(full_epoch)
+
+
+def test_stop_request_reacts_to_interrupt_and_stop_file(tmp_path: Path) -> None:
+    stop_file = tmp_path / "dl_adv.stop"
+    stop_file.touch()
+    handler_before = signal.getsignal(signal.SIGINT)
+
+    with adversarial_env.StopRequest(stop_file) as stop:
+        stale_file_removed = not stop.requested
+        stop_file.touch()
+        file_requested = stop.requested
+        stop_file.unlink()
+        signal.raise_signal(signal.SIGINT)
+        interrupt_requested = stop.interrupted and stop.requested
+        with pytest.raises(KeyboardInterrupt):
+            signal.raise_signal(signal.SIGINT)
+        stop_file.touch()
+
+    assert stale_file_removed and file_requested and interrupt_requested
+    assert not stop_file.exists()
+    assert signal.getsignal(signal.SIGINT) is handler_before
+
+
+def test_stopped_run_resumes_mid_epoch_like_uninterrupted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bows2_or_skip()
+    for key in adversarial_env.evaluation_plugin_keys():
+        _oracle_info(key)
+    settings = {"max_images": 8, "val_count": 1, "save_every": 1000}
+    reference_output = tmp_path / "reference" / "dl_adv.pt"
+    output = tmp_path / "stopped" / "dl_adv.pt"
+    output.parent.mkdir()
+    reference = adversarial_env.run(_smoke_config(reference_output, epochs=1, resume=False, **settings))
+    original_step = adversarial_env.train_step
+
+    def step_then_request_stop(trainer: Any, batch: Any) -> dict[str, float]:
+        values = original_step(trainer, batch)
+        adversarial_env.training_stop_path(output).touch()
+        return values
+
+    monkeypatch.setattr(adversarial_env, "train_step", step_then_request_stop)
+    with pytest.raises(adversarial_env.TrainingStopped, match="kroku 1/2 epoki 1"):
+        adversarial_env.run(_smoke_config(output, epochs=1, resume=False, **settings))
+    monkeypatch.undo()
+    state = torch.load(adversarial_env.training_state_path(output), weights_only=True)
+    stopped_files = (output.exists(), adversarial_env.training_stop_path(output).exists())
+    resumed = adversarial_env.run(_smoke_config(output, epochs=1, resume=True, **settings))
+
+    assert (state["epoch"], state["step"]) == (0, 1) and stopped_files == (False, False)
+    reference_weights = torch.load(reference_output, weights_only=True)["state_dict"]
+    resumed_weights = torch.load(output, weights_only=True)["state_dict"]
+    assert all(torch.equal(reference_weights[name], resumed_weights[name]) for name in reference_weights)
+    assert resumed[0]["train"] == reference[0]["train"]
+    assert resumed[0]["validation"] == reference[0]["validation"]
+
+
+def test_matched_gaussian_noise_hits_target_attack_psnr() -> None:
+    watermarked = image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")
+
+    for target in (32.0, 38.5, 45.0):
+        noisy, sigma = adversarial_env.matched_gaussian_noise(watermarked, target)
+
+        assert abs(metrics.psnr(watermarked, noisy) - target) <= adversarial_env.NOISE_PSNR_TOLERANCE_DB
+        np.testing.assert_array_equal(noisy, attack_mgr.apply_attack(watermarked, "gaussian_noise", {"sigma": sigma}))
+    unchanged, zero_sigma = adversarial_env.matched_gaussian_noise(watermarked, float("inf"))
+    np.testing.assert_array_equal(unchanged, watermarked)
+    assert zero_sigma == 0.0
+
+
+def test_require_disjoint_rejects_protected_path_and_copy(tmp_path: Path) -> None:
+    protected = tmp_path / "test_set" / "1.png"
+    image_mgr.save_png(_random_image((8, 8), seed=1), protected)
+    copy = tmp_path / "train" / "copy.png"
+    copy.parent.mkdir()
+    shutil.copyfile(protected, copy)
+    other = tmp_path / "train" / "other.png"
+    image_mgr.save_png(_random_image((8, 8), seed=2), other)
+    digests = adversarial_env.file_digests([protected, copy, other])
+
+    adversarial_env.require_disjoint({other: digests[other]}, [protected])
+    with pytest.raises(ValueError, match="copy.png"):
+        adversarial_env.require_disjoint({copy: digests[copy]}, [protected])
+    with pytest.raises(ValueError, match="1.png"):
+        adversarial_env.require_disjoint({protected: digests[protected]}, [protected])
+
+
+def test_split_source_positions_follow_d41() -> None:
+    _bows2_or_skip()
+    names = sorted(path.name for path in BOWS2_COVER_DIR.iterdir() if image_mgr.is_image_name(path.name))
+
+    test_files, validation, training = adversarial_env.split_source_files()
+
+    assert [path.name for path in test_files] == names[:100]
+    assert [path.name for path in validation] == names[100:500]
+    assert [path.name for path in training] == names[500:]
+
+
+def test_build_split_rejects_copy_of_e3_test_image(tmp_path: Path) -> None:
+    _bows2_or_skip()
+    first_test_image = adversarial_env.split_source_files()[0][0]
+    shutil.copyfile(first_test_image, tmp_path / "renamed.pgm")
+
+    with pytest.raises(ValueError, match="renamed.pgm"):
+        adversarial_env.build_split([tmp_path], max_images=None, val_count=2, seed=0)
+
+
+def test_build_split_limits_images_and_keeps_split_source_positions() -> None:
+    _bows2_or_skip()
+    _, validation, training_pool = adversarial_env.split_source_files()
+
+    split = adversarial_env.build_split([BOWS2_COVER_DIR], max_images=6, val_count=400, seed=0)
+
+    assert len(split.training) == 6 and set(split.training) <= set(training_pool)
+    assert list(split.validation) == validation[:6]
+    assert set(split.digests) == {*split.training, *split.validation}
+
+
+def test_output_inside_workspace_is_rejected() -> None:
+    with pytest.raises(ValueError, match="workspace"):
+        adversarial_env.require_output_outside_workspace(adversarial_env.WORKSPACE_DIR / "dl_adv.pt")
+
+
+def _smoke_config(output: Path, epochs: int, resume: bool, **overrides: Any) -> Any:
+    settings = {
+        "data": (BOWS2_COVER_DIR,),
+        "output": output,
+        "epochs": epochs,
+        "max_images": 4,
+        "val_count": 400,
+        "validation_epsilons": (4.0,),
+        "batch_size": 4,
+        "learning_rate": 2e-4,
+        "loss_weights": adversarial_env.LossWeights(),
+        "epsilon_mode": adversarial_env.EPSILON_DISCRETE,
+        "seed": 0,
+        "device": torch.device("cpu"),
+        "workers": 0,
+        "resume": resume,
+    }
+    return adversarial_env.TrainingConfig(**{**settings, **overrides})
+
+
+def test_smoke_run_saves_checkpoint_metadata_and_resumes(tmp_path: Path) -> None:
+    _bows2_or_skip()
+    for key in adversarial_env.evaluation_plugin_keys():
+        _oracle_info(key)
+    output = tmp_path / "dl_adv.pt"
+
+    first = adversarial_env.run(_smoke_config(output, epochs=1, resume=False))
+    first_weights = torch.load(output, weights_only=True)["state_dict"]
+    resumed = adversarial_env.run(_smoke_config(output, epochs=2, resume=True))
+    checkpoint = torch.load(output, weights_only=True)
+
+    meta = checkpoint["meta"]
+    assert len(first) == 1 and [entry["epoch"] for entry in resumed] == [1, 2]
+    assert (meta["architecture"], meta["version"]) == (dl_attacks.GENERATOR_ARCHITECTURE, dl_attacks.GENERATOR_VERSION)
+    assert meta["epsilon_train"] == {"mode": "discrete", "values": [2.0, 4.0, 6.0, 8.0]}
+    assert [entry["key"] for entry in meta["oracle"]] == list(adversarial_env.ORACLE_PLUGIN_KEYS)
+    assert all("seed" not in entry["params"] for entry in meta["oracle"])
+    assert meta["keys"] == {"low": 0, "high": 2**31 - 1, "excluded": 42}
+    assert meta["loss_weights"] == {"ssim": 3.0, "ber": 4.0, "ncc": 1.0}
+    assert meta["epochs"] == 2
+    split_source = BOWS2_COVER_DIR.relative_to(PROJECT_ROOT).as_posix()
+    assert list(meta["train_files"]) == list(meta["validation_files"]) == [split_source]
+    training_listing = meta["train_files"][split_source]
+    assert len(training_listing["names"]) == 4 and tuple(training_listing["sha256"].shape) == (4, 32)
+    expected_digest = dl_attacks.file_sha256(BOWS2_COVER_DIR / training_listing["names"][0])
+    assert bytes(training_listing["sha256"][0].tolist()).hex() == expected_digest
+    assert len(meta["validation_files"][split_source]["names"]) == 4
+    validation = meta["history"][-1]["validation"]
+    assert {row["plugin"] for row in validation} == set(adversarial_env.evaluation_plugin_keys())
+    assert {"ber", "ncc", "attack_psnr", "attack_ssim", "noise_ber", "ber_advantage"} <= set(validation[0])
+    assert {"1-SSIM", "BER~[DWT]", "|NCC~|[DCT-STDM]"} <= set(meta["history"][-1]["train"])
+    assert any(not torch.equal(first_weights[name], checkpoint["state_dict"][name]) for name in first_weights)
+    with pytest.raises(ValueError, match="innego przebiegu"):
+        adversarial_env.run(_smoke_config(output, epochs=3, resume=True, learning_rate=1e-3))

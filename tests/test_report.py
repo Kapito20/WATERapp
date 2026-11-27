@@ -1029,3 +1029,63 @@ def test_export_pdf_with_geometric_attack(tmp_path: Path, caplog: pytest.LogCapt
 
     assert report_mgr.SCENARIO_DEGRADATION in {scenario.kind for scenario in scenarios}
     assert _page_count(document) == 4 + len(scenarios)
+
+
+def test_degradation_groups_split_signal_and_geometric_including_cascades(results: pd.DataFrame) -> None:
+    geometric = results.iloc[:1].assign(attack="jpeg+rotation", attack_params='[{"quality": 50}, {"angle": 5.0}]')
+    combined = pd.concat([results, geometric], ignore_index=True)
+    table = report_mgr.scenario_table(combined, _scenario(combined, report_mgr.SCENARIO_DEGRADATION))
+
+    groups = report_mgr.degradation_groups(table)
+
+    assert [title for title, _ in groups] == [report_mgr.DEGRADATION_SIGNAL_TITLE, report_mgr.DEGRADATION_GEOMETRIC_TITLE]
+    assert set(groups[1][1]["attack"]) == {"jpeg+rotation"}
+    assert "jpeg+rotation" not in set(groups[0][1]["attack"])
+
+    with_dl = _with_dl_rows(combined)
+    dl_table = report_mgr.scenario_table(with_dl, _scenario(with_dl, report_mgr.SCENARIO_DEGRADATION))
+    assert report_mgr.degradation_groups(dl_table)[0][0] == report_mgr.DEGRADATION_SIGNAL_DL_TITLE
+
+
+def test_degradation_numeric_sweep_and_series_colors(results: pd.DataFrame) -> None:
+    dct_series = [key for key in report_mgr.series_keys(results) if key[0] == "dct"]
+    dct_only = report_mgr.select_results(results, dct_series)
+    dct_table = report_mgr.scenario_table(dct_only, _scenario(dct_only, report_mgr.SCENARIO_DEGRADATION))
+    sweep = report_mgr.degradation_numeric_sweep(dct_table)
+
+    assert sweep is not None
+    assert (sweep.plugin_name, sweep.param_name, sweep.min_value, sweep.max_value) == ("DCT-RDH", "quant_scale", 0.5, 1.5)
+    assert "quant_scale" in report_mgr.degradation_sweep_note(sweep)
+    assert ".md" not in report_mgr.degradation_sweep_note(sweep) and "§" not in report_mgr.degradation_sweep_note(sweep)
+
+    non_numeric = dct_table.assign(params=['{"extraction_levels": "all"}' if index % 2 == 0 else '{"extraction_levels": "coarsest"}' for index in range(len(dct_table))])
+    assert report_mgr.degradation_numeric_sweep(non_numeric) is None
+
+    full_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_DEGRADATION))
+    assert report_mgr.degradation_numeric_sweep(full_table) is None
+    colors = report_mgr.degradation_series_colors(full_table)
+    assert colors["LSB"] == report_mgr.plugin_color("lsb")
+    dct_colors = [colors["DCT-RDH (quant_scale=0.5)"], colors["DCT-RDH (quant_scale=1.0)"], colors["DCT-RDH (quant_scale=1.5)"]]
+    assert len(set(dct_colors)) == 3
+
+
+def test_degradation_pdf_draws_two_rows_and_colorbar_for_numeric_sweep(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    report = engine.run(
+        EXAMPLE_IMAGE,
+        [("dct", {"quant_scale": 0.5}), ("dct", {"quant_scale": 1.0}), ("dct", {"quant_scale": 1.5})],
+        ["jpeg", "rotation"],
+        workspace=tmp_path,
+    )
+    assert report.errors == []
+    session = storage_mgr.current_dir(tmp_path)
+    results_df = storage_mgr.read_results(session)
+    scenarios = report_mgr.detect_scenarios(results_df)
+    degradation_index = [scenario.kind for scenario in scenarios].index(report_mgr.SCENARIO_DEGRADATION)
+
+    pages = report_mgr.report_pages(session, workspace=tmp_path)
+    degradation_page = pages[4 + degradation_index]
+    document = _export_without_glyph_warnings(session, caplog)
+
+    # 2 wiersze (sygnałowe + geometryczne) × 2 metryki (BER + NCC) + 1 oś paska kolorów
+    assert len(degradation_page.axes) == 5
+    assert _page_count(document) == 4 + len(scenarios)

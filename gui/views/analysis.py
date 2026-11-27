@@ -133,7 +133,11 @@ ATTACK_SYMBOLS: tuple[str, ...] = (
     "pentagon",
 )
 CHART_HEIGHT: int = 380
-CHART_MARGIN: Mapping[str, int] = {"l": 0, "r": 0, "t": 24, "b": 0}
+DEGRADATION_SWEEP_HEIGHT: int = 420
+CHART_MARGIN: Mapping[str, int] = {"l": 8, "r": 8, "t": 28, "b": 8}
+DEGRADATION_SWEEP_LINE_COLOR: str = "rgba(148, 163, 184, 0.45)"
+DEGRADATION_LEGEND_MARKER_COLOR: str = "#cbd5e1"
+DEGRADATION_MARKER_BORDER_COLOR: str = "#0f172a"
 THRESHOLD_LINE_DASH: str = "dash"
 THRESHOLD_LINE_COLOR: str = "gray"
 RANDOM_GUESS_LINE_DASH: str = "dot"
@@ -631,13 +635,49 @@ def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, contex
 
 
 def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Metryka odporności w funkcji PSNR po ataku: kolor – algorytm, znacznik – atak, linia – warianty jednego ataku."""
-    colors, _ = _series_styles(frame)
+    """Metryka odporności w funkcji PSNR po ataku: osobne panele sygnałowe/DL i geometryczne, skala ciągła w sweepie."""
+    groups = report_mgr.degradation_groups(frame)
+    if not groups:
+        return
+    sweep = report_mgr.degradation_numeric_sweep(frame)
+    series_colors = report_mgr.degradation_series_colors(frame, label_column=SERIES_COLUMN)
     symbols = {
         attack: ATTACK_SYMBOLS[index % len(ATTACK_SYMBOLS)] for index, attack in enumerate(report_mgr.attack_names(frame))
     }
+    columns = st.columns(len(groups)) if len(groups) > 1 else [st.container()]
+    for index, (column, (group_title, group_frame)) in enumerate(zip(columns, groups, strict=True)):
+        with column:
+            if len(groups) > 1:
+                st.caption(f"**{group_title}**")
+            if sweep is not None:
+                figure = _degradation_sweep_figure(group_frame, context.metric, sweep, symbols)
+            else:
+                figure = _degradation_series_figure(group_frame, context.metric, series_colors, symbols)
+            attacked_only = report_mgr.ATTACKED_BER_THRESHOLDS if context.metric == BER_METRIC else None
+            _show_chart(
+                figure,
+                report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC],
+                context.metric,
+                f"{context.key}-{index}",
+                thresholds=attacked_only,
+                height=DEGRADATION_SWEEP_HEIGHT if sweep is not None else CHART_HEIGHT,
+            )
+    if sweep is not None:
+        st.caption(report_mgr.degradation_sweep_note(sweep))
+    note = report_mgr.geometric_note(frame["attack"])
+    if note:
+        st.caption(note)
+
+
+def _degradation_series_figure(
+    frame: pd.DataFrame,
+    metric: str,
+    colors: Mapping[str, str],
+    symbols: Mapping[str, str],
+) -> go.Figure:
+    """Panel degradacji dla wielu wtyczek lub wariantów nieliczbowych: kolor – wariant wtyczki, znacznik – atak."""
     x_column = f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"
-    y_column = f"{context.metric}{report_mgr.MEAN_SUFFIX}"
+    y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
     figure = go.Figure()
     legend_shown: set[str] = set()
     for (series, attack), points in frame.groupby([SERIES_COLUMN, "attack"], sort=False):
@@ -646,9 +686,9 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
             go.Scatter(
                 x=ordered[x_column],
                 y=ordered[y_column],
-                error_y=_trace_whiskers(ordered, context.metric),
+                error_y=_trace_whiskers(ordered, metric),
                 mode="lines+markers" if len(ordered) > 1 else "markers",
-                marker={"symbol": symbols[attack], "color": colors[series], "size": 9},
+                marker={"symbol": symbols[str(attack)], "color": colors[series], "size": 9},
                 line={"color": colors[series]},
                 name=series,
                 legendgroup=series,
@@ -656,29 +696,96 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
                 customdata=ordered[[ATTACK_COLUMN, metrics.SUMMARY_COUNT_COLUMN]].to_numpy(),
                 hovertemplate=(
                     f"{series}<br>%{{customdata[0]}}<br>{report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC]}: %{{x:.2f}}"
-                    f"<br>{ROBUSTNESS_METRICS[context.metric]}: %{{y:.4f}}<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[1]}}"
+                    f"<br>{ROBUSTNESS_METRICS[metric]}: %{{y:.4f}}<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[1]}}"
                     "<extra></extra>"
                 ),
             )
         )
         legend_shown.add(series)
-    for position, (attack, symbol) in enumerate(symbols.items()):
+    for position, attack in enumerate(report_mgr.attack_names(frame)):
         figure.add_trace(
             go.Scatter(
                 x=[None],
                 y=[None],
                 mode="markers",
-                marker={"symbol": symbol, "color": THRESHOLD_LINE_COLOR, "size": 9},
+                marker={"symbol": symbols[attack], "color": THRESHOLD_LINE_COLOR, "size": 9},
                 name=attack,
                 legendgroup=ATTACK_LEGEND_TITLE,
                 legendgrouptitle_text=ATTACK_LEGEND_TITLE if position == 0 else None,
             )
         )
-    attacked_only = report_mgr.ATTACKED_BER_THRESHOLDS if context.metric == BER_METRIC else None
-    _show_chart(figure, report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC], context.metric, context.key, thresholds=attacked_only)
-    note = report_mgr.geometric_note(frame["attack"])
-    if note:
-        st.caption(note)
+    return figure
+
+
+def _degradation_sweep_figure(
+    frame: pd.DataFrame,
+    metric: str,
+    sweep: report_mgr.DegradationNumericSweep,
+    symbols: Mapping[str, str],
+) -> go.Figure:
+    """Panel degradacji dla przebiegu jednego parametru liczbowego wtyczki: ciągła skala kolorów i pasek kolorów."""
+    x_column = f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"
+    y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
+    figure = go.Figure()
+    colorbar_shown = False
+    for (attack, _attack_display), points in frame.groupby(["attack", ATTACK_COLUMN], sort=False):
+        ordered = points.assign(_param_value=points["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
+        marker: dict[str, Any] = {
+            "symbol": symbols[str(attack)],
+            "size": 10,
+            "color": ordered["_param_value"],
+            "colorscale": report_mgr.DEGRADATION_COLOR_SCALE,
+            "cmin": sweep.min_value,
+            "cmax": sweep.max_value,
+            "showscale": not colorbar_shown,
+            "line": {"color": DEGRADATION_MARKER_BORDER_COLOR, "width": 0.7},
+        }
+        if not colorbar_shown:
+            marker["colorbar"] = {"title": {"text": sweep.param_name}, "thickness": 14, "x": 1.02}
+            colorbar_shown = True
+        figure.add_trace(
+            go.Scatter(
+                x=ordered[x_column],
+                y=ordered[y_column],
+                error_y=_trace_whiskers(ordered, metric),
+                mode="lines+markers" if len(ordered) > 1 else "markers",
+                marker=marker,
+                line={"color": DEGRADATION_SWEEP_LINE_COLOR, "width": 1.3},
+                name=str(attack),
+                legendgroup=str(attack),
+                showlegend=False,
+                customdata=ordered[[SERIES_COLUMN, ATTACK_COLUMN, metrics.SUMMARY_COUNT_COLUMN]].to_numpy(),
+                hovertemplate=(
+                    f"%{{customdata[0]}}<br>%{{customdata[1]}}"
+                    f"<br>{report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC]}: %{{x:.2f}}"
+                    f"<br>{ROBUSTNESS_METRICS[metric]}: %{{y:.4f}}<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[2]}}"
+                    "<extra></extra>"
+                ),
+            )
+        )
+    for attack in report_mgr.attack_names(frame):
+        figure.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                marker={"symbol": symbols[attack], "color": DEGRADATION_LEGEND_MARKER_COLOR, "size": 9},
+                name=attack,
+                legendgroup=attack,
+                showlegend=True,
+            )
+        )
+    figure.update_layout(
+        legend={
+            "orientation": "h",
+            "yanchor": "top",
+            "y": -0.26,
+            "xanchor": "left",
+            "x": 0.0,
+            "title": {"text": f"{ATTACK_LEGEND_TITLE}: "},
+        }
+    )
+    return figure
 
 
 def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
@@ -962,6 +1069,7 @@ def _show_chart(
     key: str,
     y_title: str | None = None,
     thresholds: Sequence[report_mgr.Threshold] | None = None,
+    height: int = CHART_HEIGHT,
 ) -> None:
     """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics`` (``gui.md`` §8) i ``theme="streamlit"``.
 
@@ -987,7 +1095,7 @@ def _show_chart(
         )
     figure.update_xaxes(title_text=x_title)
     figure.update_yaxes(title_text=y_title or report_mgr.METRIC_AXIS_TITLES.get(metric or "", ""))
-    figure.update_layout(height=CHART_HEIGHT, margin=CHART_MARGIN)
+    figure.update_layout(height=height, margin=CHART_MARGIN)
     st.plotly_chart(figure, theme="streamlit", key=key)
 
 
