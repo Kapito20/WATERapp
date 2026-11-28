@@ -6,7 +6,7 @@ Katalog zawiera ujednolicone opracowania dla każdego algorytmu zaimplementowane
 2. **Wady i zalety** — syntetyczne zestawienie mocnych i słabych stron.
 3. **Algorytm (etapy, kroki i pseudokod)** — przystępne wytłumaczenie znakowania i ekstrakcji krok po kroku (z intuicją i pseudokodem).
 4. **Decyzje projektowe** — odstępstwa od publikacji źródłowej, kalibracja parametrów i rozwiązania problemów numerycznych z `logs/dev_journal.md`.
-5. **Miejsce na ocenę** — gotowy szablon tabeli wyników i wniosków do uzupełnienia po pełnym benchmarku statystycznym na 100 obrazach (etap `E.3`).
+5. **Miejsce na ocenę** — gotowy szablon tabeli wyników i wniosków do uzupełnienia po pełnym benchmarku statystycznym na 100 obrazach (etap `19.1`).
 
 ## Zestawienie algorytmów
 
@@ -19,4 +19,4 @@ Katalog zawiera ujednolicone opracowania dla każdego algorytmu zaimplementowane
 | [05_DWT_SVD.md](05_DWT_SVD.md) | **DWT-SVD** (`dwt_svd_plugin.py`) | Lai, Tsai (IEEE TIM 2010), wariant QIM | Hybryda DWT Haar + SVD $4\times 4$ ($Y$) | Ślepa (`Blind`) | A, B / 8192 bity | Ślepa hybryda falkowo-osobliwa (QIM) |
 | [06_HiDDeN.md](06_HiDDeN.md) | **HiDDeN** (`hidden_plugin.py`) | Zhu i in. (ECCV 2018); wagi Meta (ICCV 2023) | Deep Learning (CNN, kafle RGB) | Ślepa (`Blind`) | A / 1024 bity | Metoda oparta na uczeniu głębokim (Dodatek D3, raportowana osobno) |
 
-> **Uwaga (Cel 12):** Po opracowaniu i włączeniu dodatkowej, odpornej wtyczki (np. średniopasmowego `DCT-STDM` z Chen & Wornell 2001 lub Koch & Zhao 1995) w niniejszym katalogu można dopisać kolejny plik `07_<nazwa>.md` według tego samego szablonu.
+> **Uwaga (Cel 13):** Po opracowaniu i włączeniu dodatkowej, odpornej wtyczki (np. średniopasmowego `DCT-STDM` z Chen & Wornell 2001 lub Koch & Zhao 1995) w niniejszym katalogu można dopisać kolejny plik `07_<nazwa>.md` według tego samego szablonu.

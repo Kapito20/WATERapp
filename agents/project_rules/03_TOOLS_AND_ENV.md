@@ -24,7 +24,7 @@ Aplikacja nie używa serwera HTTP ani bazy danych; serwer Streamlit nasłuchuje 
 - **Przetwarzanie obrazów i DCT:** `OpenCV` (`cv2.dct`, `cv2.idct`, konwersje `cv2.COLOR_RGB2YCrCb` i `cv2.COLOR_YCrCb2RGB`), `Pillow`, `SciPy` (`scipy.fft`) oraz `NumPy`.
 - **Transformata falkowa (DWT):** `PyWavelets` (`pywt.dwt2`, `pywt.idwt2`, `pywt.wavedec2`).
 - **SVD:** `np.linalg.svd`.
-- **Deep Learning (Dodatek D3 oraz ataki DL z celu 10 / D4):** `PyTorch` (`torch`, `torchvision`). Moduły klasyczne nie importują `torch`; ataki DL w `core/attack_mgr.py` stosują import leniwy wyłącznie w momencie wywołania ataku DL. Architektury ataków DL (kodek `bmshj2018-factorized`, generator `dl_adv`) są przepisane w PyTorch w `core/dl_attacks.py` – bez `compressai` i `diffusers`; inferencja ataków na GPU, jeśli `torch.cuda.is_available()`, w przeciwnym razie na CPU (bez parametru `device`); trening D4 na GPU.
+- **Deep Learning (Dodatek D3 oraz ataki DL z celu 14 / D4):** `PyTorch` (`torch`, `torchvision`). Moduły klasyczne nie importują `torch`; ataki DL w `core/attack_mgr.py` stosują import leniwy wyłącznie w momencie wywołania ataku DL. Architektury ataków DL (kodek `bmshj2018-factorized`, generator `dl_adv`) są przepisane w PyTorch w `core/dl_attacks.py` – bez `compressai` i `diffusers`; inferencja ataków na GPU, jeśli `torch.cuda.is_available()`, w przeciwnym razie na CPU (bez parametru `device`); trening D4 na GPU.
 
 ### 3.1. Definicje metryk
 Oznaczenia: `I` – obraz nośny z `0_cover/`, `I_w` – obraz ze znakiem (RGB, `uint8`), `I_a` – obraz po ataku z `2_attacked/` (dla kaskady obraz końcowy), `w`, `w'` – bity oryginalne i wyodrębnione, `w, w' ∈ {0, 1}`, `w̄`, `w̄'` – ich średnie arytmetyczne, `K = capacity_bits`.

@@ -2525,3 +2525,267 @@ def test_cli_fpr_benchmark_fpr_and_report(tmp_path: Path, monkeypatch: pytest.Mo
     assert "Raport zbiorczy (benchmark)" in benchmark_run.output and "Plan FPR (benchmark --fpr): TPR@FPR" in benchmark_run.output
     assert previous_report.exit_code == 0 and "fałszywe alarmy" in previous_report.output
     assert storage_mgr.read_manifest(storage_mgr.previous_dir(workspace))["mode"] == engine.MODE_FPR
+
+
+def _sample_preset(name: str = "test_sweep") -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": "Przykładowy preset do testu round-trip.",
+        "plan": "attack_sweep",
+        "source": "workspace/datasets/classic",
+        "profile": "A",
+        "payload": {"mode": "random", "seed": 42, "logo": None},
+        "plugins": [{"plugin": "dct", "params": {"seed": 42, "quant_scale": 0.7, "num_sets": 2}}],
+        "attacks": [[{"name": "jpeg", "params": {"quality": "30..90..20"}}]],
+        "with_attacks": True,
+    }
+
+
+def test_presets_roundtrip_overwrite_delete_and_name_validation(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    assert storage_mgr.list_presets(workspace) == []
+
+    saved = storage_mgr.save_preset("moj_preset", _sample_preset("inna_nazwa"), workspace=workspace)
+    loaded = storage_mgr.load_preset("moj_preset", workspace=workspace)
+
+    assert saved == storage_mgr.presets_dir(workspace) / "moj_preset.json"
+    assert storage_mgr.list_presets(workspace) == ["moj_preset"]
+    assert loaded["name"] == "moj_preset"
+    assert loaded["plan"] == "attack_sweep"
+    assert storage_mgr.preset_plugin_requests(loaded) == [("dct", {"seed": 42, "quant_scale": 0.7, "num_sets": 2})]
+    assert storage_mgr.preset_attack_cascades(loaded) == [[("jpeg", {"quality": "30..90..20"})]]
+
+    with pytest.raises(FileExistsError):
+        storage_mgr.save_preset("moj_preset", _sample_preset(), overwrite=False, workspace=workspace)
+
+    updated = {**_sample_preset("moj_preset"), "description": "Zaktualizowany opis."}
+    storage_mgr.save_preset("moj_preset", updated, overwrite=True, workspace=workspace)
+    assert storage_mgr.load_preset("moj_preset", workspace=workspace)["description"] == "Zaktualizowany opis."
+
+    storage_mgr.delete_preset("moj_preset", workspace=workspace)
+    assert storage_mgr.list_presets(workspace) == []
+    with pytest.raises(FileNotFoundError):
+        storage_mgr.delete_preset("moj_preset", workspace=workspace)
+    with pytest.raises(FileNotFoundError):
+        storage_mgr.load_preset("moj_preset", workspace=workspace)
+
+    for bad_name in ("", ".ukryty", "a/b", "z spacja", "current", "previous"):
+        with pytest.raises(ValueError):
+            storage_mgr.save_preset(bad_name, _sample_preset(), workspace=workspace)
+
+    broken = storage_mgr.presets_dir(workspace) / "uszkodzony.json"
+    broken.write_text("{niepoprawny json", encoding="utf-8")
+    with pytest.raises(ValueError, match="Uszkodzony JSON|Uszkodzony plik JSON"):
+        storage_mgr.load_preset("uszkodzony", workspace=workspace)
+    broken.write_text('{"name": "uszkodzony"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="wymaganych pól"):
+        storage_mgr.load_preset("uszkodzony", workspace=workspace)
+
+
+def test_starter_presets_validate_and_cover_all_plans() -> None:
+    names = storage_mgr.list_presets()
+    assert len(names) >= 7
+    loaded = {name: storage_mgr.load_preset(name) for name in names}
+    plans = {preset["plan"] for preset in loaded.values()}
+    assert plans == set(storage_mgr.PRESET_PLANS)
+    assert any("classic" in preset["source"] for preset in loaded.values())
+    assert any("bows2_100" in preset["source"] for preset in loaded.values())
+    assert any(any(p["plugin"] == "hidden" for p in preset["plugins"]) for preset in loaded.values())
+    assert any(
+        any(step["params"].get("oracle_resync") is True for cascade in preset["attacks"] for step in cascade)
+        for preset in loaded.values()
+    )
+    for name, preset in loaded.items():
+        desc = preset["description"]
+        assert ".md" not in desc and "§" not in desc and "agents/" not in desc, f"Wyciek w opisie {name}"
+
+
+def test_cli_preset_list_save_run_and_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    folder = _clean_folder(tmp_path)
+    monkeypatch.setattr(storage_mgr, "list_presets", functools.partial(storage_mgr.list_presets, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "load_preset", functools.partial(storage_mgr.load_preset, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "save_preset", functools.partial(storage_mgr.save_preset, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "delete_preset", functools.partial(storage_mgr.delete_preset, workspace=workspace))
+    monkeypatch.setattr(engine, "run", functools.partial(engine.run, workspace=workspace))
+    monkeypatch.setattr(engine, "benchmark", functools.partial(engine.benchmark, workspace=workspace))
+    monkeypatch.setattr(engine, "evaluate_fpr", functools.partial(engine.evaluate_fpr, workspace=workspace))
+    runner = CliRunner()
+
+    save_res = runner.invoke(
+        cli_app.app,
+        [
+            "preset",
+            "save",
+            "cli_probe",
+            "--plan",
+            "attack_sweep",
+            "--source",
+            str(folder),
+            "-p",
+            "lsb",
+            "-a",
+            "jpeg:quality=30..70..20",
+            "--profile",
+            "A",
+            "--payload",
+            "random",
+            "--seed",
+            "7",
+            "-d",
+            "Test CLI presetu",
+        ],
+    )
+    assert save_res.exit_code == 0, save_res.output
+
+    list_res = runner.invoke(cli_app.app, ["preset", "list"])
+    assert list_res.exit_code == 0, list_res.output
+    assert "cli_probe" in list_res.output and "attack_sweep" in list_res.output
+
+    run_res = runner.invoke(cli_app.app, ["preset", "run", "cli_probe"])
+    assert run_res.exit_code == 0, run_res.output
+    results = storage_mgr.read_results(storage_mgr.current_dir(workspace))
+    assert len(results) == 3 * 1 * 4
+
+    fpr_save = runner.invoke(
+        cli_app.app,
+        ["preset", "save", "cli_fpr", "--plan", "fpr", "--source", str(folder), "-p", "lsb", "--no-attacks"],
+    )
+    assert fpr_save.exit_code == 0, fpr_save.output
+    fpr_run = runner.invoke(cli_app.app, ["preset", "run", "cli_fpr"])
+    assert fpr_run.exit_code == 0, fpr_run.output
+    assert len(storage_mgr.read_fpr_results(storage_mgr.current_dir(workspace))) == 3
+
+    del_res = runner.invoke(cli_app.app, ["preset", "delete", "cli_probe"])
+    assert del_res.exit_code == 0, del_res.output
+    assert storage_mgr.list_presets() == ["cli_fpr"]
+
+
+def test_gui_preset_apply_validates_missing_resources_and_plan_guardrails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    plugins = engine.discover_plugins()
+    fake_state: dict[str, Any] = {}
+    monkeypatch.setattr(st, "session_state", fake_state)
+
+    broken_preset = {
+        "name": "missing_res",
+        "description": "Brak wtyczki i folderu",
+        "plan": "compare",
+        "source": "workspace/datasets/nieistniejacy_zbior",
+        "profile": "A",
+        "payload": {"mode": "logo", "seed": None, "logo": "workspace/payloads/brak_logo.png"},
+        "plugins": [
+            {"plugin": "nieistniejaca_wtyczka", "params": {}},
+            {"plugin": "dct", "params": {"quant_scale": "0.5..1.5..0.5", "seed": 42, "num_sets": 2}},
+        ],
+        "attacks": [[{"name": "jpeg", "params": {"quality": "30..90..20"}}]],
+        "with_attacks": True,
+    }
+    warnings = ui.apply_preset_to_state(
+        broken_preset,
+        plugins,
+        plan_label="Porównanie algorytmów",
+        uses_folder=True,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=False,
+    )
+
+    assert any("nieistniejacy_zbior" in w for w in warnings)
+    assert any("brak_logo.png" in w for w in warnings)
+    assert any("nieistniejaca_wtyczka" in w for w in warnings)
+    assert any("quant_scale" in w for w in warnings)
+    assert any("jpeg.quality" in w for w in warnings)
+    assert [entry.plugin for entry in ui.queue_entries(ui.CONFIG_PREFIX)] == ["dct"]
+    config = ui.shared_configuration(plugins, allow_plugin_ranges=False, allow_attack_ranges=False)
+    assert not engine.is_range(config.plugins[0][1]["quant_scale"])
+    assert not engine.is_range(config.attacks[0][0][1]["quality"])
+
+    sweep_preset = storage_mgr.load_preset("classic_A_plugin_sweep")
+    sweep_warnings = ui.apply_preset_to_state(
+        sweep_preset,
+        plugins,
+        plan_label="Kompromis parametr wtyczki – jakość",
+        uses_folder=True,
+        allow_plugin_ranges=True,
+        allow_attack_ranges=False,
+    )
+    assert sweep_warnings == []
+    sweep_cfg = ui.shared_configuration(plugins, allow_plugin_ranges=True, allow_attack_ranges=False)
+    assert sweep_cfg.payload.mode == "random"
+    assert any(engine.is_range(params.get("delta")) for key, params in sweep_cfg.plugins if key == "dct_stdm")
+    assert any(key == "dct" for key, _ in sweep_cfg.plugins)
+
+    payload_back = ui.build_preset_payload(
+        "roundtrip",
+        "Opis",
+        "plugin_sweep",
+        sweep_cfg.folder or tmp_path,
+        sweep_cfg,
+        True,
+    )
+    storage_mgr.save_preset("roundtrip", payload_back, workspace=tmp_path)
+    reloaded = storage_mgr.load_preset("roundtrip", workspace=tmp_path)
+    assert reloaded["plan"] == "plugin_sweep" and reloaded["profile"] == "A"
+    assert len(reloaded["plugins"]) == len(sweep_preset["plugins"])
+
+
+def test_gui_preset_attack_sweep_and_fpr_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    plugins = engine.discover_plugins()
+    fake_state: dict[str, Any] = {}
+    monkeypatch.setattr(st, "session_state", fake_state)
+
+    attack_preset = storage_mgr.load_preset("classic_A_attack_sweep")
+    warnings = ui.apply_preset_to_state(
+        attack_preset,
+        plugins,
+        plan_label="Odporność w funkcji parametru ataku",
+        uses_folder=True,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=True,
+    )
+    assert warnings == []
+    cfg = ui.shared_configuration(plugins, allow_plugin_ranges=False, allow_attack_ranges=True)
+    assert any(
+        name == "jpeg" and params.get("quality") == "10..90..20"
+        for cascade in cfg.attacks
+        for name, params in cascade
+    )
+    assert any(
+        name == "gaussian_noise" and engine.is_range(params.get("sigma"))
+        for cascade in cfg.attacks
+        for name, params in cascade
+    )
+
+    fpr_preset = storage_mgr.load_preset("bench100_A_fpr")
+    fpr_warnings = ui.apply_preset_to_state(
+        fpr_preset,
+        plugins,
+        plan_label="Analiza FPR (obrazy nieznakowane)",
+        uses_folder=True,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=False,
+    )
+    assert fpr_warnings == []
+    fpr_cfg = ui.shared_configuration(plugins, allow_plugin_ranges=False, allow_attack_ranges=False)
+    fpr_payload = ui.build_preset_payload(
+        "saved_fpr",
+        "Test FPR bez ataków",
+        "fpr",
+        fpr_cfg.folder or tmp_path,
+        fpr_cfg,
+        with_attacks=False,
+    )
+    storage_mgr.save_preset("saved_fpr", fpr_payload, workspace=tmp_path)
+    loaded_fpr = storage_mgr.load_preset("saved_fpr", workspace=tmp_path)
+    assert loaded_fpr["plan"] == "fpr" and loaded_fpr["with_attacks"] is False and loaded_fpr["attacks"] == []

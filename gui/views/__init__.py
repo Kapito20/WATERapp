@@ -156,6 +156,21 @@ CONFIG_SEED_KEY: str = "config-seed"
 CONFIG_PLUGIN_RANGE_KEY: str = "config-plugin-range"
 CONFIG_ATTACK_RANGE_KEY: str = "config-attack-range"
 CONFIG_PLAN_KEY: str = "config-plan"
+CONFIG_FPR_BENCHMARK_KEY: str = "config-fpr-benchmark"
+PLAN_SINGLE: str = "Analiza pojedyncza"
+PLAN_COMPARE: str = "Porównanie algorytmów"
+PLAN_ATTACK_SWEEP: str = "Odporność w funkcji parametru ataku"
+PLAN_PLUGIN_SWEEP: str = "Kompromis parametr wtyczki – jakość"
+PLAN_FPR: str = "Analiza FPR (obrazy nieznakowane)"
+PLAN_PRESET: str = "Wczytaj preset"
+PRESET_PLAN_TO_LABEL: Mapping[str, str] = {
+    "single": PLAN_SINGLE,
+    "compare": PLAN_COMPARE,
+    "attack_sweep": PLAN_ATTACK_SWEEP,
+    "plugin_sweep": PLAN_PLUGIN_SWEEP,
+    "fpr": PLAN_FPR,
+}
+LABEL_TO_PRESET_PLAN: Mapping[str, str] = {label: key for key, label in PRESET_PLAN_TO_LABEL.items()}
 SOURCE_KIND_IMAGE: str = "Jeden obraz"
 SOURCE_KIND_FOLDER: str = "Folder"
 SOURCE_KINDS: tuple[str, ...] = (SOURCE_KIND_IMAGE, SOURCE_KIND_FOLDER)
@@ -1606,6 +1621,395 @@ def shared_configuration(
         plugins=_state_plugin_requests(plugins, include_ranges=allow_plugin_ranges),
         attacks=_state_attacks(include_ranges=allow_attack_ranges),
     )
+
+
+def build_preset_payload(
+    name: str,
+    description: str,
+    plan_key: str,
+    source: Path,
+    config: SharedConfiguration,
+    with_attacks: bool,
+) -> dict[str, Any]:
+    """Serializuje bieżącą konfigurację wspólną do słownika zgodnego ze schematem ``storage_mgr.save_preset``."""
+    payload_section = (
+        {"mode": engine.PAYLOAD_LOGO, "seed": None, "logo": display_path(config.logo)}
+        if config.payload.mode == engine.PAYLOAD_LOGO
+        else {"mode": engine.PAYLOAD_RANDOM, "seed": int(config.payload.seed), "logo": None}
+    )
+    attacks = (
+        [[{"name": step_name, "params": dict(step_params)} for step_name, step_params in cascade] for cascade in config.attacks]
+        if with_attacks
+        else []
+    )
+    return {
+        "name": name,
+        "description": description.strip(),
+        "plan": plan_key,
+        "source": display_path(source),
+        "profile": config.payload.profile,
+        "payload": payload_section,
+        "plugins": [{"plugin": key, "params": dict(params)} for key, params in config.plugins],
+        "attacks": attacks,
+        "with_attacks": bool(with_attacks),
+    }
+
+
+def shared_lab_preset_context(
+    plugins: Mapping[str, engine.PluginInfo],
+) -> tuple[str, Path | None, SharedConfiguration, bool]:
+    """Odczytuje aktywny plan Lab, nośnik, konfigurację (z izolacją zakresów planu) i ``with_attacks`` ze stanu.
+
+    Używane w zakładce Sesja przy zapisie bieżącej konfiguracji Lab jako presetu, bez importowania ``lab.py``.
+    """
+    stored_plan = str(_stored(CONFIG_PLAN_KEY, PLAN_SINGLE))
+    plan_label = stored_plan if stored_plan in LABEL_TO_PRESET_PLAN else PLAN_SINGLE
+    plan_key = LABEL_TO_PRESET_PLAN[plan_label]
+    uses_folder = plan_key != "single"
+    allow_plugin_ranges = plan_key == "plugin_sweep"
+    allow_attack_ranges = plan_key == "attack_sweep"
+    with_attacks = True if plan_key != "fpr" else bool(_stored(CONFIG_FPR_BENCHMARK_KEY, False))
+    config = shared_configuration(
+        plugins,
+        allow_plugin_ranges=allow_plugin_ranges,
+        allow_attack_ranges=allow_attack_ranges,
+    )
+    source = config.folder if uses_folder else config.image
+    return plan_key, source, config, with_attacks
+
+
+def build_preset_from_manifest(name: str, description: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Buduje słownik presetu z ``manifest.json`` bieżącej sesji (np. po przywróceniu zapisanej sesji)."""
+    mode = str(manifest.get("mode", engine.MODE_SINGLE))
+    images = [str(item) for item in manifest.get("images", [])]
+    if not images:
+        raise ValueError("Bieżąca sesja nie ma zapisanych obrazów w manifeście.")
+    if mode == engine.MODE_SINGLE:
+        plan_key = "single"
+        source = display_path(project_path(images[0]))
+    else:
+        plan_key = "fpr" if mode == engine.MODE_FPR else "compare"
+        source = display_path(project_path(images[0]).parent)
+    attacks = [
+        [{"name": str(step["name"]), "params": dict(step.get("params", {}))} for step in cascade]
+        for cascade in manifest.get("attacks", [])
+        if cascade
+    ]
+    with_attacks = True if plan_key != "fpr" else bool(attacks)
+    raw_payload = manifest.get("payload", {})
+    payload_mode = str(raw_payload.get("mode", engine.PAYLOAD_RANDOM))
+    payload_section = (
+        {
+            "mode": engine.PAYLOAD_LOGO,
+            "seed": None,
+            "logo": display_path(project_path(raw_payload["logo"])) if raw_payload.get("logo") else display_path(engine.DEFAULT_LOGO),
+        }
+        if payload_mode == engine.PAYLOAD_LOGO
+        else {
+            "mode": engine.PAYLOAD_RANDOM,
+            "seed": int(raw_payload.get("seed", payload_mgr.DEFAULT_RANDOM_SEED)),
+            "logo": None,
+        }
+    )
+    return {
+        "name": name,
+        "description": description.strip(),
+        "plan": plan_key,
+        "source": source,
+        "profile": str(manifest.get("profile", engine.DEFAULT_PROFILE)),
+        "payload": payload_section,
+        "plugins": [{"plugin": manifest_plugin_key(item), "params": dict(item.get("params", {}))} for item in manifest.get("plugins", [])],
+        "attacks": attacks if with_attacks else [],
+        "with_attacks": with_attacks,
+    }
+
+
+def apply_preset_to_state(
+    preset: Mapping[str, Any],
+    plugins: Mapping[str, engine.PluginInfo],
+    *,
+    plan_label: str,
+    uses_folder: bool,
+    allow_plugin_ranges: bool,
+    allow_attack_ranges: bool,
+) -> list[str]:
+    """Wpisuje konfigurację presetu do ``st.session_state`` (wywoływana przed utworzeniem kontrolek).
+
+    Czyści stare klucze parametrów i zakresów, waliduje istnienie nośnika, logo, wtyczek i ataków
+    oraz egzekwuje izolację zakresów aktywnego planu. Zwraca listę ostrzeżeń dla brakujących zasobów.
+    """
+    warnings: list[str] = []
+    _close_step_editor()
+    _set_config_key(CONFIG_PLAN_KEY, plan_label)
+    _set_config_key(CONFIG_SOURCE_KIND_KEY, SOURCE_KIND_FOLDER if uses_folder else SOURCE_KIND_IMAGE)
+    warnings.extend(_apply_preset_source(str(preset["source"]), uses_folder))
+    warnings.extend(_apply_preset_payload(str(preset["profile"]), preset["payload"]))
+    warnings.extend(_apply_preset_plugins(preset.get("plugins", []), plugins, allow_plugin_ranges=allow_plugin_ranges))
+    warnings.extend(
+        _apply_preset_attacks(
+            preset.get("attacks", []),
+            with_attacks=bool(preset.get("with_attacks", True)),
+            allow_attack_ranges=allow_attack_ranges,
+        )
+    )
+    return warnings
+
+
+def _set_config_key(key: str, value: Any) -> None:
+    st.session_state[key] = value
+    if key.startswith(f"{CONFIG_PREFIX}-"):
+        st.session_state.setdefault(CONFIG_REGISTRY_KEY, set()).add(key)
+
+
+def _purge_config_prefixes(prefixes: tuple[str, ...]) -> None:
+    registry: set[str] = st.session_state.get(CONFIG_REGISTRY_KEY, set())
+    for key in [item for item in list(st.session_state) if item.startswith(prefixes)]:
+        registry.discard(key)
+        st.session_state.pop(key, None)
+    for key in [item for item in list(registry) if item.startswith(prefixes)]:
+        registry.discard(key)
+
+
+def _apply_preset_source(stored_source: str, uses_folder: bool) -> list[str]:
+    source_path = project_path(stored_source)
+    label = display_path(source_path)
+    if uses_folder:
+        folders = {display_path(folder): folder for folder in dataset_folders()}
+        if label in folders:
+            _set_config_key(CONFIG_FOLDER_KEY, label)
+            return []
+        return [f"Folder źródłowy presetu `{stored_source}` nie istnieje lub nie zawiera obrazów – pozostawiono domyślny folder."]
+    images = cover_source_choices(include_folders=False)
+    if label in images:
+        _set_config_key(CONFIG_IMAGE_KEY, label)
+        return []
+    return [f"Obraz źródłowy presetu `{stored_source}` nie istnieje na liście obrazów – pozostawiono domyślny obraz."]
+
+
+def _apply_preset_payload(profile: str, payload: Mapping[str, Any]) -> list[str]:
+    warnings: list[str] = []
+    if profile in payload_mgr.PROFILES:
+        _set_config_key(CONFIG_PROFILE_KEY, profile)
+    else:
+        warnings.append(f"Nieznany profil presetu `{profile}` – pozostawiono domyślny profil.")
+    mode = str(payload.get("mode", engine.PAYLOAD_LOGO))
+    if mode in PAYLOAD_MODES:
+        _set_config_key(CONFIG_PAYLOAD_KEY, mode)
+    seed = payload.get("seed")
+    _set_config_key(CONFIG_SEED_KEY, int(seed) if seed is not None else payload_mgr.DEFAULT_RANDOM_SEED)
+    if mode == engine.PAYLOAD_LOGO:
+        stored_logo = payload.get("logo")
+        logos = logo_choices()
+        if stored_logo:
+            logo_label = display_path(project_path(str(stored_logo)))
+            if logo_label in logos:
+                _set_config_key(CONFIG_LOGO_KEY, logo_label)
+            else:
+                _set_config_key(CONFIG_LOGO_KEY, display_path(engine.DEFAULT_LOGO))
+                warnings.append(f"Plik logo presetu `{stored_logo}` nie istnieje – użyto domyślnego logo.")
+        else:
+            _set_config_key(CONFIG_LOGO_KEY, display_path(engine.DEFAULT_LOGO))
+    return warnings
+
+
+def _apply_preset_plugins(
+    raw_plugins: Sequence[Mapping[str, Any]],
+    plugins: Mapping[str, engine.PluginInfo],
+    *,
+    allow_plugin_ranges: bool,
+) -> list[str]:
+    warnings: list[str] = []
+    old_entries = queue_entries(CONFIG_PREFIX)
+    old_prefixes = (
+        f"{CONFIG_PLUGIN_RANGE_KEY}{KEY_SEPARATOR}",
+        *(f"{_entry_key_prefix(CONFIG_PREFIX, entry.entry_id)}{KEY_SEPARATOR}" for entry in old_entries),
+    )
+    _purge_config_prefixes(old_prefixes)
+    new_entries: list[QueueEntry] = []
+    for item in raw_plugins:
+        key = str(item["plugin"])
+        info = plugins.get(key)
+        if info is None:
+            warnings.append(f"Pominięto wtyczkę `{key}` z presetu: nie jest zainstalowana w rejestrze.")
+            continue
+        entry_id = len(new_entries) + 1
+        new_entries.append(QueueEntry(entry_id, key))
+        schema = info.config["params"]
+        range_params = set(plugin_range_params(info))
+        entry_prefix = _entry_key_prefix(CONFIG_PREFIX, entry_id)
+        for param, value in item.get("params", {}).items():
+            if param not in schema:
+                warnings.append(f"Pominięto nieznany parametr `{param}` wtyczki `{info.display_name}`.")
+                continue
+            spec = schema[param]
+            if engine.is_range(value):
+                if not allow_plugin_ranges:
+                    warnings.append(f"Zakres parametru `{info.display_name}.{param}` został zignorowany w tym planie.")
+                    continue
+                if param not in range_params:
+                    warnings.append(f"Parametr `{info.display_name}.{param}` nie obsługuje zakresu – użyto wartości domyślnej.")
+                    continue
+                is_int = spec["type"] == "int"
+                parsed = _parse_range_bounds(str(value), is_int=is_int)
+                if parsed is None:
+                    warnings.append(f"Niepoprawny zapis zakresu `{info.display_name}.{param}={value}` – użyto wartości domyślnej.")
+                    continue
+                _set_range_bounds(
+                    _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, info.key, param),
+                    parsed,
+                    low=spec["min"],
+                    high=spec["max"],
+                    is_int=is_int,
+                    step_unit=1.0 if is_int else adaptive_float_spec(float(spec["min"]), float(spec["max"]), float(spec["default"])).step,
+                )
+                _set_config_key(_entry_range_enabled_key(entry_id), True)
+                _set_config_key(_entry_range_target_key(entry_id), param)
+                continue
+            if param in info.tunable_params:
+                _set_config_key(_param_key(entry_prefix, param), _coerce_widget_param(spec, value))
+    st.session_state[_queue_key(CONFIG_PREFIX)] = new_entries
+    st.session_state[_queue_next_id_key(CONFIG_PREFIX)] = len(new_entries) + 1
+    return warnings
+
+
+def _apply_preset_attacks(
+    raw_attacks: Sequence[Sequence[Mapping[str, Any]]],
+    *,
+    with_attacks: bool,
+    allow_attack_ranges: bool,
+) -> list[str]:
+    warnings: list[str] = []
+    _purge_config_prefixes((f"{CONFIG_ATTACK_RANGE_KEY}{KEY_SEPARATOR}",))
+    if not with_attacks and not raw_attacks:
+        return warnings
+    available = set(attack_mgr.attack_names())
+    new_entries: list[AttackEntry] = []
+    for cascade in raw_attacks:
+        steps: AttackCascade = []
+        ranged_step: tuple[str, str, str] | None = None
+        valid_cascade = True
+        for step in cascade:
+            name = str(step["name"])
+            if name not in available:
+                warnings.append(f"Pominięto nieznany atak `{name}` z presetu.")
+                valid_cascade = False
+                break
+            raw_params = dict(step.get("params", {}))
+            scalar = {k: v for k, v in raw_params.items() if not engine.is_range(v)}
+            ranged = {k: str(v) for k, v in raw_params.items() if engine.is_range(v)}
+            try:
+                resolved = attack_mgr.resolve_params(name, scalar)
+            except (KeyError, ValueError) as error:
+                warnings.append(f"Pominięto atak `{name}` z presetu ({error}).")
+                valid_cascade = False
+                break
+            if ranged:
+                if len(cascade) == 1 and ranged_step is None:
+                    param_name, range_text = next(iter(ranged.items()))
+                    ranged_step = (name, param_name, range_text)
+                else:
+                    warnings.append(f"Zignorowano zakres na kroku kaskady `{name}`.")
+            steps.append((name, resolved))
+        if not valid_cascade or not steps:
+            continue
+        cascade_id = len(new_entries) + 1
+        entry = AttackEntry(cascade_id, steps)
+        new_entries.append(entry)
+        if ranged_step is not None:
+            name, param_name, range_text = ranged_step
+            if not allow_attack_ranges:
+                warnings.append(f"Zakres parametru `{name}.{param_name}` został zignorowany w tym planie.")
+                continue
+            targets = {target.param: target for target in step_range_targets(name, steps[0][1], cascade_id=cascade_id, number=len(new_entries))}
+            target = targets.get(param_name)
+            if target is None:
+                warnings.append(f"Parametr `{name}.{param_name}` nie obsługuje zakresu – użyto wartości stałej.")
+                continue
+            parsed = _parse_range_bounds(range_text, is_int=target.is_int)
+            if parsed is None:
+                warnings.append(f"Niepoprawny zapis zakresu `{name}.{param_name}={range_text}` – użyto wartości stałej.")
+                continue
+            odd_only = param_name in attack_mgr.ODD_PARAMS
+            step_unit, _, _ = _attack_range_domain(target)
+            _set_range_bounds(
+                _range_key(CONFIG_ATTACK_RANGE_KEY, target.key),
+                parsed,
+                low=target.low,
+                high=target.high,
+                is_int=target.is_int,
+                step_unit=step_unit,
+                odd_only=odd_only,
+            )
+            _set_config_key(_attack_range_enabled_key(cascade_id), True)
+            _set_config_key(_attack_range_target_key(cascade_id), param_name)
+    st.session_state[_attack_list_key(CONFIG_PREFIX)] = new_entries
+    st.session_state[_attack_next_id_key(CONFIG_PREFIX)] = len(new_entries) + 1
+    return warnings
+
+
+def _coerce_widget_param(spec: Mapping[str, Any], value: Any) -> Any:
+    if "choices" in spec:
+        return value if value in spec["choices"] else spec["default"]
+    declared = spec["type"]
+    if declared == "bool":
+        return bool(value)
+    if declared == "int":
+        number = int(value)
+        low, high = spec.get("min"), spec.get("max")
+        if low is not None:
+            number = max(int(low), number)
+        if high is not None:
+            number = min(int(high), number)
+        return number
+    if declared == "float":
+        number = float(value)
+        low, high = spec.get("min"), spec.get("max")
+        if low is not None:
+            number = max(float(low), number)
+        if high is not None:
+            number = min(float(high), number)
+        return _param_value(spec, number)
+    return str(value)
+
+
+def _parse_range_bounds(text: str, *, is_int: bool) -> tuple[int | float, int | float, int | float] | None:
+    parts = text.split(engine.RANGE_SEPARATOR)
+    if len(parts) != len(RANGE_BOUNDS):
+        return None
+    try:
+        decimals = [Decimal(part.strip()) for part in parts]
+    except InvalidOperation:
+        return None
+    if is_int:
+        if any(val != val.to_integral_value() for val in decimals):
+            return None
+        return int(decimals[0]), int(decimals[1]), int(decimals[2])
+    return float(decimals[0]), float(decimals[1]), float(decimals[2])
+
+
+def _set_range_bounds(
+    bounds_key: str,
+    values: tuple[int | float, int | float, int | float],
+    *,
+    low: float,
+    high: float,
+    is_int: bool,
+    step_unit: float,
+    odd_only: bool = False,
+) -> None:
+    cast = int if is_int else float
+    unit = cast(KERNEL_STEP if odd_only else (1 if is_int else step_unit))
+    step_min = cast(KERNEL_STEP if odd_only else unit)
+    step_max = max(cast(high - low), step_min)
+    bounds = {
+        "start": (cast(low), cast(high)),
+        "stop": (cast(low), cast(high)),
+        "step": (step_min, step_max),
+    }
+    for name, raw_val in zip(RANGE_BOUNDS, values, strict=True):
+        minimum, maximum = bounds[name]
+        clamped = min(max(cast(raw_val), minimum), maximum)
+        _set_config_key(_param_key(bounds_key, name), clamped)
 
 
 def session_configuration(session: Path) -> None:

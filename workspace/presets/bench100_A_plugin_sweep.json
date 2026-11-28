@@ -1,0 +1,91 @@
+{
+  "name": "bench100_A_plugin_sweep",
+  "description": "Pełny kompromis niewidoczność-odporność w funkcji parametrów siły wtyczek (DCT-STDM, DWT-SVD, DWT-DCT + stałe DCT-RDH) na 100 obrazach BOWS2 (Profil A).",
+  "plan": "plugin_sweep",
+  "source": "workspace/datasets/bows2_100",
+  "profile": "A",
+  "payload": {
+    "mode": "random",
+    "seed": 42,
+    "logo": null
+  },
+  "plugins": [
+    {
+      "plugin": "dct_stdm",
+      "params": {
+        "delta": "60.0..180.0..20.0",
+        "band_length": 16,
+        "band_start": 10,
+        "seed": 42
+      }
+    },
+    {
+      "plugin": "dwt_svd",
+      "params": {
+        "seed": 42,
+        "delta": "20.0..80.0..15.0"
+      }
+    },
+    {
+      "plugin": "dwt_dct",
+      "params": {
+        "seed": 42,
+        "wavelet": "haar",
+        "alpha": "0.10..0.40..0.06",
+        "min_change": 8.0
+      }
+    },
+    {
+      "plugin": "dct",
+      "params": {
+        "seed": 42,
+        "quant_scale": 0.7,
+        "num_sets": 2
+      }
+    }
+  ],
+  "attacks": [
+    [
+      {
+        "name": "jpeg",
+        "params": {
+          "quality": 75
+        }
+      }
+    ],
+    [
+      {
+        "name": "gaussian_noise",
+        "params": {
+          "sigma": 5.0,
+          "seed": 42
+        }
+      }
+    ],
+    [
+      {
+        "name": "gaussian_blur",
+        "params": {
+          "kernel": 3
+        }
+      }
+    ],
+    [
+      {
+        "name": "dl_regen",
+        "params": {
+          "quality": 3
+        }
+      }
+    ],
+    [
+      {
+        "name": "dl_adv",
+        "params": {
+          "epsilon": 4.0
+        }
+      }
+    ]
+  ],
+  "with_attacks": true
+}

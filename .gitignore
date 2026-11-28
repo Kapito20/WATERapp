@@ -174,8 +174,8 @@ plugins/deep_learning/checkpoints/*.pt
 plugins/deep_learning/checkpoints/*.pth
 !plugins/deep_learning/checkpoints/.gitkeep
 !plugins/deep_learning/checkpoints/hidden64.pt
-# Wagi ataków DL (cel 10 / D4): pobierane pliki model zoo CompressAI (dl_regen) poza repozytorium, SHA-256 w core/dl_attacks.py;
-# wyjątek: własne wagi generatora dl_adv (D4.4, ok. 8,8 MB ≤ 10 MB; SHA-256 w core/dl_attacks.py)
+# Wagi ataków DL (cel 14 / D4): pobierane pliki model zoo CompressAI (dl_regen) poza repozytorium, SHA-256 w core/dl_attacks.py;
+# wyjątek: własne wagi generatora dl_adv (14.6, ok. 8,8 MB ≤ 10 MB; SHA-256 w core/dl_attacks.py)
 core/checkpoints/*.pt
 core/checkpoints/*.pth
 core/checkpoints/*.pth.tar

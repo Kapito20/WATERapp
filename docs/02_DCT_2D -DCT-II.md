@@ -177,7 +177,7 @@ ETAP 3: Zwrócenie wyniku
 
 ## 4. Decyzje projektowe
 
-1. **Wybór artykułu źródłowego:** spośród publikacji DCT w literaturze wybrano Chang i in. (2007), gdyż druga rozważana praca (Barni i in., 1998) jest metodą zero-bitową (sama detekcja obecności znaku) i nie osiągała BER $\le 0{,}01$ przy 1024 bitach i 40 dB (`logs/dev_journal.md` wpis 20). Świadomie uzupełniono ją planem opracowania odpornej metody średniopasmowej w Celu 12, a `dct_plugin.py` zachowano jako reprezentanta klasy RDH.
+1. **Wybór artykułu źródłowego:** spośród publikacji DCT w literaturze wybrano Chang i in. (2007), gdyż druga rozważana praca (Barni i in., 1998) jest metodą zero-bitową (sama detekcja obecności znaku) i nie osiągała BER $\le 0{,}01$ przy 1024 bitach i 40 dB (`logs/dev_journal.md` wpis 20). Świadomie uzupełniono ją planem opracowania odpornej metody średniopasmowej w Celu 13, a `dct_plugin.py` zachowano jako reprezentanta klasy RDH.
 2. **Kwantyzacja wyłącznie wybranych przekątnych w blokach niosących bity:** w oryginalnej pracy nośnikiem był już skompresowany strumień JPEG. Na nieskompresowanym obrazie PNG kwantyzacja całego bloku $8 \times 8$ sama obniżyłaby PSNR poniżej 40 dB (z tego samego powodu pominięto bezstratne kodowanie RLE i Huffmana).
 3. **Kompensacja obcinania DC (`_compensate_clipping`):** w płaskich, nasyconych blokach ($Y = 0$ lub $255$) dodanie oscylacji $\pm 1 \cdot \Delta$ po IDCT było ucinane przez `np.clip`, co obcinało połowę amplitudy i dawało BER = $0{,}02\text{--}0{,}04$ bez ataku. Przesunięcie całego bloku o stałą modyfikuje wyłącznie składową DC (nienależącą do $R_i$), redukując BER bez ataku do dokładnie `0,0000` kosztem ok. 2 dB PSNR (`logs/dev_journal.md` wpis 21).
 4. **Kalibracja parametrów domyślnych:** przyjęto `num_sets = 2` (zamiast $L = 9$, które w artykule daje PSNR $< 30$ dB) oraz `quant_scale = 0.7` (mnożnik z rys. 9 artykułu). Na `src/example.png` dla Profilu A po ujednoliceniu ładunku w `9.2` daje to **PSNR = 39,82 dB**, SSIM ≈ 0,98, BER = 0 (wartości odrzucone: `0.46` → 42,31 dB, `1.00` → 37,72 dB). Dla Profilu B przy tej samej sile PSNR spada do ≈ 34,37 dB (4× więcej bitów).
@@ -188,7 +188,7 @@ ETAP 3: Zwrócenie wyniku
 
 ## 5. Miejsce na ocenę
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `E.3`)*
+*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
 
 ### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
 
@@ -208,5 +208,5 @@ ETAP 3: Zwrócenie wyniku
 
 * **Niedostrzegalność (jakość wizualna):** `[miejsce na ocenę]`
 * **Odporność na ataki sygnałowe, geometryczne i DL (kontekst RDH):** `[miejsce na ocenę]`
-* **Porównanie z nową, odporną metodą DCT z Celu 12:** `[miejsce na ocenę]`
+* **Porównanie z nową, odporną metodą DCT z Celu 13:** `[miejsce na ocenę]`
 * **Ocena końcowa / werdykt:** `[miejsce na ocenę]`

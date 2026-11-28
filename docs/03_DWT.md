@@ -170,7 +170,7 @@ ETAP 3: Decyzja większościowa
 
 ## 5. Miejsce na ocenę
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `E.3`)*
+*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
 
 ### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
 

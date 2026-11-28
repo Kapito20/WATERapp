@@ -1,0 +1,77 @@
+{
+  "name": "classic_A_attack_sweep",
+  "description": "Szybki przekrój siły ataków (JPEG, szum gaussowski, skalowanie) na zbiorze classic (5 obrazów, Profil A).",
+  "plan": "attack_sweep",
+  "source": "workspace/datasets/classic",
+  "profile": "A",
+  "payload": {
+    "mode": "random",
+    "seed": 42,
+    "logo": null
+  },
+  "plugins": [
+    {
+      "plugin": "dct_stdm",
+      "params": {
+        "delta": 132.0,
+        "band_length": 16,
+        "band_start": 10,
+        "seed": 42
+      }
+    },
+    {
+      "plugin": "dwt_svd",
+      "params": {
+        "seed": 42,
+        "delta": 52.0
+      }
+    },
+    {
+      "plugin": "dwt_dct",
+      "params": {
+        "seed": 42,
+        "wavelet": "haar",
+        "alpha": 0.21,
+        "min_change": 8.0
+      }
+    },
+    {
+      "plugin": "dwt",
+      "params": {
+        "seed": 42,
+        "wavelet": "db5",
+        "level": 3,
+        "q": 3,
+        "extraction_levels": "all"
+      }
+    }
+  ],
+  "attacks": [
+    [
+      {
+        "name": "jpeg",
+        "params": {
+          "quality": "10..90..20"
+        }
+      }
+    ],
+    [
+      {
+        "name": "gaussian_noise",
+        "params": {
+          "sigma": "2.0..18.0..4.0",
+          "seed": 42
+        }
+      }
+    ],
+    [
+      {
+        "name": "scaling",
+        "params": {
+          "factor": "0.25..1.0..0.25"
+        }
+      }
+    ]
+  ],
+  "with_attacks": true
+}

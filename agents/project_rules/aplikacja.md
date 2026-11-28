@@ -7,7 +7,8 @@ Plik zawiera wyłącznie treści, które nie występują w innych dokumentach: m
 |---|---|
 | Twarde ograniczenia, styl kodu, dziennik | `CLAUDE.md` §1, §3, §4 |
 | Cele wymierne i nadrzędna lista zadań z promptami | `instrukcje.md` |
-| Szczegółowe etapy poprawek poaudytowych i rozszerzeń (cele 9–14, D1, D4, E.1–E.3) | `audyt_poprawki.md` (`agents/prompts/`) |
+| Szczegółowe etapy poprawek poaudytowych i rozszerzeń (cele 9, 11, 13, 14, 16, 17, 19, 20) | `audyt_poprawki.md` (`agents/prompts/`) |
+| Etapy celów GUI (7, 8, 10, 12, 15, 18), wymagania W1–W24 | `poprawki_gui.md` |
 | Cel projektu, protokół badawczy, reguła 512x512, pomost YCbCr, profile i tryby ładunku, etapy, lista ataków klasycznych i DL z zakresami parametrów (w tym `cropping` z obszarem), sprawiedliwość porównania, zbiór testowy, zakres i ograniczenia | `01_PROJECT_ASSUMPTIONS.md` |
 | Warstwy, etapy silnika, gałęzie wtyczek, składnia zakresu `start..stop..step`, funkcje na pliku własnym, plan analizy FPR, sesja robocza (sloty `current`, `previous`, `saved`, katalog `uploads`), `manifest.json`, `results.csv`, `fpr_results.csv`, raport zbiorczy i PDF, równoważność GUI i CLI | `02_ARCHITECTURE.md` |
 | Stos technologiczny (w tym `tkinter` i `matplotlib`), inicjalizacja `.venv`, definicje metryk (PSNR, SSIM, BER, NCC, FPR), progi robocze | `03_TOOLS_AND_ENV.md` |
@@ -16,16 +17,16 @@ Plik zawiera wyłącznie treści, które nie występują w innych dokumentach: m
 | Drzewo katalogów | `05_PROJECT_STRUCTURE.md` |
 | Kontrakt wtyczek: sygnatury, dynamiczna pojemność, `PLUGIN_CONFIG`, `params`, `reference_image`, reguły numeryczne, rodziny algorytmów, antywzorce, wtyczka użytkownika | `plugin.md` |
 | Typy i kształty danych `embed()` / `extract()`, szablon pliku wtyczki | `projekt.md` |
-| Dodatki D1–D4 (D1 zlecony 2026-11-28, D3 zrealizowany, D4 włączony w cel 10) | ten plik, §2 |
+| Dodatki D1–D4 (D1 zlecony 2026-11-28, D3 zrealizowany, D4 włączony w cel 14) | ten plik, §2 |
 
 ---
 
 ## 2. Dodatki Opcjonalne i Rozszerzenia DL
 
-Dodatek D1 (podpis tekstowy SHA3) został zlecony przez użytkownika 2026-11-28 (`instrukcje.md`, `audyt_poprawki.md` §D1). Dodatek D2 pozostaje poza zakresem bazowym i jest realizowany wyłącznie na wyraźne polecenie użytkownika. Dodatek D3 (HiDDeN) został zrealizowany, a D4 (atak adwersarialny) został włączony do planu projektu w ramach celu 10 (`instrukcje.md`, `audyt_poprawki.md` §D4). Żaden dodatek nie łamie kontraktu wtyczek ani wstecznej zgodności 18-kolumnowego `results.csv`.
+Dodatek D1 (podpis tekstowy SHA3) został zlecony przez użytkownika 2026-11-28 (`instrukcje.md`, `audyt_poprawki.md` §17). Dodatek D2 pozostaje poza zakresem bazowym i jest realizowany wyłącznie na wyraźne polecenie użytkownika. Dodatek D3 (HiDDeN) został zrealizowany, a D4 (atak adwersarialny) został włączony do planu projektu w ramach celu 14 (`instrukcje.md`, `audyt_poprawki.md` §14). Żaden dodatek nie łamie kontraktu wtyczek ani wstecznej zgodności 18-kolumnowego `results.csv`.
 
 ### D1. Ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym (tryb `signature`)
-Zlecenie użytkownika 2026-11-28 zastępuje wcześniejszy wariant D1 (Profil C: logo szare `64 x 64` px, 8 bitów na piksel, oraz tekst UTF-8 rzutowany wprost do bitów). Tekstu nie osadza się wprost: obraz podpisuje się niewidocznie skrótem SHA3 tekstu, powtórzonym na całym nośniku profilu A lub B, a po ekstrakcji kopie głosują większościowo. Podpis to trzeci tryb ładunku obok `logo` i `random` (`01_PROJECT_ASSUMPTIONS.md` §3.2), a nie osobny profil: profil nadal określa długość nośnika `N`. Etapy realizacji: `audyt_poprawki.md` §D1 (projekt po przeglądzie literatury, uzasadnienia i odrzucone warianty: `logs/dev_journal.md`, 2026-11-28).
+Zlecenie użytkownika 2026-11-28 zastępuje wcześniejszy wariant D1 (Profil C: logo szare `64 x 64` px, 8 bitów na piksel, oraz tekst UTF-8 rzutowany wprost do bitów). Tekstu nie osadza się wprost: obraz podpisuje się niewidocznie skrótem SHA3 tekstu, powtórzonym na całym nośniku profilu A lub B, a po ekstrakcji kopie głosują większościowo. Podpis to trzeci tryb ładunku obok `logo` i `random` (`01_PROJECT_ASSUMPTIONS.md` §3.2), a nie osobny profil: profil nadal określa długość nośnika `N`. Etapy realizacji: `audyt_poprawki.md` §17 (projekt po przeglądzie literatury, uzasadnienia i odrzucone warianty: `logs/dev_journal.md`, 2026-11-28).
 
 ```text
 tekst --NFC--> UTF-8 --SHA3-256--> 256 bitów --pierwsze L bitów--> s        (L ∈ {32, 64, 128, 256})
@@ -70,7 +71,7 @@ weryfikacja: HD(s, s') ≤ τ_L  (P_fa ≤ α = 0,1%)      odczyt dokładny (wia
   | B (4096) | 256 | 16 | 102 | 1,000 / 0,991 / 0,337 / 0,000 |
 
   Domyślne `L = 64` w profilu A daje odczyt dokładny przy BER kanału ≤ 0,1 i odporność na kolizje `2^32`. Pełny skrót SHA3-256 (`L = 256`) w profilu A wystarcza do weryfikacji, ale rzadko przetrwa bez błędu; do tego potrzebuje pojemności profilu B.
-* **Profil analizy podpisu (bez podglądu obrazów znaku):** sesja w trybie `signature` nie pokazuje znaku jako obrazu w żadnym widoku ani w raporcie PDF, bo nośnik powtórzonego skrótu nie jest obrazem. Obrazy nośny, ze znakiem i po ataku oraz mapa osadzenia pozostają. W miejsce znaku odzyskanego i wzorcowego występuje **panel podpisu**: skrót oczekiwany i odczytany szesnastkowo (różniące się cyfry wyróżnione), `HD/L`, `τ_L`, werdykt „podpis potwierdzony”, „odczyt dokładny”, BER kanału przed głosowaniem i liczba remisów. Szczegóły widoków trafiają do `gui.md` w etapie `D1.4`.
+* **Profil analizy podpisu (bez podglądu obrazów znaku):** sesja w trybie `signature` nie pokazuje znaku jako obrazu w żadnym widoku ani w raporcie PDF, bo nośnik powtórzonego skrótu nie jest obrazem. Obrazy nośny, ze znakiem i po ataku oraz mapa osadzenia pozostają. W miejsce znaku odzyskanego i wzorcowego występuje **panel podpisu**: skrót oczekiwany i odczytany szesnastkowo (różniące się cyfry wyróżnione), `HD/L`, `τ_L`, werdykt „podpis potwierdzony”, „odczyt dokładny”, BER kanału przed głosowaniem i liczba remisów. Szczegóły widoków trafiają do `gui.md` w etapie `17.4`.
   * `Osadzanie` i kolumna 2 `Lab`: trzeci tryb ładunku „Podpis tekstowy (SHA3)” z polem tekstu, wyborem `L` i podglądem tekstowym (skrót, `r`, `τ_L`, `P_fa`) zamiast podglądu logo. Tryb jest dostępny we wszystkich planach `Lab`; w planie FPR oznacza fałszywą weryfikację na obrazach nieznakowanych.
   * `Ekstrakcja`: panel podpisu w wynikach sesji oraz weryfikacja pliku własnego (tekst deklarowany i `L`). `Lab`: piąta kolumna siatki kombinacji „Podpis odczytany” zamiast „Znak odzyskany”.
   * `Analiza`: widok „Weryfikacja podpisu” (domyślny dla sesji podpisu; kafelek „Znaki odzyskane” nie występuje) z kafelkami:
@@ -109,7 +110,7 @@ weryfikacja: HD(s, s') ≤ τ_L  (P_fa ≤ α = 0,1%)      odczyt dokładny (wia
 ### D4. Opracowanie ataku adwersarialnego (trening i integracja w `attack_mgr`)
 `core/` i `plugins/` służą jako wyrocznia w pętli trenującej sieć generującą atak adwersarialny, a wyuczony model jest integrowany jako atak `dl_adv` w `core/attack_mgr.py` (`01_PROJECT_ASSUMPTIONS.md` §4.3). W czasie ataku generator nie zna wtyczki ani klucza: jeden przebieg w przód dla wszystkich metod, bez odpytywania ekstraktora (atak zamortyzowany – Poursaeed i in. 2018, GAP; sieć atakująca blokowe znaki wielobitowe ze stratą ataku i treści – Nam i in. 2021, WAN).
 
-Projekt rekomendowany po przeglądzie literatury (2026-11-26; uzasadnienie i źródła: `logs/dev_journal.md`); ścieżkę i hiperparametry zatwierdza użytkownik w `D4.1`:
+Projekt rekomendowany po przeglądzie literatury (2026-11-26; uzasadnienie i źródła: `logs/dev_journal.md`); ścieżkę i hiperparametry zatwierdza użytkownik w `14.3`:
 
 ```text
 Y_w (luminancja obrazu ze znakiem), eps -> Generator G (residual U-Net) -> delta_Y = eps * tanh(G)
@@ -127,15 +128,15 @@ Y_a = round_STE(clip(Y_w + delta_Y, 0, 255))
 * **Skład wyroczni:** w pętli gradientowej DWT, DWT-DCT, DWT-SVD i DCT-STDM; LSB i DCT (Chang) tylko w ewaluacji (kruche), `HiDDeN` tylko jako cel transferu (raportowany osobno).
 * **Miary różniczkowalne:** `BER~_k = mean_i σ(−s_i·z_i / T)` – oczekiwany BER przy miękkiej decyzji (`s_i = 2w_i − 1`, temperatura `T`); `NCC~_k` – korelacja Pearsona ładunku `w` z marginesami `z` (bez nasycenia sigmoidy). Cel to BER = 0,5 i NCC = 0 (odczyt losowy), nie BER = 1: odczyt odwrócony zdradza obecność znaku (detektor dwustronny – Jiang i in. 2023). Twarde BER i NCC liczy wyłącznie ewaluacja prawdziwymi wtyczkami i `core.metrics`.
 * **Budżet perturbacji:** ε w poziomach jasności (skala 0–255), ε_train ∈ {2, 4, 6, 8} (siatka WAVES 2/255–8/255) podawane generatorowi jako stały kanał wejściowy; ograniczenie $L_\infty$ wymusza `tanh`, a nie strata (ε = 4 gwarantuje PSNR ≥ 36,1 dB). Jednakowe δ_Y dodane do R, G i B zmienia wyłącznie Y (Cb i Cr bez zmian, obraz szary pozostaje szary).
-* **Klucze i dane:** losowe ładunki profilu A i losowe `seed` wtyczek różne od 42 (ewaluacja z 42 = atak bez znajomości klucza, zasada Kerckhoffsa); zbiór treningowy i walidacyjny rozłączny ze zbiorem `E.3` (`01_PROJECT_ASSUMPTIONS.md` §4.5).
+* **Klucze i dane:** losowe ładunki profilu A i losowe `seed` wtyczek różne od 42 (ewaluacja z 42 = atak bez znajomości klucza, zasada Kerckhoffsa); zbiór treningowy i walidacyjny rozłączny ze zbiorem `19.1` (`01_PROJECT_ASSUMPTIONS.md` §4.5).
 * **Ocena:** przewaga adwersarialna ΔBER względem `gaussian_noise` o równym `attack_psnr` (z 95% CI po obrazach) oraz transfer na wtyczki spoza wyroczni; brak przewagi to dopuszczalny, opisany wynik negatywny.
 
-Etapy realizacji (`audyt_poprawki.md` §D4):
-1. **Decyzje (`D4.1`):** zatwierdzenie ścieżki (rekomendowane odpowiedniki analityczne; rezerwowo dekodery uczone; odrzucone: transfer z dekodera `HiDDeN`, optymalizacja bezgradientowa wymagająca wtyczki w czasie ataku, PGD optymalizowane per obraz), składu wyroczni, kluczy, architektury, straty i podziału danych – przed kodowaniem.
-2. **Odpowiedniki ekstraktorów (`D4.2`):** `training/surrogate_extractors.py` z testem zgodności bitów.
-3. **Środowisko treningowe (`D4.3`):** `training/adversarial_env.py` – osadzanie prawdziwymi wtyczkami w RAM jednego procesu (procesy robocze `DataLoader`), bez zapisu do `workspace/`; ewaluacja `plugin.extract()` i `core.metrics`; zapis stanu i wznawianie, opcjonalnie `torch.amp`; klasa generatora w `core/dl_attacks.py`.
-4. **Trening i kalibracja (`D4.4`):** dobór $\lambda_1, \lambda_2, \lambda_3$ i ε_train, ocena przewagi i transferu, zapis finalnych wag z metadanymi i sumą SHA-256.
-5. **Integracja z silnikiem (`D4.5`):** rejestracja ataku `dl_adv` w `core/attack_mgr.py` (leniwy import `torch`, jednorazowe ładowanie wag `weights_only=True`, inferencja na GPU, jeśli dostępne (inaczej na CPU) w `torch.no_grad()`, parametr `epsilon` w `PARAM_RANGES` i `PARAM_INFO`, walidacja metadanych, czytelny błąd przy braku wag). Pozostałe moduły `core/` nie wymagają logiki treningowej.
+Etapy realizacji (`audyt_poprawki.md` §14):
+1. **Decyzje (`14.3`):** zatwierdzenie ścieżki (rekomendowane odpowiedniki analityczne; rezerwowo dekodery uczone; odrzucone: transfer z dekodera `HiDDeN`, optymalizacja bezgradientowa wymagająca wtyczki w czasie ataku, PGD optymalizowane per obraz), składu wyroczni, kluczy, architektury, straty i podziału danych – przed kodowaniem.
+2. **Odpowiedniki ekstraktorów (`14.4`):** `training/surrogate_extractors.py` z testem zgodności bitów.
+3. **Środowisko treningowe (`14.5`):** `training/adversarial_env.py` – osadzanie prawdziwymi wtyczkami w RAM jednego procesu (procesy robocze `DataLoader`), bez zapisu do `workspace/`; ewaluacja `plugin.extract()` i `core.metrics`; zapis stanu i wznawianie, opcjonalnie `torch.amp`; klasa generatora w `core/dl_attacks.py`.
+4. **Trening i kalibracja (`14.6`):** dobór $\lambda_1, \lambda_2, \lambda_3$ i ε_train, ocena przewagi i transferu, zapis finalnych wag z metadanymi i sumą SHA-256.
+5. **Integracja z silnikiem (`14.7`):** rejestracja ataku `dl_adv` w `core/attack_mgr.py` (leniwy import `torch`, jednorazowe ładowanie wag `weights_only=True`, inferencja na GPU, jeśli dostępne (inaczej na CPU) w `torch.no_grad()`, parametr `epsilon` w `PARAM_RANGES` i `PARAM_INFO`, walidacja metadanych, czytelny błąd przy braku wag). Pozostałe moduły `core/` nie wymagają logiki treningowej.
 ---
 
 ## 3. Kontekstowość Modyfikacji

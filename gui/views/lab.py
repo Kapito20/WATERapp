@@ -10,7 +10,7 @@ bieżącej sesji.
 """
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,8 +25,15 @@ from gui import views as ui
 VIEW_KEY: str = "lab"
 PANEL_KEY: str = "lab-panel"
 PREVIEW_IMAGE_KEY: str = "lab-preview-image"
-FPR_BENCHMARK_KEY: str = "lab-fpr-benchmark"
+PREVIEW_PLUGIN_KEY: str = "lab-preview-plugin"
+PREVIEW_ATTACK_KEY: str = "lab-preview-attack"
+ALL_OPTION: str = "Wszystkie"
+FPR_BENCHMARK_KEY: str = ui.CONFIG_FPR_BENCHMARK_KEY
 FPR_RANDOM_SWITCH_KEY: str = "lab-fpr-switch-random"
+PRESET_LOAD_SELECT_KEY: str = "lab-preset-load-select"
+PRESET_NOTICE_KEY: str = "lab-preset-notice"
+PRESET_WARNINGS_KEY: str = "lab-preset-warnings"
+PRESET_ERROR_KEY: str = "lab-preset-error"
 NO_ATTACK_PLACEHOLDER: str = f"Bez ataku (wariant {metrics.NO_ATTACK})"
 ANALYSIS_PAGE: str = "views/analysis.py"
 SESSION_QUERY: str = "session"
@@ -35,12 +42,16 @@ PLAN_OPEN: str = "1"
 CONFIGURATION_COLUMNS: int = 3
 FPR_NON_BLIND_MIN_IMAGES: int = 2
 
-PLAN_SINGLE: str = "Analiza pojedyncza"
-PLAN_COMPARE: str = "Porównanie algorytmów"
-PLAN_ATTACK_SWEEP: str = "Odporność w funkcji parametru ataku"
-PLAN_PLUGIN_SWEEP: str = "Kompromis parametr wtyczki – jakość"
-PLAN_FPR: str = "Analiza FPR (obrazy nieznakowane)"
+PLAN_SINGLE: str = ui.PLAN_SINGLE
+PLAN_COMPARE: str = ui.PLAN_COMPARE
+PLAN_ATTACK_SWEEP: str = ui.PLAN_ATTACK_SWEEP
+PLAN_PLUGIN_SWEEP: str = ui.PLAN_PLUGIN_SWEEP
+PLAN_FPR: str = ui.PLAN_FPR
+PLAN_PRESET: str = ui.PLAN_PRESET
 PLANS: tuple[str, ...] = (PLAN_SINGLE, PLAN_COMPARE, PLAN_ATTACK_SWEEP, PLAN_PLUGIN_SWEEP, PLAN_FPR)
+PLAN_OPTIONS: tuple[str, ...] = (*PLANS, PLAN_PRESET)
+PRESET_PLAN_TO_LABEL: Mapping[str, str] = ui.PRESET_PLAN_TO_LABEL
+LABEL_TO_PRESET_PLAN: Mapping[str, str] = ui.LABEL_TO_PRESET_PLAN
 PLAN_DESCRIPTIONS: Mapping[str, str] = {
     PLAN_SINGLE: (
         "Jeden obraz nośny, algorytmy z listy i lista ataków w jednym przebiegu embed → attack → extract z oceną: "
@@ -65,6 +76,11 @@ PLAN_DESCRIPTIONS: Mapping[str, str] = {
         "Odczyt ładunku każdym algorytmem z listy z nieznakowanych obrazów folderu (bez osadzania i ataków): "
         "fałszywe alarmy BER ≤ τ, krzywa FPR(τ) i referencja dwumianowa w fpr_results.csv. Przełącznik dołącza "
         "benchmark z listą ataków na tych samych obrazach – zestawienie TPR@FPR."
+    ),
+    PLAN_PRESET: (
+        "Wybierz zapisany preset analizy z workspace/presets/ i wczytaj go jednym kliknięciem – po załadowaniu "
+        "widok automatycznie przełączy się do panelu odpowiedniego planu. Zapis i usuwanie presetów znajdziesz "
+        "w zakładce Sesja."
     ),
 }
 PLAN_HELP: str = (
@@ -208,26 +224,34 @@ def _has_session_results(session: Path) -> bool:
 
 
 def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisRequest | None:
-    """Kreator 3-kolumnowy (Wariant 2B) z egzekwowanym kontraktem aktywnego planu.
+    """Kreator 3-kolumnowy (Wariant 2B) z szóstą opcją „Wczytaj preset” w pasku planów i kontraktami planów.
 
-    Pod wierszem 3 kolumn leżą rozdzielone siatki kafelków z nagłówkami i licznikami: najpierw siatka
-    algorytmów (``plugin_queue_tiles``, zakres aktywny wyłącznie w Planie 4), poniżej siatka ataków
-    (``cascade_grid``, ukryta w trybie samego FPR, zakres aktywny wyłącznie w Planie 3).
+    Wybranie opcji „Wczytaj preset” pokazuje kompaktowy wybór presetu z ``workspace/presets/``; po kliknięciu
+    „Wczytaj preset” konfiguracja trafia do stanu, a pasek planów automatycznie przełącza się do docelowego
+    planu analizy. Zapis i usuwanie presetów realizuje zakładka Sesja.
 
     Returns:
         Żądanie analizy po kliknięciu przycisku akcji (przycisk zwija panel), inaczej ``None``.
     """
-    plan = ui.plan_control(PLANS, PLAN_DESCRIPTIONS, PLAN_HELP)
+    _show_preset_feedback()
+    plan = ui.plan_control(PLAN_OPTIONS, PLAN_DESCRIPTIONS, PLAN_HELP)
+    if plan == PLAN_PRESET:
+        _render_preset_loader(plugins)
+        return None
     contract = PLAN_CONTRACTS[plan]
-    with_attacks = not contract.is_fpr or st.toggle(
-        "Dołącz benchmark z listą ataków (TPR@FPR)",
-        key=FPR_BENCHMARK_KEY,
-        help=(
-            "Wyłączony: wyłącznie odczyt z nieznakowanych obrazów (engine.evaluate_fpr, CLI fpr; lista ataków nieużywana). "
-            "Włączony: osadzenie, lista ataków i ekstrakcja, a potem plan FPR na tych samych nośnikach "
-            "(engine.benchmark z fpr=True, CLI benchmark --fpr)."
-        ),
-    )
+    if contract.is_fpr:
+        ui._seed(FPR_BENCHMARK_KEY, False)
+        with_attacks = st.toggle(
+            "Dołącz benchmark z listą ataków (TPR@FPR)",
+            key=FPR_BENCHMARK_KEY,
+            help=(
+                "Wyłączony: wyłącznie odczyt z nieznakowanych obrazów (engine.evaluate_fpr, CLI fpr; lista ataków nieużywana). "
+                "Włączony: osadzenie, lista ataków i ekstrakcja, a potem plan FPR na tych samych nośnikach "
+                "(engine.benchmark z fpr=True, CLI benchmark --fpr)."
+            ),
+        )
+    else:
+        with_attacks = True
     source_column, payload_column, methods_column = st.columns(CONFIGURATION_COLUMNS)
     with source_column, ui.tile(ui.TILE_INPUT, "lab-step-source", fill_row=True):
         source = _render_source_step(plan)
@@ -314,6 +338,87 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
     if not clicked or engine_source is None:
         return None
     return AnalysisRequest(plan, engine_source, config, with_attacks)
+
+
+def _show_preset_feedback() -> None:
+    notice = st.session_state.pop(PRESET_NOTICE_KEY, None)
+    if notice:
+        st.success(notice)
+    error = st.session_state.pop(PRESET_ERROR_KEY, None)
+    if error:
+        st.error(error)
+    for warning in st.session_state.pop(PRESET_WARNINGS_KEY, []):
+        st.warning(warning)
+
+
+def _render_preset_loader(plugins: Mapping[str, engine.PluginInfo]) -> None:
+    """Szósta opcja paska planów: wybór presetu z ``workspace/presets/`` i załadowanie do panelu jego planu."""
+    presets = storage_mgr.list_presets()
+    with ui.tile(ui.TILE_INPUT, "lab-preset-load"):
+        st.markdown("**Wczytaj preset z workspace/presets/**")
+        if not presets:
+            st.info("Brak presetów w workspace/presets/. Zapisz konfigurację jako preset w zakładce Sesja.")
+            return
+        if st.session_state.get(PRESET_LOAD_SELECT_KEY) not in presets:
+            st.session_state[PRESET_LOAD_SELECT_KEY] = presets[0]
+        selected = st.selectbox(
+            "Preset analizy",
+            presets,
+            key=PRESET_LOAD_SELECT_KEY,
+            help="Po kliknięciu „Wczytaj preset” konfiguracja zostanie załadowana i otworzy się panel docelowego planu.",
+        )
+        try:
+            preview = storage_mgr.load_preset(selected)
+        except ValueError as error:
+            st.error(f"Uszkodzony preset `{selected}`: {ui.plain_text(str(error))}")
+            return
+        if preview["description"]:
+            st.caption(preview["description"])
+        plan_label = PRESET_PLAN_TO_LABEL.get(preview["plan"], preview["plan"])
+        attacks_text = f"ataki: {len(preview['attacks'])}" if preview["with_attacks"] else "bez ataków"
+        ui.badge_row(
+            [
+                (plan_label, "blue"),
+                (f"profil {preview['profile']}", "gray"),
+                (preview["source"], "gray"),
+                (f"algorytmy: {len(preview['plugins'])}", "gray"),
+                (attacks_text, "gray"),
+            ]
+        )
+        st.button(
+            "Wczytaj preset",
+            key="lab-preset-load-button",
+            type="primary",
+            width="stretch",
+            on_click=_apply_selected_preset,
+            args=(plugins,),
+        )
+
+
+def _apply_selected_preset(plugins: Mapping[str, engine.PluginInfo]) -> None:
+    """Funkcja zwrotna przycisku „Wczytaj preset”: wpisuje konfigurację i przełącza na docelowy plan analizy."""
+    name = st.session_state.get(PRESET_LOAD_SELECT_KEY)
+    if not name:
+        return
+    try:
+        preset = storage_mgr.load_preset(str(name))
+    except (FileNotFoundError, ValueError) as error:
+        st.session_state[PRESET_ERROR_KEY] = f"{type(error).__name__}: {ui.plain_text(str(error))}"
+        return
+    plan_label = PRESET_PLAN_TO_LABEL[preset["plan"]]
+    contract = PLAN_CONTRACTS[plan_label]
+    if contract.is_fpr:
+        ui._set_config_key(FPR_BENCHMARK_KEY, bool(preset["with_attacks"]))
+    warnings = ui.apply_preset_to_state(
+        preset,
+        plugins,
+        plan_label=plan_label,
+        uses_folder=contract.uses_folder,
+        allow_plugin_ranges=contract.allow_plugin_ranges,
+        allow_attack_ranges=contract.allow_attack_ranges,
+    )
+    st.session_state[PRESET_NOTICE_KEY] = f"Wczytano preset `{name}` – przełączono na plan „{plan_label}”."
+    st.session_state[PRESET_WARNINGS_KEY] = warnings
 
 
 def _switch_to_fpr_random() -> None:
@@ -777,14 +882,47 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
             st.info(_empty_grid_text())
             return
         ui.session_caption(manifest)
-        image_name = ui.preview_image_name(manifest, key=PREVIEW_IMAGE_KEY)
-        rows = results[results["image"] == image_name].to_dict(orient="records")
+        with st.container(horizontal=True):
+            image_name = ui.preview_image_name(manifest, key=PREVIEW_IMAGE_KEY)
+            image_rows = results[results["image"] == image_name]
+            plugin_key = _preview_filter(
+                "Algorytm do podglądu", PREVIEW_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
+            )
+            attack_key = _preview_filter(
+                "Atak do podglądu",
+                PREVIEW_ATTACK_KEY,
+                report_mgr.ordered_attacks(image_rows["attack"]),
+                _attack_option_label,
+            )
         cover = ui.cover_file(image_name)
-        embedded_files = dict.fromkeys(ui.row_embedded_file(row) for row in rows)
+        embedded_files = dict.fromkeys(ui.row_embedded_file(row) for row in image_rows.to_dict(orient="records"))
         shared_zmax = _shared_scale_max(ui.cached_difference_map(cover, embedded) for embedded in embedded_files)
+        shown_rows = image_rows[_filter_mask(image_rows["plugin"], plugin_key) & _filter_mask(image_rows["attack"], attack_key)]
+        if shown_rows.empty:
+            st.info("Brak kombinacji wybranego algorytmu i ataku dla tego obrazu.")
         with ui.input_errors():
-            for row in rows:
+            for row in shown_rows.to_dict(orient="records"):
                 _render_combination(row, cover, shared_zmax)
+
+
+def _preview_filter(label: str, key: str, values: Sequence[str], format_value: Callable[[str], str]) -> str:
+    """Filtr macierzy: ``ALL_OPTION`` albo jedna wartość kolumny; lista wyboru tylko przy co najmniej dwóch wartościach."""
+    if len(values) < 2:
+        return ALL_OPTION
+    options = [ALL_OPTION, *values]
+    if st.session_state.get(key) not in options:
+        st.session_state.pop(key, None)
+    return st.selectbox(
+        label, options, key=key, format_func=lambda option: option if option == ALL_OPTION else format_value(option)
+    )
+
+
+def _filter_mask(column: pd.Series, selected: str) -> pd.Series:
+    return column.notna() if selected == ALL_OPTION else column == selected
+
+
+def _attack_option_label(attack: str) -> str:
+    return attack.replace(storage_mgr.CASCADE_SEPARATOR, ui.CASCADE_DISPLAY_SEPARATOR)
 
 
 def _empty_grid_text() -> str:

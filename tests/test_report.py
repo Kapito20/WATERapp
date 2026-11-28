@@ -1654,6 +1654,53 @@ def test_default_range_windows_live_validation_and_lab_three_columns() -> None:
     assert len(ui.range_missing(bad_choice)) == 1
 
 
+def test_lab_stage_grid_plugin_and_attack_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit as st
+
+    lab_module = _load_lab_module("lab_plugin_filter_test")
+    state: dict[str, Any] = {}
+    shown: list[list[str]] = []
+
+    def fake_selectbox(label: str, options: Sequence[str], *, key: str, format_func: Any) -> str:
+        shown.append([format_func(option) for option in options])
+        return state.get(key, options[0])
+
+    monkeypatch.setattr(st, "session_state", state)
+    monkeypatch.setattr(st, "selectbox", fake_selectbox)
+
+    all_option = lab_module.ALL_OPTION
+    plugin_key = lab_module.PREVIEW_PLUGIN_KEY
+    attack_key = lab_module.PREVIEW_ATTACK_KEY
+
+    def preview(key: str, values: Sequence[str]) -> str:
+        return lab_module._preview_filter("Filtr", key, values, str.upper)
+
+    assert preview(plugin_key, ["lsb"]) == all_option
+    assert shown == []
+
+    keys = ["lsb", "dct"]
+    assert preview(plugin_key, keys) == all_option
+    assert shown[-1] == [all_option, "LSB", "DCT"]
+
+    state[plugin_key] = "dct"
+    assert preview(plugin_key, keys) == "dct"
+
+    state[plugin_key] = "dwt_svd"
+    assert preview(plugin_key, keys) == all_option
+    assert plugin_key not in state
+
+    rows = pd.DataFrame({"plugin": ["lsb", "lsb", "dct", "dct"], "attack": ["none", "jpeg", "none", "jpeg+median"]})
+    state[plugin_key] = "dct"
+    state[attack_key] = "jpeg+median"
+    selected_attack = preview(attack_key, report_mgr.ordered_attacks(rows["attack"]))
+    mask = lab_module._filter_mask(rows["plugin"], preview(plugin_key, keys)) & lab_module._filter_mask(
+        rows["attack"], selected_attack
+    )
+    assert rows[mask].index.tolist() == [3]
+    assert lab_module._filter_mask(rows["attack"], all_option).all()
+    assert lab_module._attack_option_label("jpeg+median") == "jpeg + median"
+
+
 def _load_lab_module(name: str = "lab_g3_test") -> Any:
     """Wczytuje moduł ``gui/views/lab.py`` bez wywołania końcowego ``render()`` (testy jednostkowe reguł)."""
     import ast
@@ -2266,7 +2313,7 @@ def test_g5_pdf_hygiene_no_loess_no_md_no_rdylgn_and_single_plugin_layout(
 
     monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
 
-    # 3. Regresja z pkt 10.3: sesja z 1 wtyczką i 14 wariantami ataków bez ostrzeżeń constrained_layout ani glifów.
+    # 3. Regresja z pkt 14.8: sesja z 1 wtyczką i 14 wariantami ataków bez ostrzeżeń constrained_layout ani glifów.
     single_session = tmp_path / "single_plugin_14"
     _write_manifest(single_session, list(IMAGES))
     attacks_14 = [

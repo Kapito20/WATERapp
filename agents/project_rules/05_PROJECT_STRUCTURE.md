@@ -15,6 +15,11 @@ WATERapp/
 ├── test.py                      # Narzędzie deweloperskie: kontrakt pojedynczej wtyczki (nie jest źródłem wyników)
 ├── test_plugin.py               # Pełna weryfikacja nowej wtyczki: skan statyczny, rejestr, test.py, potok silnika; bramka wczytania (plugin.md §7)
 ├── README.md                    # Opis projektu i instrukcja uruchomienia
+├── deployment.py                # Budowa wydań w katalogu nadrzędnym: WMBench (wersja czysta) i WATERapp_SDK (zadanie 16.1)
+│
+├── deploy/                      # README wydań, kopiowane przez deployment.py jako README.md
+│   ├── README_WMBench.md
+│   └── README_SDK.md
 │
 ├── src/                         # Domyślne pliki testowe dla test.py
 │   ├── example.png              # Domyślny obraz nośny (kalibracja siły wtyczek)
@@ -27,9 +32,9 @@ WATERapp/
 ├── agents/
 │   ├── project_rules/           # Dokumentacja: 01, 02, 03, 05, projekt.md, plugin.md, aplikacja.md
 │   ├── prompts/
-│   │   ├── instrukcje.md        # Cele wymierne i nadrzędna lista zadań z promptami (cele 1–14, D1–D4, E)
-│   │   ├── audyt_poprawki.md    # Szczegółowe etapy realizacji poprawek poaudytowych (cele 9–14, D4, E.1–E.3)
-│   │   ├── poprawki_gui.md      # Zamknięty plan poprawek GUI, kreatora Lab, wizualizacji, PDF i presetów (etapy G.1–G.6)
+│   │   ├── instrukcje.md        # Cele wymierne i nadrzędna lista zadań z promptami (cele 1–20)
+│   │   ├── audyt_poprawki.md    # Szczegółowe etapy realizacji poprawek poaudytowych (cele 9, 11, 13, 14, 16, 17, 19, 20)
+│   │   ├── poprawki_gui.md      # Etapy celów GUI 7, 8, 10, 12, 15, 18 (GUI, wizualizacje, PDF, presety)
 │   │   └── gui.md               # Przewodnik stylu GUI (7 zakładek, komponenty, scenariusze analizy)
 │   ├── tool/                    # Narzędzia agenta ograniczające zużycie tokenów (CLAUDE.md §2)
 │   │   ├── doc_section.py       # Wybrane sekcje dokumentu zamiast całego pliku
@@ -42,12 +47,12 @@ WATERapp/
 │   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), evaluate_fpr(), wykrywanie i zarządzanie wtyczkami
 │   ├── image_mgr.py             # Wczytanie, reguła 512x512 (kadr / powiększenie), pomost RGB <-> YCbCr, zapis PNG
 │   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
-│   ├── attack_mgr.py            # 8 ataków klasycznych, 2 ataki DL (cel 10 / D4) i kaskada
+│   ├── attack_mgr.py            # 8 ataków klasycznych, 2 ataki DL (cel 14 / D4) i kaskada
 │   ├── dl_attacks.py            # Ataki DL: kodek bmshj2018-factorized (dl_regen), generator dl_adv (D4); torch, import leniwy z attack_mgr
 │   ├── metrics.py               # PSNR, SSIM, BER, NCC, FPR (cel 9), progi robocze, raport zbiorczy
 │   ├── report_mgr.py            # Scenariusze analizy wyników (gui.md §8) i raport PDF sesji
-│   ├── storage_mgr.py           # Sloty sesji current/, previous/, saved/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
-│   └── checkpoints/             # Wagi ataków DL: bmshj2018-factorized-prior-<q>-<hash>.pth.tar (CompressAI, pobierane, poza git; SHA-256 w dl_attacks.py), dl_adv_generator.pt (D4.4, wagi własne z metadanymi, w git; SHA-256 w dl_attacks.py)
+│   ├── storage_mgr.py           # Sloty sesji current/, previous/, saved/; presety presets/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
+│   └── checkpoints/             # Wagi ataków DL: bmshj2018-factorized-prior-<q>-<hash>.pth.tar (CompressAI, pobierane, poza git; SHA-256 w dl_attacks.py), dl_adv_generator.pt (14.6, wagi własne z metadanymi, w git; SHA-256 w dl_attacks.py)
 │
 ├── plugins/                     # WTYCZKI
 │   ├── base_plugin.py           # Kontrakt abstrakcyjny embed() / extract()
@@ -68,7 +73,7 @@ WATERapp/
 │   └── adversarial_env.py       # D4: trening generatora dl_adv (osadzanie wtyczkami w RAM, walidacja plugin.extract(), checkpoint, --resume, ocena checkpointu --evaluate)
 │
 ├── cli/
-│   └── cli_app.py               # Komendy: plugins, embed, attack, extract, run, benchmark, report, session
+│   └── cli_app.py               # Komendy: plugins, embed, attack, extract, run, benchmark, fpr, report, import, logo, session, preset
 │
 ├── gui/
 │   ├── app.py                   # Nawigacja 7 zakładek, znacznik sesji, okno Pomoc
@@ -81,9 +86,9 @@ WATERapp/
 │       ├── embedding.py         # Zakładka Osadzanie: etap embed
 │       ├── attack.py            # Zakładka Atak: etap attack i ataki na pliku własnym
 │       ├── extraction.py        # Zakładka Ekstrakcja: etap extract + metryki
-│       ├── lab.py               # Zakładka Lab: planer analiz (analiza pojedyncza, badanie statystyczne, FPR)
+│       ├── lab.py               # Zakładka Lab: planer analiz (analiza pojedyncza, badanie statystyczne, FPR) i presety workspace/presets/
 │       ├── analysis.py          # Zakładka Analiza: podgląd wyników sesji, raport zbiorczy i wykresy
-│       └── session.py           # Zakładka Sesja: sloty sesji (stan, zapis, przywracanie, eksport, usuwanie, czyszczenie)
+│       └── session.py           # Zakładka Sesja: sloty sesji (stan, zapis, przywracanie, eksport, usuwanie, czyszczenie) oraz zapis i usuwanie presetów
 │
 ├── workspace/                   # STAN APLIKACJI (opis: 02_ARCHITECTURE.md §3)
 │   ├── datasets/                # Zbiory obrazów nośnych: classic/, <nazwa>/
@@ -93,13 +98,14 @@ WATERapp/
 │   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
 │   ├── previous/                # Jedna poprzednia sesja (przeniesiona automatycznie przy nowej analizie)
 │   ├── saved/                   # Zapisane sesje: saved/<nazwa>/
+│   ├── presets/                 # Presety analizy (pliki <nazwa>.json, śledzone startowe presety badawcze)
 │   └── logs/
 │       └── app_errors.jsonl     # Błędy silnika i wtyczek (jeden obiekt JSON na linię)
 │
 ├── logs/
 │   └── dev_journal.md           # Dziennik: [Data] [Moduł] Zadanie | Problem lub decyzja | Rozwiązanie lub uzasadnienie
 │
-├── docs/                        # Dokumentacja: opisy zastosowanych algorytmów (teoria, pseudokod, decyzje, ocena), Dodatek D3 (d3_HiDDeN.md) i dokumentacja końcowa (dokumentacja.md, zadanie E.2)
+├── docs/                        # Dokumentacja: opisy zastosowanych algorytmów (teoria, pseudokod, decyzje, ocena), Dodatek D3 (d3_HiDDeN.md) i dokumentacja końcowa (dokumentacja.md, zadanie 19.3)
 │
 └── tests/                       # Pytest
     ├── test_core.py             # image_mgr, payload_mgr, attack_mgr, test integracyjny silnika, wtyczki użytkownika

@@ -1,10 +1,11 @@
-"""Sesja robocza na dysku: sloty ``current/``, ``previous/``, ``saved/``, import plików, ``app_errors.jsonl``.
+"""Sesja robocza na dysku: sloty ``current/``, ``previous/``, ``saved/``, presety ``presets/``, import plików, ``app_errors.jsonl``.
 
 Stan aplikacji to wyłącznie pliki w katalogu
 ``workspace/``; każda funkcja przyjmuje jego ścieżkę jako argument ``workspace``
 (domyślnie ``workspace/`` w korzeniu repozytorium), co pozwala uruchamiać testy
 w katalogu tymczasowym. Sloty sesji: ``current`` (bieżąca), ``previous`` (jedna
-poprzednia, przenoszona przy nowej analizie) i nazwy sesji zapisanych w ``saved/``.
+poprzednia, przenoszona przy nowej analizie) i nazwy sesji zapisanych w ``saved/``;
+presety konfiguracji analizy są plikami ``<nazwa>.json`` w ``presets/``.
 """
 
 import csv
@@ -44,7 +45,7 @@ from core.image_mgr import (
     to_cover,
 )
 from core.metrics import NO_ATTACK
-from core.payload_mgr import BinaryLogo, PayloadProfile, binarize_logo, load_logo_rgb
+from core.payload_mgr import PROFILES, BinaryLogo, PayloadProfile, binarize_logo, load_logo_rgb
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
@@ -52,12 +53,28 @@ WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
 CURRENT_DIR_NAME: str = "current"
 PREVIOUS_DIR_NAME: str = "previous"
 SAVED_DIR_NAME: str = "saved"
+PRESETS_DIR_NAME: str = "presets"
 UPLOADS_DIR_NAME: str = "uploads"
 PAYLOADS_DIR_NAME: str = "payloads"
 PLUGINS_DIR_NAME: str = "plugins"
 LOGS_DIR_NAME: str = "logs"
 PLACEHOLDER_NAME: str = ".gitkeep"
+PRESET_SUFFIX: str = ".json"
 RESERVED_SESSION_NAMES: frozenset[str] = frozenset({CURRENT_DIR_NAME, PREVIOUS_DIR_NAME})
+PRESET_PLANS: tuple[str, ...] = ("single", "compare", "attack_sweep", "plugin_sweep", "fpr")
+"""Dozwolone identyfikatory planów analizy w plikach presetów ``workspace/presets/<nazwa>.json``."""
+PRESET_PAYLOAD_MODES: tuple[str, ...] = ("logo", "random")
+PRESET_REQUIRED_KEYS: tuple[str, ...] = (
+    "name",
+    "description",
+    "plan",
+    "source",
+    "profile",
+    "payload",
+    "plugins",
+    "attacks",
+    "with_attacks",
+)
 ARCHIVE_SUFFIX: str = ".zip"
 SWAP_DIR_PREFIX: str = ".swap-"
 IMPORT_STAGING_PREFIX: str = ".import-"
@@ -261,6 +278,11 @@ def payloads_dir(workspace: Path = WORKSPACE_DIR) -> Path:
 def plugins_dir(workspace: Path = WORKSPACE_DIR) -> Path:
     """Katalog wtyczek użytkownika ``workspace/plugins/``."""
     return Path(workspace) / PLUGINS_DIR_NAME
+
+
+def presets_dir(workspace: Path = WORKSPACE_DIR) -> Path:
+    """Katalog presetów analizy ``workspace/presets/``."""
+    return Path(workspace) / PRESETS_DIR_NAME
 
 
 def session_slot_dir(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
@@ -881,6 +903,211 @@ def delete_saved_session(name: str, workspace: Path = WORKSPACE_DIR) -> None:
     if not target.is_dir():
         raise FileNotFoundError(f"Zapisana sesja {name!r} nie istnieje.")
     shutil.rmtree(target)
+
+
+def preset_path(name: str, workspace: Path = WORKSPACE_DIR) -> Path:
+    """Ścieżka pliku presetu ``presets/<name>.json``.
+
+    Raises:
+        ValueError: Nazwa jest pusta, zaczyna się od kropki, zawiera znaki spoza ``[A-Za-z0-9_.-]``
+            albo jest zastrzeżoną nazwą slotu (``current``, ``previous``).
+    """
+    if not _SESSION_NAME_PATTERN.fullmatch(name):
+        raise ValueError(
+            f"Nazwa presetu {name!r} jest niedozwolona: litery, cyfry, '_', '.', '-'; pierwszy znak to litera lub cyfra."
+        )
+    if name in RESERVED_SESSION_NAMES:
+        raise ValueError(f"Nazwa presetu {name!r} jest zastrzeżona dla slotu sesji ({sorted(RESERVED_SESSION_NAMES)}).")
+    return presets_dir(workspace) / f"{name}{PRESET_SUFFIX}"
+
+
+def validate_preset(payload: Mapping[str, Any], *, expected_name: str | None = None) -> dict[str, Any]:
+    """Waliduje i normalizuje słownik presetu analizy ``workspace/presets/<nazwa>.json``.
+
+    Wymagane pola: ``name``, ``description``, ``plan``, ``source``, ``profile``, ``payload``
+    (``mode``, ``seed``, ``logo``), ``plugins`` (lista ``{"plugin": ..., "params": {...}}``),
+    ``attacks`` (lista kaskad ``[{"name": ..., "params": {...}}, ...]``) oraz ``with_attacks``.
+
+    Raises:
+        ValueError: Brak wymaganego pola, niepoprawna nazwa, plan, profil lub struktura wpisu.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValueError("Preset musi być obiektem JSON.")
+    missing = [key for key in PRESET_REQUIRED_KEYS if key not in payload]
+    if missing:
+        raise ValueError(f"Preset nie zawiera wymaganych pól: {missing}.")
+    name = payload["name"]
+    if not isinstance(name, str) or not _SESSION_NAME_PATTERN.fullmatch(name) or name in RESERVED_SESSION_NAMES:
+        raise ValueError(f"Niepoprawna nazwa presetu w polu 'name': {name!r}.")
+    if expected_name is not None and name != expected_name:
+        raise ValueError(f"Pole 'name' presetu ({name!r}) różni się od nazwy pliku ({expected_name!r}).")
+    description = payload["description"]
+    if not isinstance(description, str):
+        raise ValueError("Pole 'description' presetu musi być tekstem.")
+    plan = payload["plan"]
+    if plan not in PRESET_PLANS:
+        raise ValueError(f"Plan presetu musi należeć do {list(PRESET_PLANS)}, otrzymano: {plan!r}.")
+    source = payload["source"]
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("Pole 'source' presetu musi być niepustą ścieżką.")
+    profile = payload["profile"]
+    if not isinstance(profile, str) or profile not in PROFILES:
+        raise ValueError(f"Profil presetu musi należeć do {sorted(PROFILES)}, otrzymano: {profile!r}.")
+    normalized_payload = _validate_preset_payload(payload["payload"])
+    normalized_plugins = _validate_preset_plugins(payload["plugins"])
+    normalized_attacks = _validate_preset_attacks(payload["attacks"])
+    with_attacks = payload["with_attacks"]
+    if not isinstance(with_attacks, bool):
+        raise ValueError("Pole 'with_attacks' presetu musi być wartością logiczną (true/false).")
+    return {
+        "name": name,
+        "description": description,
+        "plan": plan,
+        "source": source.strip(),
+        "profile": profile,
+        "payload": normalized_payload,
+        "plugins": normalized_plugins,
+        "attacks": normalized_attacks,
+        "with_attacks": with_attacks,
+    }
+
+
+def list_presets(workspace: Path = WORKSPACE_DIR) -> list[str]:
+    """Posortowane nazwy zapisanych presetów (bez rozszerzenia ``.json``) w ``workspace/presets/``."""
+    root = presets_dir(workspace)
+    if not root.is_dir():
+        return []
+    return sorted(
+        entry.stem
+        for entry in root.iterdir()
+        if entry.is_file()
+        and entry.suffix == PRESET_SUFFIX
+        and _SESSION_NAME_PATTERN.fullmatch(entry.stem) is not None
+        and entry.stem not in RESERVED_SESSION_NAMES
+    )
+
+
+def load_preset(name: str, workspace: Path = WORKSPACE_DIR) -> dict[str, Any]:
+    """Wczytuje i waliduje preset ``presets/<name>.json``.
+
+    Raises:
+        ValueError: Niedozwolona nazwa, uszkodzony JSON albo niezgodny schemat presetu.
+        FileNotFoundError: Preset o tej nazwie nie istnieje.
+    """
+    path = preset_path(name, workspace)
+    if not path.is_file():
+        raise FileNotFoundError(f"Preset {name!r} nie istnieje w {display_path(path.parent)}/.")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Uszkodzony plik JSON presetu {name!r}: {error}.") from error
+    return validate_preset(raw, expected_name=name)
+
+
+def save_preset(
+    name: str,
+    payload: Mapping[str, Any],
+    overwrite: bool = False,
+    workspace: Path = WORKSPACE_DIR,
+) -> Path:
+    """Zapisuje preset konfiguracji analizy jako ``presets/<name>.json`` (UTF-8, wcięcia 2).
+
+    Pole ``name`` w zapisywanym pliku jest zawsze równe argumentowi ``name``.
+
+    Raises:
+        ValueError: Niedozwolona nazwa albo niepoprawny schemat presetu.
+        FileExistsError: Preset już istnieje, a ``overwrite`` jest fałszywe.
+
+    Returns:
+        Ścieżka zapisanego pliku ``<name>.json``.
+    """
+    target = preset_path(name, workspace)
+    normalized = validate_preset({**payload, "name": name}, expected_name=name)
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"Preset {name!r} już istnieje.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(normalized, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return target
+
+
+def delete_preset(name: str, workspace: Path = WORKSPACE_DIR) -> None:
+    """Usuwa preset ``presets/<name>.json``.
+
+    Raises:
+        ValueError: Niedozwolona nazwa presetu.
+        FileNotFoundError: Preset o tej nazwie nie istnieje.
+    """
+    target = preset_path(name, workspace)
+    if not target.is_file():
+        raise FileNotFoundError(f"Preset {name!r} nie istnieje.")
+    target.unlink()
+
+
+def preset_plugin_requests(preset: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Wpisy wtyczek presetu jako pary ``(klucz_wtyczki, params)`` dla silnika i GUI (z zachowaniem zakresów)."""
+    return [(str(entry["plugin"]), dict(entry["params"])) for entry in preset.get("plugins", [])]
+
+
+def preset_attack_cascades(preset: Mapping[str, Any]) -> list[list[tuple[str, dict[str, Any]]]]:
+    """Kaskady ataków presetu jako listy kroków ``(nazwa, params)`` dla silnika i GUI (z zachowaniem zakresów)."""
+    return [
+        [(str(step["name"]), dict(step["params"])) for step in cascade]
+        for cascade in preset.get("attacks", [])
+    ]
+
+
+def _validate_preset_payload(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ValueError("Sekcja 'payload' presetu musi być słownikiem.")
+    mode = raw.get("mode")
+    if mode not in PRESET_PAYLOAD_MODES:
+        raise ValueError(f"Tryb ładunku presetu musi należeć do {list(PRESET_PAYLOAD_MODES)}, otrzymano: {mode!r}.")
+    seed = raw.get("seed")
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or seed < 0):
+        raise ValueError(f"Ziarno 'seed' w presecie musi być nieujemną liczbą całkowitą albo null, otrzymano: {seed!r}.")
+    logo = raw.get("logo")
+    if logo is not None and (not isinstance(logo, str) or not logo.strip()):
+        raise ValueError(f"Pole 'logo' w presecie musi być niepustą ścieżką albo null, otrzymano: {logo!r}.")
+    return {"mode": mode, "seed": seed, "logo": logo.strip() if isinstance(logo, str) else None}
+
+
+def _validate_preset_plugins(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise ValueError("Sekcja 'plugins' presetu musi być listą.")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Wpis wtyczki #{index} presetu musi być słownikiem.")
+        plugin = item.get("plugin")
+        params = item.get("params")
+        if not isinstance(plugin, str) or not plugin.strip():
+            raise ValueError(f"Wpis wtyczki #{index} presetu wymaga niepustego pola 'plugin'.")
+        if not isinstance(params, Mapping):
+            raise ValueError(f"Wpis wtyczki #{index} presetu wymaga słownika 'params'.")
+        normalized.append({"plugin": plugin.strip(), "params": dict(params)})
+    return normalized
+
+
+def _validate_preset_attacks(raw: Any) -> list[list[dict[str, Any]]]:
+    if not isinstance(raw, list):
+        raise ValueError("Sekcja 'attacks' presetu musi być listą kaskad.")
+    normalized: list[list[dict[str, Any]]] = []
+    for cascade_index, cascade in enumerate(raw, start=1):
+        if not isinstance(cascade, list) or not cascade:
+            raise ValueError(f"Kaskada #{cascade_index} presetu musi być niepustą listą kroków.")
+        steps: list[dict[str, Any]] = []
+        for step_index, step in enumerate(cascade, start=1):
+            if not isinstance(step, Mapping):
+                raise ValueError(f"Krok #{step_index} kaskady #{cascade_index} presetu musi być słownikiem.")
+            name = step.get("name")
+            params = step.get("params")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"Krok #{step_index} kaskady #{cascade_index} presetu wymaga pola 'name'.")
+            if not isinstance(params, Mapping):
+                raise ValueError(f"Krok #{step_index} kaskady #{cascade_index} presetu wymaga słownika 'params'.")
+            steps.append({"name": name.strip(), "params": dict(params)})
+        normalized.append(steps)
+    return normalized
 
 
 def errors_log_path(workspace: Path = WORKSPACE_DIR) -> Path:

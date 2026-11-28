@@ -1,0 +1,74 @@
+{
+  "name": "classic_A_plugin_sweep",
+  "description": "Szybki kompromis siły osadzania (DCT-STDM delta, DWT-SVD delta) ze stałą wtyczką referencyjną DCT-RDH na zbiorze classic (5 obrazów, Profil A).",
+  "plan": "plugin_sweep",
+  "source": "workspace/datasets/classic",
+  "profile": "A",
+  "payload": {
+    "mode": "random",
+    "seed": 42,
+    "logo": null
+  },
+  "plugins": [
+    {
+      "plugin": "dct_stdm",
+      "params": {
+        "delta": "60.0..180.0..30.0",
+        "band_length": 16,
+        "band_start": 10,
+        "seed": 42
+      }
+    },
+    {
+      "plugin": "dwt_svd",
+      "params": {
+        "seed": 42,
+        "delta": "30.0..90.0..15.0"
+      }
+    },
+    {
+      "plugin": "dct",
+      "params": {
+        "seed": 42,
+        "quant_scale": 0.7,
+        "num_sets": 2
+      }
+    }
+  ],
+  "attacks": [
+    [
+      {
+        "name": "jpeg",
+        "params": {
+          "quality": 75
+        }
+      }
+    ],
+    [
+      {
+        "name": "gaussian_noise",
+        "params": {
+          "sigma": 5.0,
+          "seed": 42
+        }
+      }
+    ],
+    [
+      {
+        "name": "gaussian_blur",
+        "params": {
+          "kernel": 3
+        }
+      }
+    ],
+    [
+      {
+        "name": "dl_regen",
+        "params": {
+          "quality": 3
+        }
+      }
+    ]
+  ],
+  "with_attacks": true
+}

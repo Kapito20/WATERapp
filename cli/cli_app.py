@@ -77,6 +77,7 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
 
 ProfileName = StrEnum("ProfileName", {name: name for name in sorted(payload_mgr.PROFILES)})
 PayloadMode = StrEnum("PayloadMode", {mode: mode for mode in (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)})
+PresetPlan = StrEnum("PresetPlan", {plan: plan for plan in storage_mgr.PRESET_PLANS})
 DEFAULT_PROFILE = ProfileName(engine.DEFAULT_PROFILE)
 
 PLUGIN_HELP = (
@@ -130,6 +131,8 @@ app = typer.Typer(
 )
 session_app = typer.Typer(help="Sesja robocza workspace/current/ i sesje zapisane w workspace/saved/.", no_args_is_help=True)
 app.add_typer(session_app, name="session")
+preset_app = typer.Typer(help="Presety analizy zapisane w workspace/presets/.", no_args_is_help=True)
+app.add_typer(preset_app, name="preset")
 
 console = Console()
 
@@ -522,6 +525,167 @@ def session_list() -> None:
     console.print(table)
 
 
+@preset_app.command("list")
+def preset_list() -> None:
+    """Lista presetów analizy zapisanych w workspace/presets/."""
+    with _user_errors():
+        names = storage_mgr.list_presets()
+    if not names:
+        console.print("Brak presetów w workspace/presets/.")
+        return
+    table = Table(title="Presety analizy", show_lines=True)
+    for column in ("nazwa", "plan", "profil", "nośnik", "algorytmy", "ataki", "opis"):
+        table.add_column(
+            column,
+            justify="right" if column in ("algorytmy", "ataki") else "left",
+            no_wrap=column in ("nazwa", "plan", "profil"),
+        )
+    for name in names:
+        try:
+            preset = storage_mgr.load_preset(name)
+        except ValueError as error:
+            table.add_row(name, "[red]błąd[/red]", MISSING_VALUE, MISSING_VALUE, "0", "0", str(error))
+            continue
+        attacks_text = str(len(preset["attacks"])) if preset["with_attacks"] else "wyłączone"
+        table.add_row(
+            name,
+            preset["plan"],
+            preset["profile"],
+            preset["source"],
+            str(len(preset["plugins"])),
+            attacks_text,
+            preset["description"] or MISSING_VALUE,
+        )
+    console.print(table)
+
+
+@preset_app.command("save")
+def preset_save(
+    name: Annotated[str, typer.Argument(help="Nazwa presetu w workspace/presets/.")],
+    plan: Annotated[PresetPlan, typer.Option("--plan", help="Plan analizy: single, compare, attack_sweep, plugin_sweep, fpr.")],
+    source: Annotated[Path, typer.Option("--source", help="Obraz nośny (single) albo folder obrazów (plany zbiorcze).")],
+    plugins: Annotated[list[str], typer.Option("--plugin", "-p", help=PLUGIN_HELP)],
+    attacks: Annotated[list[str] | None, typer.Option("--attack", "-a", help=ATTACK_HELP)] = None,
+    profile: Annotated[ProfileName, typer.Option("--profile", help=PROFILE_HELP)] = DEFAULT_PROFILE,
+    payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_RANDOM),
+    logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
+    seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+    description: Annotated[str, typer.Option("--description", "-d", help="Krótki opis założeń presetu.")] = "",
+    with_attacks: Annotated[
+        bool | None,
+        typer.Option("--with-attacks/--no-attacks", help="Dla planu fpr: dołącz benchmark z atakami (TPR@FPR)."),
+    ] = None,
+    overwrite: Annotated[bool, typer.Option("--overwrite", help="Nadpisz istniejący preset o tej nazwie.")] = False,
+) -> None:
+    """Zapisuje konfigurację analizy jako plik workspace/presets/<nazwa>.json."""
+    with _user_errors():
+        active_attacks = bool(attacks) if (plan == PresetPlan("fpr") and with_attacks is None) else (
+            True if with_attacks is None else with_attacks
+        )
+        preset_plugins = _build_preset_plugins(plugins, profile.value)
+        preset_attacks = _build_preset_attacks(attacks or []) if active_attacks else []
+        payload_section = (
+            {"mode": engine.PAYLOAD_LOGO, "seed": None, "logo": storage_mgr.display_path(logo or engine.DEFAULT_LOGO)}
+            if payload.value == engine.PAYLOAD_LOGO
+            else {"mode": engine.PAYLOAD_RANDOM, "seed": seed, "logo": None}
+        )
+        preset = {
+            "name": name,
+            "description": description,
+            "plan": plan.value,
+            "source": storage_mgr.display_path(source),
+            "profile": profile.value,
+            "payload": payload_section,
+            "plugins": preset_plugins,
+            "attacks": preset_attacks,
+            "with_attacks": active_attacks,
+        }
+        target = storage_mgr.save_preset(name, preset, overwrite=overwrite)
+    console.print(f"[green]Zapisano preset:[/green] {target}")
+
+
+@preset_app.command("delete")
+def preset_delete(
+    name: Annotated[str, typer.Argument(help="Nazwa presetu w workspace/presets/.")],
+) -> None:
+    """Usuwa preset workspace/presets/<nazwa>.json."""
+    with _user_errors():
+        storage_mgr.delete_preset(name)
+    console.print(f"[green]Usunięto preset:[/green] {name}")
+
+
+@preset_app.command("run")
+def preset_run(
+    name: Annotated[str, typer.Argument(help="Nazwa presetu z workspace/presets/.")],
+) -> None:
+    """Uruchamia analizę według presetu workspace/presets/<nazwa>.json (run, benchmark albo fpr)."""
+    with _user_errors():
+        preset = storage_mgr.load_preset(name)
+        source = storage_mgr.project_path(preset["source"])
+        plugins = storage_mgr.preset_plugin_requests(preset)
+        attacks = storage_mgr.preset_attack_cascades(preset) if preset["with_attacks"] else []
+        payload_section = preset["payload"]
+        logo = storage_mgr.project_path(payload_section["logo"]) if payload_section["logo"] else None
+        seed = payload_section["seed"] if payload_section["seed"] is not None else payload_mgr.DEFAULT_RANDOM_SEED
+    console.print(
+        f"Preset [bold]{name}[/bold] ({preset['plan']}): {preset['source']} · profil {preset['profile']} · "
+        f"algorytmy: {len(plugins)} · ataki: {len(attacks) if preset['with_attacks'] else 'wyłączone'}",
+        highlight=False,
+    )
+    if preset["plan"] == "single":
+        with _user_errors(), console.status("Potok embed → attack → extract → obliczanie metryk…"):
+            report = engine.run(
+                source,
+                plugins,
+                attacks,
+                profile=preset["profile"],
+                payload_mode=payload_section["mode"],
+                logo=logo,
+                seed=seed,
+            )
+        _print_results(report.results)
+        _print_results_location()
+        _finish(report.errors)
+        return
+    if preset["plan"] == "fpr" and not preset["with_attacks"]:
+        with _user_errors(), _progress_bar("fpr") as on_progress:
+            report = engine.evaluate_fpr(
+                source,
+                plugins,
+                profile=preset["profile"],
+                payload_mode=payload_section["mode"],
+                logo=logo,
+                seed=seed,
+                on_progress=on_progress,
+            )
+        if report.fpr_results is not None:
+            _print_fpr_tables(report.fpr_results, None, f"Plan FPR ({name})")
+        _print_fpr_location()
+        _finish(report.errors)
+        return
+    with_fpr = preset["plan"] == "fpr"
+    with _user_errors(), _pipeline_progress(f"preset:{name}") as (on_progress, on_evaluate_progress):
+        report = engine.benchmark(
+            source,
+            plugins,
+            attacks,
+            profile=preset["profile"],
+            payload_mode=payload_section["mode"],
+            logo=logo,
+            seed=seed,
+            on_progress=on_progress,
+            fpr=with_fpr,
+            on_evaluate_progress=on_evaluate_progress,
+        )
+    if not report.results.empty:
+        _print_summary(metrics.summarize_results(report.results), f"Raport zbiorczy ({name})")
+    _print_results_location()
+    if report.fpr_results is not None:
+        _print_fpr_tables(report.fpr_results, report.results, f"Plan FPR ({name})")
+        _print_fpr_location()
+    _finish(report.errors)
+
+
 def _parse_region(text: str) -> image_mgr.CropRegion:
     """Obszar ``x,y,width,height`` (cztery liczby całkowite w pikselach obrazu pierwotnego)."""
     parts = [part.strip() for part in text.split(REGION_SEPARATOR)]
@@ -808,6 +972,43 @@ def _plugin_report_table(report: engine.PluginInstallReport) -> Table:
         status = "[green]OK[/green]" if check.passed else "[red]FAIL[/red]"
         table.add_row(check.group, check.name, status, check.detail)
     return table
+
+
+def _build_preset_plugins(specs: Sequence[str], profile_name: str) -> list[dict[str, Any]]:
+    """Parsuje i waliduje opcje ``--plugin`` do postaci wpisów JSON presetu (z zachowaniem zakresów)."""
+    profile = payload_mgr.get_profile(profile_name)
+    entries: list[dict[str, Any]] = []
+    for option in specs:
+        identifier, raw_overrides = engine.parse_plugin_spec(option)
+        info = engine.get_plugin(identifier)
+        scalar = {key: value for key, value in raw_overrides.items() if not engine.is_range(value)}
+        ranged = {key: value for key, value in raw_overrides.items() if engine.is_range(value)}
+        resolved = engine.resolve_plugin_params(info, scalar)
+        combined = {**resolved, **ranged}
+        engine.resolve_plugins([(info.key, combined)], profile)
+        entries.append({"plugin": info.key, "params": combined})
+    return entries
+
+
+def _build_preset_attacks(specs: Sequence[str]) -> list[list[dict[str, Any]]]:
+    """Parsuje i waliduje opcje ``--attack`` do postaci kaskad JSON presetu (z zachowaniem zakresów)."""
+    cascades: list[list[dict[str, Any]]] = []
+    for option in specs:
+        steps = engine.parse_attack_spec(option)
+        if not steps:
+            continue
+        cascade_dicts: list[dict[str, Any]] = []
+        cascade_tuples: list[tuple[str, dict[str, Any]]] = []
+        for attack_name, raw_params in steps:
+            scalar = {key: value for key, value in raw_params.items() if not engine.is_range(value)}
+            ranged = {key: value for key, value in raw_params.items() if engine.is_range(value)}
+            resolved = attack_mgr.resolve_params(attack_name, scalar)
+            combined = {**resolved, **ranged}
+            cascade_dicts.append({"name": attack_name, "params": combined})
+            cascade_tuples.append((attack_name, combined))
+        engine.resolve_cascades([cascade_tuples])
+        cascades.append(cascade_dicts)
+    return cascades
 
 
 def _yes_no(value: bool) -> str:
