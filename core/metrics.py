@@ -1,14 +1,13 @@
 """Metryki niewidoczności i odporności, progi robocze, raport zbiorczy, FPR i mapa różnic.
 
-Specyfikacja: ``03_TOOLS_AND_ENV.md`` §3.1 (definicje), §3.2 (progi) oraz
-``02_ARCHITECTURE.md`` §3 (raport zbiorczy z ``results.csv``: średnia, odchylenie, 95% przedział
-ufności t-Studenta przycięty do dziedziny metryki i ``n``). PSNR i SSIM liczone
+Raport zbiorczy z ``results.csv`` podaje średnią, odchylenie, 95% przedział ufności t-Studenta
+przycięty do dziedziny metryki i ``n``. PSNR i SSIM liczone
 są na obrazach RGB ``uint8`` – dla pary nośnik → obraz ze znakiem (``psnr``, ``ssim``)
 i dla pary obraz ze znakiem → obraz po ataku (``attack_psnr``, ``attack_ssim``); BER i NCC
-na wektorach bitów ``{0, 1}``. Plan analizy FPR (cel 9) ocenia BER ekstrakcji z obrazów
+na wektorach bitów ``{0, 1}``. Plan analizy FPR ocenia BER ekstrakcji z obrazów
 nieznakowanych (``fpr_results.csv``): empiryczny ``FPR(τ)``, referencję dwumianową losowej
 ekstrakcji (Macq i in. 2004) i ``TPR@FPR`` (WAVES, An i in. 2024). Mapa różnic jest podglądem GUI
-(``agents/prompts/gui.md`` §6) i nie trafia do ``results.csv``.
+i nie trafia do ``results.csv``.
 """
 
 import bisect
@@ -69,7 +68,7 @@ METRIC_DOMAINS: Mapping[str, tuple[float, float]] = MappingProxyType(
         "extract_time_s": (0.0, math.inf),
     }
 )
-"""Dziedzina metryki, do której przycinane są granice 95% CI (``02_ARCHITECTURE.md`` §3)."""
+"""Dziedzina metryki, do której przycinane są granice 95% CI."""
 
 METRIC_DECIMALS: Mapping[str, int] = MappingProxyType(
     {
@@ -133,7 +132,7 @@ TPR_SUMMARY_COLUMNS: tuple[str, ...] = (
 class ThresholdResult:
     """Wynik oceny progów roboczych dla jednego wiersza ``results.csv``.
 
-    ``baseline_ok`` to warunek spójności bazowej (``03_TOOLS_AND_ENV.md`` §3.2): dla wiersza
+    ``baseline_ok`` to warunek spójności bazowej: dla wiersza
     z atakiem – ``passed`` wiersza ``none`` tej samej kombinacji obraz × wtyczka × ``params``,
     dla wiersza ``none`` zawsze ``True``.
     """
@@ -237,7 +236,7 @@ def evaluate_thresholds(
     attack: str,
     baseline_passed: bool | None = None,
 ) -> ThresholdResult:
-    """Ocenia progi robocze z ``03_TOOLS_AND_ENV.md`` §3.2.
+    """Ocenia progi robocze sukcesu wiersza wyników.
 
     Dla ``attack == "none"`` próg BER zaostrza się do 0.01 (wymóg poprawności metody
     bez ataku), dla pozostałych wariantów wynosi 0.15. Wiersz z atakiem może zostać

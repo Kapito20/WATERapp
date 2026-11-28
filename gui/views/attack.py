@@ -1,11 +1,11 @@
 """Zakładka Atak: etap attack – obrazy ze znakiem × lista ataków i kaskad → 2_attacked/.
 
-Odpowiedniki CLI: ``attack`` i ``attack --file … --output`` (``02_ARCHITECTURE.md`` §4), funkcje silnika
+Odpowiedniki CLI: ``attack`` i ``attack --file … --output``, funkcje silnika
 ``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista ataków – 8 klasycznych i rodzina DL
-(``attack_mgr.dl_attack_names()``, dostępna przez „Dodaj atak”): ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
-Układ: ``agents/prompts/gui.md`` §7.3; lista kaskad z zakresem parametru i edytor kroku ataku to wspólny
-komponent (§6), a lista należy do konfiguracji wspólnej z Osadzanie, Lab i Analiza (W23), więc kontrolki
-leżą poza ``st.form``, a silnik uruchamia wyłącznie przycisk akcji ``st.button`` (``gui.md`` §3).
+(``attack_mgr.dl_attack_names()``, dostępna przez „Dodaj atak”).
+Lista kaskad z zakresem parametru i edytor kroku ataku to wspólny komponent widoków,
+a lista należy do konfiguracji wspólnej z Osadzanie, Lab i Analiza, więc kontrolki
+leżą poza ``st.form``, a silnik uruchamia wyłącznie przycisk akcji ``st.button``.
 Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funkcji pozostaje w stanie widoku.
 """
 
@@ -42,7 +42,7 @@ class EmbeddedBranch:
 
     @property
     def badges(self) -> list[ui.Badge]:
-        """Chipy algorytmu i jego parametrów z opisami w dymku (``gui.md`` §4)."""
+        """Chipy algorytmu i jego parametrów z opisami w dymku."""
         return ui.plugin_badges(self.plugin, self.params)
 
 
@@ -91,7 +91,7 @@ def render() -> None:
 def _render_session_builder() -> list[ui.AttackCascade] | None:
     """Krok 1: obraz do podglądu w edytorze; krok 2: lista ataków; przycisk „Wykonaj ataki”.
 
-    Kafelki listy kaskad leżą w siatce pod wierszem kroków (``gui.md`` §7.3), nie w kolumnie kroku 2.
+    Kafelki listy kaskad leżą w siatce pod wierszem kroków, nie w kolumnie kroku 2.
 
     Returns:
         Lista kaskad po kliknięciu przycisku akcji, inaczej ``None``.
@@ -111,7 +111,7 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     missing = [] if cascades else ["ataku ani kaskady (krok 2)"]
     missing.extend(ui.range_missing(choice))
-    # Brak obrazów ze znakiem zgłasza jeden komunikat stanu pustego w sekcji wyników (gui.md §6).
+    # Brak obrazów ze znakiem zgłasza jeden komunikat stanu pustego w sekcji wyników.
     clicked = st.button(
         "Wykonaj ataki",
         type="primary",
@@ -146,7 +146,7 @@ def _run_session_attack(cascades: list[ui.AttackCascade]) -> None:
 
 
 def _render_session_results() -> bool:
-    """Kafelek łańcucha ataku dla każdej kaskady sesji na wybranym obrazie ze znakiem (``gui.md`` §7.3)."""
+    """Kafelek łańcucha ataku dla każdej kaskady sesji na wybranym obrazie ze znakiem."""
     st.subheader("Łańcuchy ataków")
     manifest = ui.current_manifest()
     branches = _embedded_branches(manifest) if manifest is not None else {}
@@ -249,7 +249,7 @@ def _render_chain_tile(
 ) -> None:
     """Kafelek łańcucha: opis ról → wiersz obraz źródłowy | obrazy kroków pośrednich | obraz po ataku | mapa ataku.
 
-    Obrazy kroków pośrednich pochodzą z ``attack_mgr.cascade_steps`` (podgląd w RAM, ``gui.md`` §3);
+    Obrazy kroków pośrednich pochodzą z ``attack_mgr.cascade_steps`` (podgląd w RAM);
     ostatni krok jest równy plikowi wyniku, więc wiersz pokazuje w jego miejscu zapisany obraz po ataku.
     """
     identifier = f"attack-{attacked.stem}"
@@ -308,7 +308,7 @@ def _embedded_branches(manifest: Mapping[str, Any]) -> dict[Path, EmbeddedBranch
 
 
 def _branch_control(branches: Mapping[Path, EmbeddedBranch], key: str, linked_key: str) -> EmbeddedBranch:
-    """Wybór obrazu ze znakiem zsynchronizowany między podglądem kreatora a wynikami (``gui.md`` §7.3)."""
+    """Wybór obrazu ze znakiem zsynchronizowany między podglądem kreatora a wynikami."""
     choices = {_branch_label(branch): path for path, branch in branches.items()}
     return branches[ui.choice_control("Obraz ze znakiem", choices, key, linked_key=linked_key)]
 

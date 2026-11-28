@@ -1,6 +1,6 @@
 """Ładunek znaku wodnego: profile A i B, tryb ``logo`` i tryb ``random``.
 
-Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §3. Ładunek to zawsze wektor ``uint8``
+Ładunek to zawsze wektor ``uint8``
 o kształcie ``(n_bits,)`` z wartościami ``{0, 1}``.
 """
 
@@ -59,7 +59,7 @@ def load_logo(path: str | Path) -> np.ndarray:
     """Wczytuje plik logo jako obraz szary ``uint8`` w oryginalnym rozmiarze.
 
     Logo z kanałem przezroczystości (RGBA) jest kompozytowane na białym tle przed konwersją
-    do skali szarości, więc przezroczyste tło nie staje się czarne (``01_PROJECT_ASSUMPTIONS.md`` §3.2).
+    do skali szarości, więc przezroczyste tło nie staje się czarne.
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
@@ -116,7 +116,7 @@ class BinaryLogo:
 def binarize_logo(
     logo: np.ndarray, profile: PayloadProfile, threshold: int | None = None, invert: bool = False
 ) -> BinaryLogo:
-    """Sprowadza logo do obrazu czarno-białego ``(side, side)`` profilu (``01_PROJECT_ASSUMPTIONS.md`` §3.2).
+    """Sprowadza logo do obrazu czarno-białego ``(side, side)`` profilu.
 
     Kolejność: binaryzacja w pełnej rozdzielczości (piksel jaśniejszy od progu jest biały),
     dopełnienie do kwadratu kolorem tła, skalowanie maski do boku profilu z progiem 0,5.

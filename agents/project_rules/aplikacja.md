@@ -7,7 +7,7 @@ Plik zawiera wyłącznie treści, które nie występują w innych dokumentach: m
 |---|---|
 | Twarde ograniczenia, styl kodu, dziennik | `CLAUDE.md` §1, §3, §4 |
 | Cele wymierne i nadrzędna lista zadań z promptami | `instrukcje.md` |
-| Szczegółowe etapy poprawek poaudytowych i rozszerzeń (cele 9–14, D4, E.1–E.3) | `audyt_poprawki.md` (`agents/prompts/`) |
+| Szczegółowe etapy poprawek poaudytowych i rozszerzeń (cele 9–14, D1, D4, E.1–E.3) | `audyt_poprawki.md` (`agents/prompts/`) |
 | Cel projektu, protokół badawczy, reguła 512x512, pomost YCbCr, profile i tryby ładunku, etapy, lista ataków klasycznych i DL z zakresami parametrów (w tym `cropping` z obszarem), sprawiedliwość porównania, zbiór testowy, zakres i ograniczenia | `01_PROJECT_ASSUMPTIONS.md` |
 | Warstwy, etapy silnika, gałęzie wtyczek, składnia zakresu `start..stop..step`, funkcje na pliku własnym, plan analizy FPR, sesja robocza (sloty `current`, `previous`, `saved`, katalog `uploads`), `manifest.json`, `results.csv`, `fpr_results.csv`, raport zbiorczy i PDF, równoważność GUI i CLI | `02_ARCHITECTURE.md` |
 | Stos technologiczny (w tym `tkinter` i `matplotlib`), inicjalizacja `.venv`, definicje metryk (PSNR, SSIM, BER, NCC, FPR), progi robocze | `03_TOOLS_AND_ENV.md` |
@@ -16,18 +16,84 @@ Plik zawiera wyłącznie treści, które nie występują w innych dokumentach: m
 | Drzewo katalogów | `05_PROJECT_STRUCTURE.md` |
 | Kontrakt wtyczek: sygnatury, dynamiczna pojemność, `PLUGIN_CONFIG`, `params`, `reference_image`, reguły numeryczne, rodziny algorytmów, antywzorce, wtyczka użytkownika | `plugin.md` |
 | Typy i kształty danych `embed()` / `extract()`, szablon pliku wtyczki | `projekt.md` |
-| Dodatki opcjonalne D1–D4 (D3 zrealizowany, D4 włączony w cel 10) | ten plik, §2 |
+| Dodatki D1–D4 (D1 zlecony 2026-11-28, D3 zrealizowany, D4 włączony w cel 10) | ten plik, §2 |
 
 ---
 
 ## 2. Dodatki Opcjonalne i Rozszerzenia DL
 
-Dodatki D1 i D2 pozostają poza zakresem bazowym i są realizowane wyłącznie na wyraźne polecenie użytkownika. Dodatek D3 (HiDDeN) został zrealizowany, a D4 (atak adwersarialny) został włączony do planu projektu w ramach celu 10 (`instrukcje.md`, `audyt_poprawki.md` §D4). Żaden dodatek nie łamie kontraktu wtyczek ani wstecznej zgodności 18-kolumnowego `results.csv`.
+Dodatek D1 (podpis tekstowy SHA3) został zlecony przez użytkownika 2026-11-28 (`instrukcje.md`, `audyt_poprawki.md` §D1). Dodatek D2 pozostaje poza zakresem bazowym i jest realizowany wyłącznie na wyraźne polecenie użytkownika. Dodatek D3 (HiDDeN) został zrealizowany, a D4 (atak adwersarialny) został włączony do planu projektu w ramach celu 10 (`instrukcje.md`, `audyt_poprawki.md` §D4). Żaden dodatek nie łamie kontraktu wtyczek ani wstecznej zgodności 18-kolumnowego `results.csv`.
 
-### D1. Profil C i ładunek tekstowy
-* Profil C: logo w odcieniach szarości `64 x 64` px, 8 bitów na piksel, `32 768` bitów (`0.125 bpp`).
-* Tekst: ciąg UTF-8 rzutowany do bitów i dopełniany zerami do długości profilu.
-* Zmiany: `core/payload_mgr.py` oraz deklaracja `Profile_C` we wtyczkach o wystarczającej pojemności (`plugin.md` §4.1). Bez zmian w `core/engine.py`.
+### D1. Ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym (tryb `signature`)
+Zlecenie użytkownika 2026-11-28 zastępuje wcześniejszy wariant D1 (Profil C: logo szare `64 x 64` px, 8 bitów na piksel, oraz tekst UTF-8 rzutowany wprost do bitów). Tekstu nie osadza się wprost: obraz podpisuje się niewidocznie skrótem SHA3 tekstu, powtórzonym na całym nośniku profilu A lub B, a po ekstrakcji kopie głosują większościowo. Podpis to trzeci tryb ładunku obok `logo` i `random` (`01_PROJECT_ASSUMPTIONS.md` §3.2), a nie osobny profil: profil nadal określa długość nośnika `N`. Etapy realizacji: `audyt_poprawki.md` §D1 (projekt po przeglądzie literatury, uzasadnienia i odrzucone warianty: `logs/dev_journal.md`, 2026-11-28).
+
+```text
+tekst --NFC--> UTF-8 --SHA3-256--> 256 bitów --pierwsze L bitów--> s        (L ∈ {32, 64, 128, 256})
+s --powtórzenie r = N/L razy (kopia k na pozycjach k·L … k·L+L−1)--> c      (N = 1024 / 4096: profil A / B)
+c --plugin.embed()--> obraz ze znakiem --atak--> plugin.extract() --> c' --głosowanie kopii--> s'
+weryfikacja: HD(s, s') ≤ τ_L  (P_fa ≤ α = 0,1%)      odczyt dokładny (wiadomość zachowana): HD(s, s') = 0
+```
+
+* **Dlaczego skrót, a nie tekst wprost (zagadnienie ładunku tekstowego):**
+  * Stała długość `L` niezależnie od długości tekstu. UTF-8 polskiego tekstu to 8–16 bitów na znak, więc 1024 bity profilu A mieszczą bez żadnej redundancji najwyżej 128 znaków ASCII.
+  * Bity skrótu są pseudolosowe i zrównoważone. Nośnik ma ok. 50% jedynek, a odległość Hamminga od odczytu z obrazu bez znaku ma rozkład `Bin(L, 1/2)`, czyli założenie testu dwumianowego (Fernandez i in. 2023, §3.1, równ. 1–2). Tekst ASCII ma stały najstarszy bit każdego bajtu, a niezrównoważony ładunek zaburza tę referencję (por. ostrzeżenie dla trybu `logo` w planie FPR).
+  * Pojedynczy błąd bitu psuje znak tekstu albo całą sekwencję UTF-8, a weryfikacja skrótu toleruje `τ_L` błędów przy kontrolowanym FPR.
+  * Koszt: skrót jest jednokierunkowy. Z obrazu nie odczytuje się tekstu, tylko potwierdza tekst deklarowany (weryfikacja zamiast odczytu).
+  * Normalizacja Unicode NFC (UAX #15) przed kodowaniem UTF-8: ten sam tekst wpisany ze złożonymi albo rozłożonymi znakami diakrytycznymi daje ten sam podpis.
+* **Podpis:** `s` – pierwsze `L` bitów (kolejność MSB-first) skrótu SHA3-256 (FIPS 202) tekstu po NFC. Skrót obcina się do skrajnych lewych bitów (NIST SP 800-107 Rev. 1 §5.1).
+  * `L ∈ {32, 64, 128, 256}`, domyślnie `64`. Tekst jest niepusty (nie same białe znaki) i ma najwyżej `1024` znaki.
+  * Podpis jest jawny (bez klucza): identyfikuje deklarację, ale jej nie uwierzytelnia, bo każdy, kto zna tekst, może go wytworzyć. To podpis w sensie literatury znakowania: binarny identyfikator osadzony odpornie (Darbon i in. 2001; Fernandez i in. 2023).
+  * Podpis nie wiąże treści obrazu (to nie jest znak kruchy uwierzytelniający treść). Wariant z kluczem (HMAC-SHA3-256, RFC 2104) jest poza zakresem; pole `hash` w `manifest.json` (`"sha3-256"`) zostawia miejsce na rozszerzenie.
+* **Redundancja (kod powtórzeniowy):** `r = N / L` kopii (`L` dzieli `N`). Kopie tego samego bitu leżą `L` pozycji od siebie, czyli przy rastrowym przyporządkowaniu bitów do jednostek nośnych wtyczki w różnych obszarach obrazu (ochrona przed lokalnym zniszczeniem, np. `cropping`).
+  * Nośnik jest zwykłym ładunkiem profilu, więc **wtyczki pozostają bez zmian** (kontrakt `embed()`/`extract()`, `supported_profiles` A/B).
+  * `results.csv` (18 kolumn) też bez zmian: `ber` i `ncc` mierzą kanał, czyli nośnik przed głosowaniem; `passed` dotyczy kanału.
+  * `3_extracted/` przechowuje bity nośnika w dotychczasowym formacie PNG, bez podglądu w GUI.
+* **Głosowanie większościowe (dekodowanie twarde):** bit `s'_i` to wartość większości pełnych kopii mieszczących się w `capacity_bits` (`r_eff = min(r, capacity_bits // L) ≥ 1`). Remis (parzyste `r_eff`) rozstrzyga kopia pierwsza, a liczba remisów `ties` jest raportowana.
+  * Prawdopodobieństwo błędu bitu po głosowaniu przy BER kanału `p` (Darbon i in. 2001, tab. 1, uzupełnione o człon remisu): `P_rep(p, r) = Σ_{i > r/2} C(r, i)·p^i·(1 − p)^(r − i) + ½·C(r, r/2)·p^(r/2)·(1 − p)^(r/2)·[r parzyste]`.
+  * Dla parzystego `r` zachodzi `P_rep(p, r) = P_rep(p, r − 1)`: w kanale z błędami niezależnymi dodatkowa kopia nie zmniejsza błędu, zwiększa tylko rozproszenie przestrzenne.
+  * Prawdopodobieństwo odczytu całego podpisu bez błędu: `(1 − P_rep)^L` (tamże, `P_sig`).
+  * Kod powtórzeniowy wybrano, bo chroni monotonicznie aż do `p = 0,5`. Kody BCH zawodzą dla kanałów gorszych niż `p ≈ 0,1`, powyżej `p ≈ 0,15–0,20` powtórzenie jest od nich skuteczniejsze, a dla `p ≥ 0,25` jest „ostatnią deską ratunku” (Darbon i in. 2001, rys. 3–4 i wnioski). Konkatenacja BCH + powtórzenia (przewaga w przedziale `0,15 < p < 0,30`) pozostaje rozszerzeniem poza zakresem.
+* **Weryfikacja i odczyt dokładny:** `HD = Σ [s_i ≠ s'_i]`.
+  * Podpis jest potwierdzony, gdy `HD ≤ τ_L`, gdzie `τ_L` to największe `e` spełniające `P(Bin(L, 1/2) ≤ e) ≤ α`, a `α = metrics.FPR_TARGET = 0,1%`. To ten sam próg dwumianowy co w planie FPR (`03_TOOLS_AND_ENV.md` §3.1); postać zamknięta `FPR(τ) = I_{1/2}(τ+1, k−τ)` – Fernandez i in. 2023, równ. 2.
+  * `τ_L` = 6 / 19 / 46 / 102 bity dla `L` = 32 / 64 / 128 / 256 (`P_fa` = 2,7·10⁻⁴ / 7,8·10⁻⁴ / 9,3·10⁻⁴ / 6,9·10⁻⁴).
+  * Odczyt dokładny (wiadomość zachowana): `HD = 0`. Weryfikacja odpowiada na pytanie „czy obraz podpisano tym tekstem”, odczyt dokładny – „czy podpis przetrwał bez błędu”; to drugie jest celem głosowania.
+  * Samo wykrycie obecności znaku na pełnym nośniku, bez głosowania, to istniejące `TPR@FPR` planu FPR. Jest to test statystycznie mocniejszy, bo twarda decyzja głosowania traci informację. Głosowanie służy więc odtworzeniu wiadomości, a nie samemu wykryciu.
+  * Przy tolerancji `τ_L` losowo dobrane bity przechodzą weryfikację z prawdopodobieństwem `P_fa ≤ α` niezależnie od `L`. Dokładna zgodność (`τ = 0`) ogranicza to do `2^−L`. Skrót 32-bitowy daje odporność na kolizje tylko `2^16` (identyfikator w małym rejestrze, nie zabezpieczenie).
+* **Kompromis długość podpisu – liczba kopii przy stałej pojemności** (teoria dla kanału z błędami niezależnymi; ataki geometryczne i `cropping` dają błędy skorelowane przestrzennie, więc odchylenie wyników od `P_rep` jest wnioskiem analizy):
+
+  | Profil (`N`) | `L` | `r` | `τ_L` | P(odczyt dokładny) przy BER kanału 0,05 / 0,10 / 0,20 / 0,30 |
+  |---|---|---|---|---|
+  | A (1024) | 32 | 32 | 6 | 1,000 / 1,000 / 0,997 / 0,736 |
+  | A (1024) | 64 | 16 | 19 | 1,000 / 0,998 / 0,762 / 0,037 |
+  | A (1024) | 128 | 8 | 46 | 0,976 / 0,705 / 0,013 / 0,000 |
+  | A (1024) | 256 | 4 | 102 | 0,155 / 0,001 / 0,000 / 0,000 |
+  | B (4096) | 256 | 16 | 102 | 1,000 / 0,991 / 0,337 / 0,000 |
+
+  Domyślne `L = 64` w profilu A daje odczyt dokładny przy BER kanału ≤ 0,1 i odporność na kolizje `2^32`. Pełny skrót SHA3-256 (`L = 256`) w profilu A wystarcza do weryfikacji, ale rzadko przetrwa bez błędu; do tego potrzebuje pojemności profilu B.
+* **Profil analizy podpisu (bez podglądu obrazów znaku):** sesja w trybie `signature` nie pokazuje znaku jako obrazu w żadnym widoku ani w raporcie PDF, bo nośnik powtórzonego skrótu nie jest obrazem. Obrazy nośny, ze znakiem i po ataku oraz mapa osadzenia pozostają. W miejsce znaku odzyskanego i wzorcowego występuje **panel podpisu**: skrót oczekiwany i odczytany szesnastkowo (różniące się cyfry wyróżnione), `HD/L`, `τ_L`, werdykt „podpis potwierdzony”, „odczyt dokładny”, BER kanału przed głosowaniem i liczba remisów. Szczegóły widoków trafiają do `gui.md` w etapie `D1.4`.
+  * `Osadzanie` i kolumna 2 `Lab`: trzeci tryb ładunku „Podpis tekstowy (SHA3)” z polem tekstu, wyborem `L` i podglądem tekstowym (skrót, `r`, `τ_L`, `P_fa`) zamiast podglądu logo. Tryb jest dostępny we wszystkich planach `Lab`; w planie FPR oznacza fałszywą weryfikację na obrazach nieznakowanych.
+  * `Ekstrakcja`: panel podpisu w wynikach sesji oraz weryfikacja pliku własnego (tekst deklarowany i `L`). `Lab`: piąta kolumna siatki kombinacji „Podpis odczytany” zamiast „Znak odzyskany”.
+  * `Analiza`: widok „Weryfikacja podpisu” (domyślny dla sesji podpisu; kafelek „Znaki odzyskane” nie występuje) z kafelkami:
+    1. macierz algorytm × atak udziału podpisów potwierdzonych i odczytów dokładnych z 95% CI Wilsona;
+    2. zysk z głosowania: BER podpisu po głosowaniu względem BER kanału – punkty empiryczne, krzywa `P_rep(p, r)` i przekątna „bez głosowania”;
+    3. rozkład `HD` dla obrazów podpisanych i (z planem FPR) nieznakowanych z referencją `Bin(L, 1/2)` i progiem `τ_L`;
+    4. weryfikacja w funkcji parametru ataku (przy przebiegu parametru);
+    5. fałszywa weryfikacja na obrazach nieznakowanych względem `P_fa(τ_L)`.
+    
+    Pasek KPI pokazuje „Podpisy potwierdzone” zamiast `passed`.
+  * Raport PDF: te same kafelki; na stronie obrazów etapów panel podpisu zamiast znaku odzyskanego.
+* **Zapis:**
+  * `manifest.json`: `payload = {"mode": "signature", "text": …, "hash": "sha3-256", "signature_bits": L, "digest": "<L/4 cyfr szesnastkowych>", "seed": null, "logo": null}`. Kolumna `payload` ma postać `signature:sha3-256:L=<L>:<8 pierwszych cyfr szesnastkowych>`.
+  * Nowy plik sesji `signature_results.csv` ma jeden wiersz na każdy wiersz `results.csv` oraz – z planu FPR – na każdą parę obraz nieznakowany × wtyczka. Kolumny: `image, plugin, params, profile, payload, attack, attack_params, marked, capacity_bits, signature_bits, copies, ties, raw_ber, signature_ber, hamming, tau_bits, verified, exact`. Cykl życia jak `fpr_results.csv` (`02_ARCHITECTURE.md` §3).
+* **CLI:**
+  * `--payload signature --text "<tekst>" [--signature-bits 64]` w `embed`, `run`, `benchmark` i `fpr`;
+  * `extract --file <obraz> --plugin <wtyczka> --profile A --text "<tekst>" [--signature-bits 64]` – weryfikacja pliku własnego;
+  * `report` – podsumowanie weryfikacji.
+* **Zmiany:** `core/payload_mgr.py`, `core/metrics.py`, `core/engine.py`, `core/storage_mgr.py`, `core/report_mgr.py`, `cli/cli_app.py`, widoki `gui/`, testy w `tests/` oraz `test.py` (usunięcie pomocniczego profilu C). Bez zmian we wtyczkach i w 18 kolumnach `results.csv`; bez nowych zależności (`hashlib`, `unicodedata` z biblioteki standardowej).
+* **Źródła** (artykuły w katalogu `Literatura/`):
+  * J. Darbon, B. Sankur, H. Maître, „Error Correcting Code Performance for Watermark Protection”, Proc. SPIE 4314 (Security and Watermarking of Multimedia Contents III), s. 663–672, 2001 – tab. 1, rys. 3–5, wnioski (`Literatura/Error_correcting_code_performance_for_watermark_protection.pdf`).
+  * P. Fernandez, G. Couairon, H. Jégou, M. Douze, T. Furon, „The Stable Signature: Rooting Watermarks in Latent Diffusion Models”, ICCV 2023, arXiv:2303.15435 – §3.1 (równ. 1–2), §3.2 (równ. 3), założenie i.i.d. Bernoulli(0,5) pod H0 (`Literatura/The_Stable_Signature_Rooting_Watermarks_in_Latent_Diffusion_Models.pdf`; ta sama grupa co wagi `hidden_replicate.pth` z D3).
+  * NIST FIPS 202 (2015), SHA-3 Standard; NIST SP 800-107 Rev. 1 (2012), §5.1 – obcięty skrót; Unicode Standard Annex #15 – formy normalizacji (NFC); E. B. Wilson, „Probable Inference, the Law of Succession, and Statistical Inference”, JASA 22 (1927) – przedział udziału.
 
 ### D2. Scrambling ładunku
 * Opcjonalna deterministyczna permutacja bitów przed osadzeniem i jej odwrotność po ekstrakcji: PRNG ze stałym ziarnem `seed=42` albo transformata Arnolda dla logo kwadratowego.

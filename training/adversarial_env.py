@@ -1,12 +1,12 @@
-"""Środowisko treningu generatora ataku adwersarialnego ``dl_adv`` (Dodatek D4, etap D4.3).
+"""Środowisko treningu generatora ataku adwersarialnego ``dl_adv``.
 
-Specyfikacja: ``aplikacja.md`` §D4 oraz decyzje D4.1–D4.3 w ``logs/dev_journal.md``. Generator
+Generator
 ``core.dl_attacks.AdversarialGenerator`` uczy się perturbacji luminancji ``δ_Y = ε·tanh(G)``, która
 zbliża odczyt wtyczek wyroczni do losowego (BER = 0,5, NCC = 0) przy zachowanym SSIM::
 
     L = λ1·(1 − SSIM) + λ2·mean_k (0,5 − BER~_k)² + λ3·mean_k |NCC~_k| + λ_sat·mean relu(|G| − 3)²
 
-Ostatni wyraz (D4.4) trzyma wyjście ``G`` przed tanh w zakresie z niezerowym gradientem: bez niego
+Ostatni wyraz trzyma wyjście ``G`` przed tanh w zakresie z niezerowym gradientem: bez niego
 ``|G|`` rosło do tysięcy, tanh nasycało się w każdym pikselu i generator przestawał się uczyć.
 
 * Dane w RAM: procesy robocze ``DataLoader`` osadzają znak prawdziwymi wtyczkami wyroczni potokiem
@@ -18,19 +18,19 @@ Ostatni wyraz (D4.4) trzyma wyjście ``G`` przed tanh w zakresie z niezerowym gr
 * Ewaluacja walidacyjna w warunkach benchmarku (klucz ``seed = 42``, logo ``src/logo.png``):
   prawdziwe ``plugin.extract()`` i ``core.metrics`` dla wtyczek wyroczni i celów transferu (LSB, DCT,
   HiDDeN) wraz z odniesieniem ``gaussian_noise`` o równym ``attack_psnr`` (przewaga ΔBER).
-* Podział danych (D4.1): pozycje 0–99 listy ``sorted()`` nazw ``BOWS2/cover`` to zbiór testowy E.3,
+* Podział danych: pozycje 0–99 listy ``sorted()`` nazw ``BOWS2/cover`` to zbiór testowy benchmarku,
   100–499 walidacja, od 500 trening; pozostałe foldery ``--data`` są w całości treningowe, a każda
-  epoka losuje z domen po tyle samo obrazów (1:1). Rozłączność ze zbiorem E.3, ``bows2_100/``,
+  epoka losuje z domen po tyle samo obrazów (1:1). Rozłączność ze zbiorem testowym, ``bows2_100/``,
   ``classic/`` i ``src/`` jest sprawdzana po ścieżkach i SHA-256.
 * Po każdej epoce zapisywany jest checkpoint (wagi i metadane), a epoka najlepsza wg kryterium wyboru
-  D4.1 (``SELECTION_EPSILON``, ``SELECTION_MIN_SSIM``) trafia też do ``<output>_best.pt``. Stan wznowienia ``<output>_state.pt``
+  (``SELECTION_EPSILON``, ``SELECTION_MIN_SSIM``) trafia też do ``<output>_best.pt``. Stan wznowienia ``<output>_state.pt``
   powstaje co ``--save-every`` kroków, po treningu epoki i po jej walidacji; ``--resume`` kontynuuje
   od zapisanego kroku z tymi samymi partiami, co przebieg bez przerwy.
 * Zatrzymanie bez utraty postępu: Ctrl+C albo utworzenie pliku ``<output>.stop`` kończy trening po
   bieżącym kroku z zapisem stanu (kod wyjścia 130); ponowne Ctrl+C przerywa natychmiast, a stan
   pozostaje z ostatniego zapisu.
-* Ocena zapisanego checkpointu (D4.4): ``--evaluate <checkpoint> --records <csv>`` – pierwsze
-  ``--val-count`` obrazów walidacji D4.1 (rozłącznych ze zbiorem E.3 i z obrazami treningowymi
+* Ocena zapisanego checkpointu: ``--evaluate <checkpoint> --records <csv>`` – pierwsze
+  ``--val-count`` obrazów walidacji (rozłącznych ze zbiorem testowym i z obrazami treningowymi
   checkpointu) dla budżetów ``--val-epsilons``; wiersz na obraz × wtyczka × ε trafia do CSV dopiero
   po ukończeniu oceny, a zatrzymanie (Ctrl+C albo plik ``<csv>.stop``) kończy ją bez pliku wyników.
 
@@ -38,7 +38,7 @@ Uruchomienie z korzenia repozytorium::
 
     python -m training.adversarial_env --data workspace/datasets/BOWS2/cover workspace/datasets/coco9k --device cuda
     python -m training.adversarial_env --data workspace/datasets/BOWS2/cover workspace/datasets/coco9k --resume
-    python -m training.adversarial_env --evaluate core/checkpoints/dl_adv_generator.pt --records agents/scratchpad/dl_adv.csv --val-epsilons 2 4 6 8
+    python -m training.adversarial_env --evaluate core/checkpoints/dl_adv_generator.pt --records dl_adv_eval.csv --val-epsilons 2 4 6 8
 """
 
 import argparse
@@ -67,12 +67,9 @@ from core import attack_mgr, engine, metrics, payload_mgr
 from core.dl_attacks import (
     CHECKPOINTS_DIR,
     EPSILON_MAX,
-    GENERATOR_ARCHITECTURE,
-    GENERATOR_BASE_CHANNELS,
-    GENERATOR_LEVELS,
-    GENERATOR_VERSION,
     AdversarialGenerator,
     file_sha256,
+    generator_signature,
 )
 from core.image_mgr import is_image_name, load_image
 from core.storage_mgr import WORKSPACE_DIR
@@ -91,9 +88,9 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 DATASETS_DIR: Path = WORKSPACE_DIR / "datasets"
 SPLIT_SOURCE_DIR: Path = DATASETS_DIR / "BOWS2" / "cover"
 TEST_SET_SIZE: int = 100
-"""Pozycje 0–99 listy ``sorted()`` nazw ``SPLIT_SOURCE_DIR``: zbiór testowy E.3 (identyczny z ``bows2_100/``)."""
+"""Pozycje 0–99 listy ``sorted()`` nazw ``SPLIT_SOURCE_DIR``: zbiór testowy benchmarku (identyczny z ``bows2_100/``)."""
 VALIDATION_END: int = 500
-"""Pozycje 100–499: walidacja; od 500: trening (D4.1)."""
+"""Pozycje 100–499: walidacja; od 500: trening."""
 PROTECTED_DIRS: tuple[Path, ...] = (DATASETS_DIR / "bows2_100", DATASETS_DIR / "classic", PROJECT_ROOT / "src")
 DEFAULT_OUTPUT: Path = CHECKPOINTS_DIR / "dl_adv_generator.pt"
 TRAINING_STATE_SUFFIX: str = "_state"
@@ -118,7 +115,7 @@ EPSILON_MODES: tuple[str, ...] = (EPSILON_DISCRETE, EPSILON_CONTINUOUS)
 DEFAULT_VALIDATION_EPSILONS: tuple[float, ...] = (4.0,)
 SELECTION_EPSILON: float = 4.0
 SELECTION_MIN_SSIM: float = 0.95
-"""Kryterium wyboru z D4.1 (konfiguracja siatki i najlepsza epoka treningu): największa średnia ΔBER
+"""Kryterium wyboru (konfiguracja siatki i najlepsza epoka treningu): największa średnia ΔBER
 wtyczek wyroczni przy ``ε = 4`` przy średnim ``attack_ssim`` wyroczni ≥ 0,95."""
 
 DEFAULT_EPOCHS: int = 10
@@ -133,10 +130,10 @@ DEFAULT_SAVE_EVERY_STEPS: int = 250
 """Ok. 100 s treningu na RTX 3050 (0,4 s na krok); zapis stanu (generator i Adam, ok. 23 MB) trwa ułamek sekundy."""
 MIXED_PRECISION_DTYPE: torch.dtype = torch.bfloat16
 """bfloat16 ma zakres wykładnika float32: aktywacje dekodera rosną w treningu do ok. 6·10⁴ i w float16
-(maks. 65 504) przechodzą w ``inf`` (``logs/dev_journal.md``, D4.4); czas kroku jak float16."""
+(maks. 65 504) przechodzą w ``inf``; czas kroku jak float16."""
 SATURATION_THRESHOLD: float = 3.0
 """Próg ``|G|`` kary nasycenia: ``tanh(3) ≈ 0,995``, więc pełny budżet ``ε`` pozostaje osiągalny,
-a pochodna ``1 − tanh²`` nie spada poniżej ok. 0,01 (D4.4: bez kary ``|G|`` ≈ 6·10³)."""
+a pochodna ``1 − tanh²`` nie spada poniżej ok. 0,01 (bez kary ``|G|`` rosło do ok. 6·10³)."""
 MIN_GRADIENT_SCALE: float = 1.0
 """Skala ``GradScaler`` startuje od 2¹⁶ i maleje o połowę po każdym kroku z nieskończonym gradientem;
 spadek poniżej 1 oznacza powtarzające się kroki odrzucone, a przy skali 0 wagi stają się NaN."""
@@ -360,28 +357,28 @@ def require_stable_gradient_scale(scaler: torch.amp.GradScaler, where: str) -> N
 
 
 def list_images(folder: Path) -> list[Path]:
-    """Pliki obrazów leżące wprost w folderze w kolejności ``sorted()`` nazw (D4.1)."""
+    """Pliki obrazów leżące wprost w folderze w kolejności ``sorted()`` nazw."""
     names = sorted(entry.name for entry in folder.iterdir() if entry.is_file() and is_image_name(entry.name))
     return [folder / name for name in names]
 
 
 def split_source_files(source: Path = SPLIT_SOURCE_DIR) -> tuple[list[Path], list[Path], list[Path]]:
-    """Zbiór testowy E.3, walidacyjny i pula treningowa z pozycji listy ``sorted()`` nazw ``source``.
+    """Zbiór testowy, walidacyjny i pula treningowa z pozycji listy ``sorted()`` nazw ``source``.
 
     Raises:
         FileNotFoundError: Brak folderu ``source``.
         ValueError: Folder ma nie więcej obrazów niż ``VALIDATION_END``.
     """
     if not source.is_dir():
-        raise FileNotFoundError(f"Brak zbioru źródłowego podziału D4.1: {source}.")
+        raise FileNotFoundError(f"Brak zbioru źródłowego podziału danych: {source}.")
     files = list_images(source)
     if len(files) <= VALIDATION_END:
-        raise ValueError(f"Zbiór {source} ma {len(files)} obrazów, podział D4.1 wymaga więcej niż {VALIDATION_END}.")
+        raise ValueError(f"Zbiór {source} ma {len(files)} obrazów, podział danych wymaga więcej niż {VALIDATION_END}.")
     return files[:TEST_SET_SIZE], files[TEST_SET_SIZE:VALIDATION_END], files[VALIDATION_END:]
 
 
 def protected_files(source: Path = SPLIT_SOURCE_DIR) -> list[Path]:
-    """Pliki wyłączone z treningu i walidacji: zbiór testowy E.3 oraz obrazy ``PROTECTED_DIRS``."""
+    """Pliki wyłączone z treningu i walidacji: zbiór testowy oraz obrazy ``PROTECTED_DIRS``."""
     test_files = split_source_files(source)[0]
     return [*test_files, *(path for folder in PROTECTED_DIRS if folder.is_dir() for path in list_images(folder))]
 
@@ -394,11 +391,11 @@ def file_digests(paths: Iterable[Path]) -> dict[Path, str]:
 
 
 def require_disjoint(candidates: Mapping[Path, str], protected: Sequence[Path]) -> None:
-    """Asercja rozłączności (D4.1): żaden plik treningowy ani walidacyjny nie jest plikiem chronionym ani jego kopią.
+    """Asercja rozłączności: żaden plik treningowy ani walidacyjny nie jest plikiem chronionym ani jego kopią.
 
     Args:
         candidates: Pliki treningowe i walidacyjne z sumami SHA-256.
-        protected: Zbiór testowy E.3 i pozostałe pliki chronione (``protected_files``).
+        protected: Zbiór testowy i pozostałe pliki chronione (``protected_files``).
 
     Raises:
         ValueError: Ta sama ścieżka albo ta sama suma SHA-256 co plik chroniony.
@@ -408,13 +405,13 @@ def require_disjoint(candidates: Mapping[Path, str], protected: Sequence[Path]) 
     for path, digest in candidates.items():
         clash = protected_paths.get(path.resolve()) or protected_digests.get(digest)
         if clash is not None:
-            raise ValueError(f"Plik {path} pokrywa się z plikiem chronionym {clash} (zbiór testowy E.3, classic/ lub src/).")
+            raise ValueError(f"Plik {path} pokrywa się z plikiem chronionym {clash} (zbiór testowy, classic/ lub src/).")
 
 
 def build_split(
     data_dirs: Sequence[Path], max_images: int | None, val_count: int, seed: int, source: Path = SPLIT_SOURCE_DIR
 ) -> DataSplit:
-    """Podział D4.1 z asercją rozłączności.
+    """Podział danych z asercją rozłączności.
 
     Folder ``source`` w ``data_dirs`` wnosi do treningu pozycje od ``VALIDATION_END``, pozostałe foldery
     wszystkie obrazy. ``max_images`` ogranicza trening do tylu obrazów (po równo z każdej domeny,
@@ -473,7 +470,7 @@ def plugin_info(key: str) -> engine.PluginInfo:
 
 @functools.lru_cache(maxsize=None)
 def oracle_surrogates(keys: tuple[str, ...] = ORACLE_PLUGIN_KEYS) -> tuple[SurrogateExtractor, ...]:
-    """Odpowiedniki wtyczek wyroczni z domyślnymi ``params`` (D4.1) dla ładunku profilu A."""
+    """Odpowiedniki wtyczek wyroczni z domyślnymi ``params`` dla ładunku profilu A."""
     return tuple(surrogate_for(plugin_info(key), PAYLOAD_PROFILE.n_bits) for key in keys)
 
 
@@ -627,7 +624,7 @@ def ssim_per_image(reference: torch.Tensor, compared: torch.Tensor) -> torch.Ten
 
 
 def soft_normalized_correlation(margins: torch.Tensor, bits: torch.Tensor) -> torch.Tensor:
-    """``NCC~``: korelacja Pearsona ładunku ``w`` z marginesami ``z`` (``aplikacja.md`` §D4), ``(B,)``."""
+    """``NCC~``: korelacja Pearsona ładunku ``w`` z marginesami ``z``, ``(B,)``."""
     payload = bits.to(margins.dtype)
     payload = payload - payload.mean(dim=-1, keepdim=True)
     centered = margins - margins.mean(dim=-1, keepdim=True)
@@ -682,7 +679,7 @@ def build_trainer(config: TrainingConfig, surrogates: tuple[SurrogateExtractor, 
 
 
 def train_step(trainer: Trainer, batch: Mapping[str, Any]) -> dict[str, float]:
-    """Jeden krok gradientowy straty D4.1 z karą nasycenia; zwraca wyrazy straty i miary miękkie każdej wtyczki."""
+    """Jeden krok gradientowy straty ``L`` z karą nasycenia; zwraca wyrazy straty i miary miękkie każdej wtyczki."""
     device = trainer.device
     images = batch["image"].to(device, non_blocking=True).float()
     bits = batch["bits"].to(device, non_blocking=True)
@@ -893,7 +890,7 @@ def evaluation_executor(workers: int) -> Iterator[concurrent.futures.Executor | 
     """Pula procesów ewaluacji (``spawn``) albo ``None`` – obliczenia w bieżącym procesie przy ``workers = 0``.
 
     Każdy proces dostaje ``cpu_count // workers`` wątków ``torch``: ekstrakcja HiDDeN na CPU trwa
-    1,26 s w jednym wątku i 0,77 s w dwóch (``logs/dev_journal.md``, D4.3). Przy wyjątku (np. po
+    1,26 s w jednym wątku i 0,77 s w dwóch. Przy wyjątku (np. po
     Ctrl+C) zadania jeszcze nierozpoczęte są anulowane, więc zamknięcie puli nie czeka na resztę walidacji.
     """
     if workers == 0:
@@ -978,13 +975,13 @@ def summarize_validation(records: pd.DataFrame) -> list[dict[str, Any]]:
 
 
 def oracle_means(summary: Sequence[Mapping[str, Any]], epsilon: float) -> dict[str, float]:
-    """Średnie ΔBER i ``attack_ssim`` wtyczek wyroczni przy budżecie ``epsilon`` (kryterium wyboru z D4.1)."""
+    """Średnie ΔBER i ``attack_ssim`` wtyczek wyroczni przy budżecie ``epsilon`` (kryterium wyboru)."""
     rows = [row for row in summary if row["plugin"] in ORACLE_PLUGIN_KEYS and row["epsilon"] == epsilon]
     return {name: float(np.mean([row[name] for row in rows])) for name in ("ber_advantage", "attack_ssim")}
 
 
 def selection_score(summary: Sequence[Mapping[str, Any]]) -> float | None:
-    """Średnia ΔBER wyroczni przy ``SELECTION_EPSILON`` albo ``None``: brak tego ``ε`` w walidacji lub SSIM poniżej progu D4.1."""
+    """Średnia ΔBER wyroczni przy ``SELECTION_EPSILON`` albo ``None``: brak tego ``ε`` w walidacji lub SSIM poniżej ``SELECTION_MIN_SSIM``."""
     if not any(row["epsilon"] == SELECTION_EPSILON for row in summary):
         return None
     means = oracle_means(summary, SELECTION_EPSILON)
@@ -1009,7 +1006,7 @@ def format_metrics(values: Mapping[str, float]) -> str:
 def format_validation(summary: Sequence[Mapping[str, Any]]) -> str:
     """Wiersze walidacji: wtyczka, ``ε``, BER (szum), ΔBER z 95% CI, NCC, ``attack_psnr``, ``attack_ssim``.
 
-    Pierwsze wiersze podają kryterium wyboru konfiguracji z D4.1 dla każdego ``ε``: średnią ΔBER
+    Pierwsze wiersze podają kryterium wyboru konfiguracji dla każdego ``ε``: średnią ΔBER
     i średni ``attack_ssim`` wtyczek wyroczni.
     """
     lines = []
@@ -1030,7 +1027,7 @@ def file_listing(paths: Sequence[Path], digests: Mapping[Path, str]) -> dict[str
     """Lista plików do metadanych: folder (względem korzenia repozytorium) → nazwy plików i sumy SHA-256.
 
     Sumy są zapisane bajtowo jako ``uint8 (N, 32)``, a ścieżka folderu raz na folder, aby checkpoint
-    z listami ok. 18,5 tys. plików mieścił się w limicie 10 MB wyjątku ``.gitignore`` (D4.4).
+    z listami ok. 18,5 tys. plików mieścił się w limicie 10 MB pliku wag w repozytorium.
     """
     folders: dict[Path, list[Path]] = {}
     for path in paths:
@@ -1060,21 +1057,10 @@ def epsilon_train_meta(mode: str) -> dict[str, Any]:
     return {"mode": mode, "range": [0.0, EPSILON_MAX]}
 
 
-def generator_signature() -> dict[str, Any]:
-    """Architektura generatora w metadanych checkpointu, sprawdzana przy wczytaniu wag."""
-    return {
-        "architecture": GENERATOR_ARCHITECTURE,
-        "version": GENERATOR_VERSION,
-        "base_channels": GENERATOR_BASE_CHANNELS,
-        "levels": GENERATOR_LEVELS,
-        "epsilon_max": EPSILON_MAX,
-    }
-
-
 def checkpoint_meta(
     config: TrainingConfig, split: DataSplit, surrogates: Sequence[SurrogateExtractor], epochs: int, history: list[Any]
 ) -> dict[str, Any]:
-    """Metadane checkpointu (D4.3): architektura i wersja, ``ε_train``, wyrocznia, klucze, dane, epoki, wagi λ."""
+    """Metadane checkpointu: architektura i wersja, ``ε_train``, wyrocznia, klucze, dane, epoki, wagi λ."""
     return {
         **generator_signature(),
         "epsilon_train": epsilon_train_meta(config.epsilon_mode),
@@ -1194,7 +1180,7 @@ def restore_training_state(trainer: Trainer, config: TrainingConfig) -> tuple[in
 
 
 def require_output_outside_workspace(output: Path) -> None:
-    """Checkpoint i wyniki oceny nie mogą trafić do ``workspace/`` (środowisko działa wyłącznie w RAM, D4.3).
+    """Checkpoint i wyniki oceny nie mogą trafić do ``workspace/`` (środowisko działa wyłącznie w RAM).
 
     Raises:
         ValueError: Ścieżka wyjściowa leży w ``workspace/``.
@@ -1208,7 +1194,7 @@ def build_loader(config: TrainingConfig, split: DataSplit, plugin_count: int) ->
 
     Procesy robocze kończą się z końcem epoki (``persistent_workers=False``), aby nie działały razem
     z pulą ewaluacji: każdy proces z ``torch`` rezerwuje pamięć bibliotek CUDA, a 12 procesów naraz
-    przekroczyło plik stronicowania Windows (``WinError 1455``, ``logs/dev_journal.md``, D4.3).
+    przekroczyło plik stronicowania Windows (``WinError 1455``).
     """
     sampler = BalancedBatchSampler(
         [len(files) for files in split.domains], plugin_count, config.batch_size, config.epsilon_mode, config.seed
@@ -1285,7 +1271,7 @@ def _run_epochs(config: TrainingConfig, stop: StopRequest) -> list[dict[str, Any
         save_training_state(trainer, epoch, progress, history, config)
         print(
             f"epoka {epoch}/{config.epochs}  {format_metrics(losses)}  trening={trained - started:.1f}s  "
-            f"walidacja={time.perf_counter() - trained:.1f}s  najlepsza epoka (D4.1): {best}\n"
+            f"walidacja={time.perf_counter() - trained:.1f}s  najlepsza epoka: {best}\n"
             f"{format_validation(summary)}",
             flush=True,
         )
@@ -1321,7 +1307,7 @@ def listed_digests(listing: Mapping[str, Mapping[str, Any]]) -> set[str]:
 
 
 def evaluation_files(val_count: int, meta: Mapping[str, Any]) -> list[Path]:
-    """Pierwsze ``val_count`` obrazów walidacji D4.1, rozłącznych ze zbiorem E.3 i z obrazami treningowymi checkpointu.
+    """Pierwsze ``val_count`` obrazów walidacji, rozłącznych ze zbiorem testowym i z obrazami treningowymi checkpointu.
 
     Raises:
         ValueError: Obraz walidacji pokrywa się z plikiem chronionym albo z obrazem treningowym checkpointu.
@@ -1337,7 +1323,7 @@ def evaluation_files(val_count: int, meta: Mapping[str, Any]) -> list[Path]:
 
 
 def evaluate_checkpoint(config: EvaluationConfig) -> pd.DataFrame:
-    """Ocena zapisanego checkpointu w warunkach benchmarku (D4.4) z zapisem wierszy ``evaluate`` do CSV.
+    """Ocena zapisanego checkpointu w warunkach benchmarku z zapisem wierszy ``evaluate`` do CSV.
 
     Atak inferencyjny jest deterministyczny w obrębie urządzenia, a szum odniesienia ma stałe ziarno,
     więc dwa przebiegi na tym samym urządzeniu dają identyczny plik wyników.
@@ -1372,14 +1358,14 @@ def evaluate_checkpoint(config: EvaluationConfig) -> pd.DataFrame:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig | EvaluationConfig:
-    """Argumenty wiersza poleceń z wartościami domyślnymi z D4.1 i D4.3; ``--evaluate`` wybiera ocenę checkpointu."""
+    """Argumenty wiersza poleceń z wartościami domyślnymi treningu; ``--evaluate`` wybiera ocenę checkpointu."""
     default_device = "cuda" if torch.cuda.is_available() else "cpu"
     defaults = LossWeights()
-    parser = argparse.ArgumentParser(description="Trening generatora ataku adwersarialnego dl_adv (Dodatek D4).")
+    parser = argparse.ArgumentParser(description="Trening generatora ataku adwersarialnego dl_adv.")
     parser.add_argument(
         "--data", type=Path, nargs="+",
         help=f"Trening: foldery domen treningowych; {SPLIT_SOURCE_DIR.relative_to(PROJECT_ROOT).as_posix()} wnosi "
-        f"pozycje od {VALIDATION_END} (podział D4.1), pozostałe – wszystkie obrazy.",
+        f"pozycje od {VALIDATION_END} (podział danych), pozostałe – wszystkie obrazy.",
     )
     parser.add_argument(
         "--evaluate", type=Path, metavar="CHECKPOINT",

@@ -1,4 +1,4 @@
-# Motyw i konfiguracja lokalna GUI: agents/prompts/gui.md §2 (Streamlit 1.67).
+# Motyw ciemny i konfiguracja lokalna GUI (wyłącznie localhost, Streamlit 1.67).
 
 [theme]
 base = "dark"

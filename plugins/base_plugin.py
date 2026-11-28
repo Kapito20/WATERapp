@@ -2,10 +2,11 @@
 
 Każda wtyczka w ``plugins/`` definiuje klasę ``WatermarkPlugin`` dziedziczącą
 po ``BasePlugin`` oraz słownik ``PLUGIN_CONFIG`` na poziomie modułu
-(``plugin.md`` §1). Typy i kształty danych: ``projekt.md`` §2. Chronione pomocniki walidacji
+Obraz w przestrzeni wtyczki to ``uint8`` o kształcie ``(512, 512)`` (kanał Y) lub ``(512, 512, 3)``
+(RGB), a ładunek – wektor ``uint8`` bitów ``{0, 1}``. Chronione pomocniki walidacji
 (``_validate_image``, ``_validate_payload``, ``_require_in_range``, ``_require_choice``) ujednolicają
 typy wyjątków wszystkich wtyczek: ``TypeError`` dla obiektu spoza ``np.ndarray``, ``ValueError`` dla
-błędnego typu danych, kształtu, bitów i wartości parametrów (``plugin.md`` §1.2).
+błędnego typu danych, kształtu, bitów i wartości parametrów.
 """
 
 import math
@@ -66,7 +67,7 @@ class BasePlugin(ABC):
         """
 
     def effective_capacity_bits(self) -> int:
-        """Rzeczywista pojemność w bitach przy bieżących parametrach instancji (``plugin.md`` §1.2).
+        """Rzeczywista pojemność w bitach przy bieżących parametrach instancji.
 
         Domyślnie ``PLUGIN_CONFIG["max_capacity_bits"]`` modułu wtyczki; wtyczka, której
         pojemność zależy od ``params`` (np. ``level``, ``step``, ``num_sets``), nadpisuje tę metodę.
@@ -74,7 +75,7 @@ class BasePlugin(ABC):
         return int(_plugin_config(type(self))[CAPACITY_CONFIG_KEY])
 
     def _validate_image(self, image: Any, name: str = "image") -> None:
-        """Sprawdza obraz w przestrzeni wtyczki (``projekt.md`` §2).
+        """Sprawdza obraz w przestrzeni wtyczki.
 
         Oczekiwany kształt wynika z pierwszego elementu ``PLUGIN_CONFIG["supported_colorspaces"]``:
         ``(512, 512, 3)`` dla ``"RGB"``, w pozostałych przypadkach ``(512, 512)`` (kanał Y).
@@ -97,7 +98,7 @@ class BasePlugin(ABC):
 
     @staticmethod
     def _validate_payload(payload_bits: Any) -> np.ndarray:
-        """Sprawdza wektor bitów ładunku (``projekt.md`` §2) i zwraca jego kopię.
+        """Sprawdza wektor bitów ładunku i zwraca jego kopię.
 
         Kopia chroni wejście przed modyfikacją w miejscu przez kroki ``embed()``.
 
@@ -117,7 +118,7 @@ class BasePlugin(ABC):
 
     @staticmethod
     def _require_in_range(name: str, value: Any, low: float, high: float) -> None:
-        """Sprawdza parametr liczbowy względem przedziału domkniętego ``[low, high]`` (``plugin.md`` §1.3).
+        """Sprawdza parametr liczbowy względem przedziału domkniętego ``[low, high]``.
 
         Granice ``low`` i ``high`` pochodzą z jednego źródła: stałych modułu wtyczki użytych też
         w ``PLUGIN_CONFIG["params"]``.
@@ -136,7 +137,7 @@ class BasePlugin(ABC):
 
     @staticmethod
     def _require_choice(name: str, value: Any, choices: Collection[Any]) -> None:
-        """Sprawdza parametr wyliczeniowy względem listy ``choices`` (``plugin.md`` §1.3).
+        """Sprawdza parametr wyliczeniowy względem listy ``choices``.
 
         Raises:
             ValueError: ``value`` spoza ``choices``.

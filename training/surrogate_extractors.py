@@ -1,6 +1,6 @@
-"""Różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni ataku adwersarialnego (Dodatek D4, etap D4.2).
+"""Różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni ataku adwersarialnego.
 
-Specyfikacja: ``aplikacja.md`` §D4 i ustalenia D4.1 w ``logs/dev_journal.md``. Każdy odpowiednik
+Każdy odpowiednik
 odtwarza w PyTorch potok ``extract()`` jednej wtyczki wyroczni (dekoder zastępczy z konstrukcji),
 a twardą decyzję bitu zastępuje marginesem ``z`` znormalizowanym do ±1 w punkcie osadzenia
 (``z > 0`` – bit 1, ``z ≤ 0`` – bit 0):
@@ -17,7 +17,7 @@ Athalye, Carlini, Wagner 2018; atak adaptacyjny – Tramèr i in. 2020). Materia
 wektory rozpraszające, dither, nośniki wtyczki nieślepej, bity remisów) pochodzi z funkcji wtyczki
 dla danego ``seed``, więc odpowiednik nie powiela losowania. Odpowiedniki liczą w float64 jak
 wtyczki NumPy: w float32 szum zaokrągleń współczynników DWT (ok. 1e-4) zmienia parzystość węzłów
-trójek o Δ < 1e-3 w płaskich obszarach (``logs/dev_journal.md``, D4.2).
+trójek o Δ < 1e-3 w płaskich obszarach.
 """
 
 import functools
@@ -45,9 +45,9 @@ OPENCV_LUMA_WEIGHTS: tuple[int, int, int] = (4899, 9617, 1868)
 OPENCV_LUMA_SHIFT: int = 14
 BT601_LUMA_WEIGHTS: tuple[float, float, float] = (0.299, 0.587, 0.114)
 CONTINUOUS_MARGIN_TEMPERATURE: float = 0.25
-"""Temperatura marginesów ciągłych: BER~ w punkcie osadzenia σ(−4) ≈ 0,018 (``logs/dev_journal.md``, D4.2)."""
+"""Temperatura marginesów ciągłych: BER~ w punkcie osadzenia σ(−4) ≈ 0,018."""
 VOTE_BALANCE_TEMPERATURE: float = 0.05
-"""Temperatura bilansu głosów DWT: mediana s·z obrazu znakowanego 0,33 (``logs/dev_journal.md``, D4.2)."""
+"""Temperatura bilansu głosów DWT: mediana s·z obrazu znakowanego 0,33."""
 
 
 def round_ste(pixels: torch.Tensor) -> torch.Tensor:
@@ -174,7 +174,7 @@ def hard_bits(margins: torch.Tensor) -> torch.Tensor:
 
 
 def soft_bit_error_rate(margins: torch.Tensor, bits: torch.Tensor, temperature: float) -> torch.Tensor:
-    """Oczekiwany BER przy miękkiej decyzji: ``mean_i σ(−s_i·z_i/T)``, ``s_i = 2w_i − 1`` (``aplikacja.md`` §D4).
+    """Oczekiwany BER przy miękkiej decyzji: ``mean_i σ(−s_i·z_i/T)``, ``s_i = 2w_i − 1``.
 
     Args:
         margins: Marginesy ``(B, K)`` odpowiednika.

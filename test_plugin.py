@@ -1,4 +1,4 @@
-"""Pełna weryfikacja nowej wtyczki znakowania przed przyjęciem do ``workspace/plugins/`` (``plugin.md`` §7).
+"""Pełna weryfikacja nowej wtyczki znakowania przed przyjęciem do ``workspace/plugins/``.
 
 Uruchomienie:
     python test_plugin.py --plugin <katalog>/<klucz>_plugin.py [--workspace workspace] [--json]
@@ -7,7 +7,7 @@ Kolejne grupy kontroli; grupa niezaliczona zatrzymuje następne:
 1. Plik: nazwa ``<klucz>_plugin.py`` (klucz: małe litery ASCII, cyfry i ``_``), składnia Pythona w UTF-8.
 2. Skan statyczny (bez wykonania kodu): importy wyłącznie z ``ALLOWED_IMPORTS``, brak wywołań I/O
    (w tym modułów ``FORBIDDEN_IO_MODULES``), konsoli i ``eval``/``exec`` oraz globalnego generatora
-   ``numpy.random`` (``plugin.md`` §3, §6), ``PLUGIN_CONFIG`` i klasa ``WatermarkPlugin`` na poziomie
+   ``numpy.random``, ``PLUGIN_CONFIG`` i klasa ``WatermarkPlugin`` na poziomie
    modułu. Wywołanie jest oceniane według obiektu: metody obiektu wtyczki (``self.save()``) są dozwolone.
 3. Import i rejestr: import modułu, klucze ``PLUGIN_CONFIG`` wymagane przez silnik, klasa dziedzicząca
    po ``BasePlugin`` oraz rozwiązanie ewentualnych konfliktów rejestru przy imporcie: klucz pliku
@@ -16,9 +16,9 @@ Kolejne grupy kontroli; grupa niezaliczona zatrzymuje następne:
    bez odrzucenia; wtyczka użytkownika o tym samym kluczu jest aktualizowana). Plik wtyczki bazowej
    z ``plugins/<podkatalog>/`` jest weryfikowany ponownie bez zmian rejestru.
 4. Kontrakt: profile z ``payload_mgr.PROFILES``, ``test.verify_plugin`` dla każdego zadeklarowanego
-   profilu (``plugin.md`` §5), spójność ``effective_capacity_bits()`` z ``max_capacity_bits`` i z
+   profilu, spójność ``effective_capacity_bits()`` z ``max_capacity_bits`` i z
    ``embed()``/``extract()`` (także dla niestandardowych ``params``, gdy wtyczka nadpisuje tę metodę),
-   ekstrakcja z obrazu nieznakowanego jak w planie FPR (``plugin.md`` §3) oraz ``ValueError`` z
+   ekstrakcja z obrazu nieznakowanego jak w planie FPR oraz ``ValueError`` z
    ``__init__()`` dla wartości spoza ``min``/``max``/``choices`` i liczb nieskończonych.
 5. Silnik: kopia w tymczasowym ``workspace/plugins/`` (wtyczka bazowa – bez kopii), wykrycie przez ``engine.discover_plugins`` i
    ``engine.run`` na ``src/example.png`` z 8 atakami klasycznymi (``attack_mgr.classical_attack_names()``,
@@ -93,7 +93,7 @@ FORBIDDEN_METHODS = frozenset(
 )
 """Nazwy operacji I/O wywoływanych na modułach (``np.load``, ``cv2.imread``) i na obiektach (``arr.tofile``)."""
 FORBIDDEN_IO_MODULES: tuple[str, ...] = ("skimage.io", "scipy.io", "torchvision.io", "torch.hub", "imageio")
-"""Moduły, których import lub dowolne wywołanie jest operacją I/O (``plugin.md`` §7)."""
+"""Moduły, których import lub dowolne wywołanie jest operacją I/O."""
 OWN_OBJECT_NAMES = frozenset({"self", "cls"})
 """Obiekt wtyczki: jego metody (``self.load()``, ``self.save()``) nie są wywołaniami bibliotek I/O."""
 NUMPY_RANDOM = "numpy.random"
@@ -103,7 +103,7 @@ ALLOWED_NUMPY_RANDOM = frozenset(
 INVALID_CHOICE = "__poza_choices__"
 NON_FINITE_VALUES: tuple[float, float] = (math.nan, math.inf)
 CAPACITY_PROBE_EXTRA_BITS = 64
-"""Bity ładunku ponad ``effective_capacity_bits()`` (dopełniane zerami, ``plugin.md`` §3) i liczba ostatnich
+"""Bity ładunku ponad ``effective_capacity_bits()`` (dopełniane zerami) i liczba ostatnich
 bitów przed pojemnością, które muszą być odczytem (64 zera losowego ładunku: prawdopodobieństwo 2^-64)."""
 CAPACITY_PROBE_SEED = 0
 
@@ -115,10 +115,10 @@ GROUP_ENGINE = "Silnik"
 GROUP_RUN = "Testy"
 
 UNCALIBRATED_DOMAINS = frozenset({"Spatial"})
-"""Domeny bez kalibracji siły do PSNR 40 ± 1 dB (LSB); wspólne z ``agents/tool/check_plugins.py``."""
+"""Domeny bez kalibracji siły do PSNR 40 ± 1 dB (LSB)."""
 CALIBRATION_PROFILE = "A"
 CALIBRATION_PSNR_DB: tuple[float, float] = (39.0, 41.0)
-"""Przedział kalibracji PSNR (RGB) profilu A (``plugin.md`` §5); wspólny z ``agents/tool/check_plugins.py``."""
+"""Przedział kalibracji PSNR (RGB) profilu A."""
 PSNR_METRIC = "PSNR (RGB) [dB]"
 SSIM_METRIC = "SSIM (RGB)"
 REPORTED_METRIC_PREFIXES = ("PSNR (RGB)", "SSIM (RGB)", "BER (bez ataku)", "NCC (bez ataku)", "BER po RGB")
@@ -192,7 +192,7 @@ class StaticFindings:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Pełna weryfikacja nowej wtyczki WATERapp (plugin.md §7).")
+    parser = argparse.ArgumentParser(description="Pełna weryfikacja nowej wtyczki WATERapp.")
     parser.add_argument("--plugin", required=True, type=Path, help="Plik <klucz>_plugin.py wtyczki.")
     parser.add_argument(
         "--workspace",
@@ -260,13 +260,13 @@ def check_static(report: PluginTestReport, tree: ast.Module) -> bool:
     report.check(GROUP_STATIC, f"Importy wyłącznie z listy: {allowed}", not findings.imports, "; ".join(findings.imports))
     report.check(
         GROUP_STATIC,
-        "Brak operacji dyskowych, konsoli i eval/exec (Zero I/O, plugin.md §6)",
+        "Brak operacji dyskowych, konsoli i eval/exec (Zero I/O)",
         not findings.calls,
         "; ".join(findings.calls),
     )
     report.check(
         GROUP_STATIC,
-        "Losowość wyłącznie z np.random.default_rng(self.seed) (plugin.md §3)",
+        "Losowość wyłącznie z np.random.default_rng(self.seed)",
         not findings.randomness,
         "; ".join(findings.randomness),
     )
@@ -361,7 +361,7 @@ def check_import(report: PluginTestReport, path: Path) -> tuple[dict[str, Any], 
 
 
 def check_registry(report: PluginTestReport, path: Path, config: dict[str, Any], workspace: Path) -> bool:
-    """Grupa 3b: rozwiązanie konfliktów klucza i ``name`` względem rejestru (``plugin.md`` §1.3, §7)."""
+    """Grupa 3b: rozwiązanie konfliktów klucza i ``name`` względem rejestru."""
     if engine.is_builtin_plugin(path):
         return report.check(GROUP_REGISTRY, "Wtyczka bazowa z plugins/<podkatalog>/ (rejestr bez zmian)", True)
     original_key = report.key
@@ -472,11 +472,11 @@ def _warn_uncalibrated(report: PluginTestReport, values: dict[str, str]) -> None
     ssim = _as_float(values.get(SSIM_METRIC))
     if psnr is not None and not low <= psnr <= high:
         report.warn(
-            f"PSNR (RGB) profilu A = {psnr:.2f} dB poza zakresem kalibracji {low:g}–{high:g} dB (plugin.md §5): "
+            f"PSNR (RGB) profilu A = {psnr:.2f} dB poza zakresem kalibracji {low:g}–{high:g} dB: "
             "porównanie z wtyczkami bazowymi nie odbywa się przy równej niewidoczności."
         )
     if ssim is not None and ssim < metrics.SSIM_MIN:
-        report.warn(f"SSIM (RGB) profilu A = {ssim:.4f} < {metrics.SSIM_MIN} (plugin.md §5).")
+        report.warn(f"SSIM (RGB) profilu A = {ssim:.4f} < {metrics.SSIM_MIN}.")
 
 
 def unmarked_covers(config: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
@@ -494,7 +494,7 @@ def check_capacity(
     """``effective_capacity_bits()`` równe ``max_capacity_bits`` przy domyślnych ``params`` i zgodne z ``embed()``/``extract()``.
 
     Zgodność z osadzaniem sprawdza losowy ładunek dłuższy od pojemności ``K``: ``extract()`` dopełnia
-    zerami bity od ``K`` (``plugin.md`` §3), a ostatnie z ``E = min(K, najdłuższy profil z profiles)``
+    zerami bity od ``K``, a ostatnie z ``E = min(K, najdłuższy profil z profiles)``
     bitów, na których silnik liczy BER i NCC, są odczytem, nie dopełnieniem. ``K`` ponad ``E`` może
     być górną granicą pojemności zależnej od obrazu (DCT: zbiory bez ciągu zer są pomijane).
     Kryterium jest strukturalne, a nie BER: przy pełnym ładunku na niestandardowych ``params`` BER
@@ -532,7 +532,7 @@ def check_capacity(
     scope = "domyślnych i niestandardowych params" if overridden else "domyślnych params"
     report.check(
         GROUP_CONTRACT,
-        f"embed()/extract() zgodne z effective_capacity_bits() dla {scope} (plugin.md §1.2, §3)",
+        f"embed()/extract() zgodne z effective_capacity_bits() dla {scope}",
         not problems,
         "; ".join(problems),
     )
@@ -593,7 +593,7 @@ def check_unmarked_extraction(
     profiles: list[str],
     covers: tuple[np.ndarray, np.ndarray],
 ) -> None:
-    """Plan FPR (``plugin.md`` §3): ``extract()`` z nieznakowanego obrazu, dla wtyczki nieślepej z innym nośnikiem jako referencją."""
+    """Plan FPR: ``extract()`` z nieznakowanego obrazu, dla wtyczki nieślepej z innym nośnikiem jako referencją."""
     blind = bool(config.get("is_blind", True))
     cover, other_cover = covers
     problems: list[str] = []
@@ -619,7 +619,7 @@ def check_unmarked_extraction(
     report.check(
         GROUP_CONTRACT,
         f"extract() obrazu nieznakowanego{pair}: wektor {{0, 1}} bez wyjątku, dzielenia przez zero i NaN "
-        "(plan FPR, plugin.md §3)",
+        "(plan FPR)",
         not problems,
         "; ".join(problems),
     )
@@ -660,7 +660,7 @@ def _check_param_validation(
         ]
         report.check(
             GROUP_CONTRACT,
-            f"__init__() odrzuca {name} spoza dozwolonych wartości (ValueError, plugin.md §1.3)",
+            f"__init__() odrzuca {name} spoza dozwolonych wartości (ValueError)",
             not problems,
             "; ".join(problems),
         )
@@ -717,7 +717,7 @@ def _run_pipeline(report: PluginTestReport, profile: str, attacks: list[str], wo
         if ber_none > metrics.BER_MAX_UNATTACKED:
             report.warn(
                 f"Profil {profile}: BER bez ataku w silniku = {ber_none:.4f} > {metrics.BER_MAX_UNATTACKED} "
-                "(scalenie Y' do RGB i ponowne rozdzielenie, 01_PROJECT_ASSUMPTIONS.md §2)."
+                "(scalenie Y' do RGB i ponowne rozdzielenie)."
             )
     attacked = ", ".join(f"{attack}={ber_by_attack[attack]:.3f}" for attack in attacks if attack in ber_by_attack)
     if attacked:

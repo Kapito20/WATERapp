@@ -28,7 +28,7 @@ Opis działania i mapowanie pseudokodu (§II-C artykułu):
 Ograniczenia i pojemność:
 - Jednostka nośna: blok 4x4 podpasma 256x256 (64 · 64 = 4096 bloków na podpasmo), jeden bit
   na blok, dwa podpasma: 8192 bitów (profile A i B). Bity powyżej pojemności nie są osadzane,
-  a ``extract()`` dopełnia wynik zerami (plugin.md §3).
+  a ``extract()`` dopełnia wynik zerami.
 - Oznaczane są tylko bloki niosące bity, więc zniekształcenie rośnie z długością ładunku:
   profil B przy tej samej Δ ma PSNR niższy o ok. 6 dB niż profil A.
 - Zmiana S[0] o d zmienia blok o d·u₁v₁ᵀ (norma Frobeniusa d), a po odwrotnej DWT Haar
@@ -40,13 +40,13 @@ Ograniczenia i pojemność:
 - Falka jest stała (Haar, jak w artykule): kompensacja obcinania wymaga, by blok 8x8 pikseli
   był dokładnym nośnikiem bloków 4x4 podpasm, co zachodzi tylko dla Haar.
 - Hiperparametry domyślne: seed=42, delta=52,0 (kalibracja: PSNR 40 ± 1 dB na
-  src/example.png, ``logs/dev_journal.md``).
+  src/example.png).
 
 Odstępstwa od artykułu:
-- Ładunek bitowy i wariant ślepy QIM (plugin.md §4.5) zamiast addytywnego S^k + α·W^k
+- Ładunek bitowy i wariant ślepy QIM zamiast addytywnego S^k + α·W^k
   z obrazem znaku: ekstrakcja (krok 3, D*^k = U_W^k·S*^k·V_W^kᵀ) wymaga U_W, V_W
-  wyznaczonych z SVD macierzy S^k + α·W^k, czyli zakazanych danych z ładunku (plugin.md
-  §1.4; atak niejednoznaczności), a równanie (5) dodatkowo S^k oryginału.
+  wyznaczonych z SVD macierzy S^k + α·W^k, czyli zakazanych danych z ładunku (atak
+  niejednoznaczności), a równanie (5) dodatkowo S^k oryginału.
 - SVD bloków 4x4 zamiast SVD całego podpasma: podpasmo 256x256 ma tylko 256 wartości
   osobliwych, a jedna wartość osobliwa niesie jeden bit (512 bitów na dwa podpasma < 1024
   bitów profilu A).
@@ -54,7 +54,7 @@ Odstępstwa od artykułu:
   aby ładunek krótszy od pojemności rozkładał zniekształcenie na cały obraz.
 - Wymuszenie S'[0] ≥ S[1] (węzeł kraty podnoszony o Δ, gdy S'[0] < S[1]): bez tego największą
   wartością osobliwą zrekonstruowanego bloku byłaby S[1] i ekstrakcja odczytałaby inną wartość.
-  Nierówność jest celowo nieostra (plugin.md §4.5): równość zachodzi tylko w bloku zerowym
+  Nierówność jest celowo nieostra: równość zachodzi tylko w bloku zerowym
   (S = 0; na src/example.png czarne obszary, 80 nośników profilu A), który dla bitu 0 pozostaje
   zerowy i odczytuje się poprawnie także po rozmyciu. Ostra nierówność nadałaby mu S'[0] = Δ,
   a kompensacja obcinania przesunęłaby czarny obszar 8x8 o ok. +26: PSNR profilu A 40,37 → 36,80 dB
@@ -278,7 +278,7 @@ class WatermarkPlugin(BasePlugin):
         Węzły tego samego bitu leżą co Δ, więc podniesienie o Δ zachowuje bit i kolejność
         malejącą wartości osobliwych wymaganą przez odczyt S[0] w ekstrakcji. Równość z S[1]
         nie zamienia kolejności i zachodzi tylko w bloku zerowym, który dla bitu 0 pozostaje
-        zerowy (plugin.md §4.5).
+        zerowy.
         """
         offset = bits.astype(np.float64) * self.delta / 2.0
         quantized = np.round((largest - offset) / self.delta) * self.delta + offset

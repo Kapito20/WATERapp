@@ -1,4 +1,4 @@
-"""Minimalny trening HiDDeN-64 (Dodatek D3, ``plugin.md`` §4.6).
+"""Minimalny trening HiDDeN-64 (wagi własne ``hidden64.pt`` wtyczki ``hidden``).
 
 Architekturę kodera i dekodera importuje z ``plugins/deep_learning/hidden_plugin.py`` (jedno
 źródło dla treningu i inferencji). Straty według równań (1)–(2) artykułu Zhu i in. (ECCV 2018):
@@ -390,7 +390,7 @@ def save_atomically(state: dict[str, Any], path: Path) -> None:
 
 
 def save_checkpoint(networks: Networks, output: Path) -> None:
-    """Zapis wag kodera i dekodera w formacie ``plugin.md`` §4.6."""
+    """Zapis wag kodera i dekodera w formacie wczytywanym przez wtyczkę ``hidden``."""
     state = {
         "state_dict": {"encoder": networks.encoder.state_dict(), "decoder": networks.decoder.state_dict()},
         "meta": {**CHECKPOINT_META, "version": CHECKPOINT_VERSION, "noise_layers": NOISE_LAYER_NAMES},
@@ -515,7 +515,7 @@ def run(config: TrainingConfig) -> None:
 def parse_args(argv: Sequence[str] | None = None) -> TrainingConfig:
     """Argumenty wiersza poleceń z wartościami domyślnymi z §3 artykułu."""
     default_device = "cuda" if torch.cuda.is_available() else "cpu"
-    parser = argparse.ArgumentParser(description="Minimalny trening HiDDeN-64 (Dodatek D3).")
+    parser = argparse.ArgumentParser(description="Minimalny trening HiDDeN-64.")
     parser.add_argument("--data", type=Path, required=True, help="Folder obrazów RGB, np. workspace/datasets/coco9k.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Plik checkpointu (.pt).")
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)

@@ -1,17 +1,15 @@
 """Zakładka Analiza: podgląd wyników sesji – konfiguracja, kafelki scenariuszy i raport zbiorczy z ``results.csv``.
 
-Odpowiedniki CLI: ``report``, ``report --pdf`` i ``report --compare`` (``02_ARCHITECTURE.md`` §4),
+Odpowiedniki CLI: ``report``, ``report --pdf`` i ``report --compare``,
 funkcje ``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``, ``report_mgr.fpr_tables()``,
 ``report_mgr.compare_sessions()``, ``report_mgr.export_pdf()`` i ``metrics.summarize_results()``. Źródłem
 wyników jest slot ``current``, ``previous`` albo sesja zapisana; widok nie wywołuje silnika – badania
-planuje i uruchamia zakładka Lab. Układ: ``agents/prompts/gui.md`` §7.6, kafelki scenariuszy i wykresy
-§8. „Źródło wyników” pokazuje konfigurację sesji z ``manifest.json`` i opcjonalne zestawienie z drugą
-sesją (``report_mgr.compare_sessions``). „Konfiguracja wykresów” (W24) wybiera widok (porównanie
-algorytmów albo wpływ parametru), warianty algorytmów i ataki (``report_mgr.select_results``). Wykresy
-prezentują wyłącznie wartości ``scenario_table`` (średnia, 95% CI, min, max, ``n``), wąsy
-``report_mgr.whiskers`` albo ``report_mgr.confidence_whiskers`` oraz progi, kolejność ataków i nazwy
-algorytmów z ``report_mgr``; GUI nie liczy statystyk. Kafelek planu analizy FPR prezentuje
-``report_mgr.fpr_tables`` z ``fpr_results.csv``.
+planuje i uruchamia zakładka Lab. „Źródło wyników” pokazuje konfigurację sesji z ``manifest.json`` i opcjonalne zestawienie z drugą
+sesją (``report_mgr.compare_sessions``). „Konfiguracja wykresów” wybiera widok (porównanie
+algorytmów albo wpływ parametru), metrykę odporności, miarę niepewności (``95% CI``, ``IQR [Q1–Q3]``,
+``min–max``), warianty algorytmów i ataki (``report_mgr.select_results``). Wykresy prezentują wyłącznie
+wartości ``report_mgr`` (bez LOESS na osiach kategorycznych i z dokładnymi łamanymi na przekrojach);
+GUI nie liczy statystyk.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -31,6 +29,7 @@ from gui import views as ui
 
 SOURCE_KEY: str = "analysis-source"
 METRIC_KEY: str = "analysis-metric"
+UNCERTAINTY_KEY: str = "analysis-uncertainty"
 
 SESSION_QUERY: str = "session"
 LAB_PAGE: str = "views/lab.py"
@@ -58,25 +57,24 @@ ATTACK_AXIS_TITLE: str = "Wariant ataku"
 ATTACK_LEGEND_TITLE: str = "Atak (znacznik)"
 PASSED_SHARE_TITLE: str = f"Udział {ui.PASSED_COLUMN} = {ui.YES}"
 PASSED_SHARE_DECIMALS: int = 2
-# Skala macierzy średniego BER z palety motywu (gui.md §9): niski BER – ciemny niebieski (kontrast ≥ 6,4:1 z białym
-# tekstem, WCAG AA), odczyt losowy – tło kafelka (#334155, kontrast 9,9:1).
-BER_MATRIX_COLOR_SCALE: tuple[tuple[float, str], ...] = ((0.0, "#1D4ED8"), (1.0, "#334155"))
 COUNT_HELP: str = (
     f"Liczba wierszy {storage_mgr.RESULTS_NAME} (obrazów) na punkt wykresu – reguła grupowania raportu zbiorczego."
 )
 POOLED_COUNT_HELP: str = (
     "Liczba obrazów na punkt wykresu: BER obrazu to średnia po kategoriach ataków (nazwach) średnich BER w obrębie "
-    "kategorii, więc każda kategoria waży tyle samo niezależnie od liczby wariantów; wąsy – 95% CI po obrazach. "
-    "Ataki klasyczne i ataki DL tworzą osobne serie."
+    "kategorii, więc każda kategoria waży tyle samo niezależnie od liczby wariantów. Podrodziny ataków są raportowane osobno."
 )
 ATTACK_COUNT_HELP: str = (
-    "Liczba kategorii ataków (nazw; kaskada to jedna nazwa) uśrednionych z równą wagą w obrębie rodziny – ataków "
-    "klasycznych albo DL (kaskada z krokiem DL należy do rodziny DL)."
+    "Liczba kategorii ataków (nazw; kaskada to jedna nazwa) uśrednionych z równą wagą w obrębie podrodziny."
 )
-FAMILY_SYMBOLS: Mapping[str, str] = dict(zip(report_mgr.FAMILIES, ("circle", "square"), strict=True))
-FAMILY_LINE_DASHES: Mapping[str, str] = dict(zip(report_mgr.FAMILIES, ("solid", "dash"), strict=True))
-FAMILY_LEGEND_TITLE: str = f"{report_mgr.SERIES_AXIS_TITLE} · rodzina ataków"
-FAMILY_SERIES_COLUMN: str = "family_series"
+SUBFAMILY_ENCODINGS: Mapping[str, tuple[str, str]] = {
+    report_mgr.SUBFAMILY_CLASSICAL_ALL: ("circle", "solid"),
+    report_mgr.SUBFAMILY_SIGNAL: ("diamond", "dash"),
+    report_mgr.SUBFAMILY_GEOMETRIC: ("triangle-up", "dot"),
+    report_mgr.SUBFAMILY_CASCADES: ("cross", "dashdot"),
+    report_mgr.SUBFAMILY_DL: ("square", "dash"),
+}
+SUBFAMILY_LEGEND_TITLE: str = f"{report_mgr.SERIES_AXIS_TITLE} · podrodzina"
 SCENARIO_CACHE_ENTRIES: int = 16
 
 CHART_VIEW_KEY: str = "analysis-chart-view"
@@ -92,12 +90,15 @@ VIEW_DESCRIPTIONS: Mapping[str, str] = {
         "kompromis niewidoczność–odporność, macierz średniego BER, znaki odzyskane i koszt obliczeniowy."
     ),
     VIEW_PARAMETER: (
-        "Przebiegi parametru ataku i parametru algorytmu (co najmniej 3 wartości przy stałych pozostałych "
-        "parametrach) oraz wykresy, na których warianty parametru tworzą krzywe: odporność a degradacja obrazu "
-        "po ataku i kompromis niewidoczność–odporność."
+        "Przebiegi parametru ataku (wspólny wykres wieloalgorytmiczny i szczegóły) oraz parametru algorytmu "
+        "(z liniami referencyjnymi), degradacja obrazu po ataku (WAVES) i kompromis z frontierą Pareto."
     ),
 }
 VIEW_HELP: str = "Porównanie algorytmów – kafelki porównujące algorytmy; Wpływ parametru – przebiegi parametru ataku i algorytmu."
+UNCERTAINTY_HELP: str = (
+    "Miara niepewności dla wąsów i pasm na wykresach: 95% przedział ufności (t-Studenta), "
+    "rozstęp międzykwartylowy IQR [Q1–Q3] albo pełny zakres min–max; dla n = 1 wąsy są ukryte."
+)
 VIEW_SCENARIOS: Mapping[str, tuple[str, ...]] = {
     VIEW_COMPARE: (
         report_mgr.SCENARIO_QUALITY,
@@ -117,9 +118,9 @@ VIEW_SCENARIOS: Mapping[str, tuple[str, ...]] = {
 }
 SWEEP_SCENARIOS: frozenset[str] = frozenset({report_mgr.SCENARIO_ATTACK_PARAM, report_mgr.SCENARIO_PLUGIN_PARAM})
 MARK_GRID_COLUMNS: int = 10
-MARK_GRID_SIZE: int = 128
+MARK_DIALOG_SIZE: int = 384
 
-VARIANT_SYMBOLS: tuple[str, ...] = ("circle", "square", "diamond", "triangle-up", "x", "cross")
+VARIANT_SYMBOLS: tuple[str, ...] = report_mgr.PLOTLY_SERIES_MARKERS
 ATTACK_SYMBOLS: tuple[str, ...] = (
     "circle",
     "square",
@@ -134,18 +135,20 @@ ATTACK_SYMBOLS: tuple[str, ...] = (
 )
 CHART_HEIGHT: int = 390
 DEGRADATION_SWEEP_HEIGHT: int = 430
-HOVER_FONT_SIZE: int = 24
-LARGE_POINT_SIZE: int = 14
-SWEEP_POINT_SIZE: int = 10
+HOVER_FONT_SIZE: int = 14
+LARGE_POINT_SIZE: int = 13
+SWEEP_POINT_SIZE: int = 9
 DENSE_POINT_SIZE: int = 8
-REFERENCE_POINT_SIZE: int = 14
-APPROXIMATION_LINE_WIDTH: float = 2.8
+REFERENCE_POINT_SIZE: int = 12
+LINE_WIDTH: float = 2.4
 GUIDE_LINE_COLOR: str = "rgba(148, 163, 184, 0.55)"
-WHISKER_COLOR: str = "rgba(203, 213, 225, 0.65)"
+WHISKER_COLOR: str = "rgba(226, 232, 240, 0.78)"
 RIBBON_ALPHA: float = 0.16
-REFERENCE_BAND_ALPHA: float = 0.12
-POINT_BORDER_COLOR: str = "#0f172a"
-REFERENCE_BORDER_COLOR: str = "#f8fafc"
+REFERENCE_BAND_ALPHA: float = 0.11
+POINT_BORDER_COLOR: str = "#0F172A"
+REFERENCE_BORDER_COLOR: str = "#F8FAFC"
+PARETO_COLOR: str = "#22D3EE"
+BER_INVERSION_BORDER_COLOR: str = "#22D3EE"
 BER_MATRIX_ROW_HEIGHT: int = 26
 BER_MATRIX_PADDING: int = 120
 BER_MATRIX_SCROLL_ROWS: int = 18
@@ -153,21 +156,17 @@ BER_MATRIX_VIEWPORT_HEIGHT: int = 580
 MARKS_PAGE_KEY_PREFIX: str = "analysis-marks-page"
 COMPARISON_DODGE_OFFSET: float = 0.14
 COMPARISON_SYMBOLS: tuple[str, str] = ("circle", "diamond")
-COMPARISON_COLORS: tuple[str, str] = ("#3B82F6", "#F59E0B")
-HOVER_TEXT_COLUMN: str = "_hover_text"
-BAR_TEXT_COLUMN: str = "_bar_text"
-SWEEP_TICK_COLUMN: str = "_sweep_tick"
+COMPARISON_DASHES: tuple[str, str] = ("solid", "dash")
+COMPARISON_COLORS: tuple[str, str] = report_mgr.GUI_COMPARISON_COLORS
 CHART_MARGIN: Mapping[str, int] = {"l": 8, "r": 8, "t": 36, "b": 12}
 CHART_CONFIG: Mapping[str, Any] = {"scrollZoom": False}
-DEGRADATION_SWEEP_LINE_COLOR: str = "rgba(148, 163, 184, 0.55)"
-DEGRADATION_LEGEND_MARKER_COLOR: str = "#cbd5e1"
-DEGRADATION_MARKER_BORDER_COLOR: str = "#0f172a"
-APPROXIMATION_CAPTION: str = (
-    f"Linia aproksymacji: {report_mgr.APPROXIMATION_METHOD_LABEL}; "
-    "półprzezroczyste pasmo lub wąsy – zakres min–max po obrazach (szczegóły i 95% CI w dymku oraz tabeli)."
-)
+DEGRADATION_LEGEND_MARKER_COLOR: str = "#CBD5E1"
+TIMING_SCALE_LINEAR: str = "Liniowa"
+TIMING_SCALE_LOG: str = "Logarytmiczna (log10)"
+TIMING_SCALES: tuple[str, ...] = (TIMING_SCALE_LINEAR, TIMING_SCALE_LOG)
+SINGLE_IMAGE_NOTE: str = "n = 1 – dla pojedynczego obrazu przedział niepewności nie jest określony (wąsy ukryte)."
 DENSE_WHISKER_CAPTION: str = (
-    "Dla dużej liczby punktów gęste wąsy ukryto na wykresie dla czytelności – pełny zakres min–max i 95% CI "
+    "Dla dużej liczby serii gęste wąsy ukryto na wykresie dla czytelności – pełne przedziały niepewności "
     "są dostępne w dymku po najechaniu kursorem oraz w „Tabeli scenariusza”."
 )
 THRESHOLD_LINE_DASH: str = "dash"
@@ -192,23 +191,28 @@ SeriesStyles = tuple[dict[str, str], dict[str, int]]
 
 @dataclass(frozen=True)
 class ChartContext:
-    """Ustawienia kafelka scenariusza z „Konfiguracji wykresów”: sesja, metryka odporności, obraz macierzy znaków, klucz."""
+    """Ustawienia kafelka scenariusza z „Konfiguracji wykresów”."""
 
     session: Path
     metric: str
     image: str | None
     key: str
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE
+    filtered_results: pd.DataFrame | None = None
+    fpr_tables: report_mgr.FprTables | None = None
+    heatmap_colorscale: str = report_mgr.DEFAULT_HEATMAP_COLORSCALE
 
 
 @dataclass(frozen=True)
 class ChartSelection:
-    """Wybór „Konfiguracji wykresów”: widok, warianty wtyczek, nazwy ataków, metryka i obraz macierzy znaków."""
+    """Wybór „Konfiguracji wykresów”: widok, warianty wtyczek, nazwy ataków, metryka, niepewność i obraz."""
 
     view: str
     series: tuple[report_mgr.SeriesKey, ...]
     attacks: tuple[str, ...]
     metric: str
     image: str | None
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE
 
 
 def render() -> None:
@@ -237,7 +241,7 @@ def render() -> None:
             ui.stage_links([ui.StageLink(LAB_PAGE, "Przejdź do zakładki Lab", LAB_PLAN_QUERY, "Otwiera konfigurację analizy.")])
     else:
         _render_kpis(results)
-        selection = _render_scenarios(session, results)
+        selection = _render_scenarios(session, results, has_fpr)
         if has_fpr and selection.view == VIEW_COMPARE and selection.series:
             _render_fpr(session, selection.series)
         _render_summary(session, results)
@@ -263,14 +267,7 @@ def _apply_queries() -> None:
 
 
 def _render_source() -> tuple[Path, Path | None]:
-    """Kafelek „Źródło wyników”: slot sesji, jej konfiguracja z ``manifest.json`` i wybór sesji do zestawienia.
-
-    Przełącznik zestawienia z drugą sesją (np. Profil A vs B, ``report --compare``) zmienia wyłącznie
-    prezentację: zestawienie czyta pliki ``results.csv`` obu sesji bez wywołań silnika.
-
-    Returns:
-        Wybrana sesja oraz sesja porównywana (``None`` przy wyłączonym zestawieniu albo braku sesji 2).
-    """
+    """Kafelek „Źródło wyników”: slot sesji, jej konfiguracja z ``manifest.json`` i wybór sesji do zestawienia."""
     with ui.tile(ui.TILE_NEUTRAL, "analysis-source"):
         st.subheader("Źródło wyników")
         session = ui.choice_control(
@@ -293,7 +290,7 @@ def _render_source() -> tuple[Path, Path | None]:
 
 
 def _comparison_session(first: Path) -> Path | None:
-    """Wybór sesji 2 zestawienia (sloty z ``results.csv`` poza sesją 1); brak którejś sesji – ``st.info`` (W17)."""
+    """Wybór sesji 2 zestawienia (sloty z ``results.csv`` poza sesją 1); brak którejś sesji – ``st.info``."""
     choices = {
         label: path
         for label, path in ui.session_choices().items()
@@ -314,11 +311,7 @@ def _comparison_session(first: Path) -> Path | None:
 
 
 def _render_session_comparison(first: Path, second: Path) -> None:
-    """Zestawienie dwóch sesji (``gui.md`` §7.6) pod „Źródłem wyników”: odpowiednik CLI i kafelek zestawienia.
-
-    Zestawienie czyta wyłącznie pliki ``results.csv`` obu sesji (``report_mgr.compare_sessions``);
-    różne zbiory obrazów – ``st.error`` z treścią ``ValueError``.
-    """
+    """Zestawienie dwóch sesji pod „Źródłem wyników”: odpowiednik CLI i kafelek zestawienia."""
     st.caption(f"Odpowiednik CLI: `{ui.CLI_PREFIX} report --session {first.name} --compare {second.name}`")
     with ui.input_errors():
         comparison = _session_comparison(
@@ -341,18 +334,42 @@ def _session_comparison(first: str, first_mtime_ns: int, second: str, second_mti
     return report_mgr.compare_sessions(storage_mgr.read_results(Path(first)), storage_mgr.read_results(Path(second)))
 
 
+def _comparison_overlap_caption(first: Path, second: Path, comparison: report_mgr.SessionComparison) -> str:
+    """Krótki opis części wspólnej algorytmów/ataków oraz różnic profilu lub ładunku między sesjami."""
+    m1, m2 = storage_mgr.read_manifest(first), storage_mgr.read_manifest(second)
+    ov = comparison.overview
+    common_algos = int((ov["capacity_bits_1"].notna() & ov["capacity_bits_2"].notna()).sum())
+    total_algos = len(ov)
+    atk = comparison.attacks
+    common_attacks = int((atk["ber_mean_1"].notna() & atk["ber_mean_2"].notna()).sum())
+    total_attacks = len(atk)
+    diffs: list[str] = []
+    if m1.get("profile") != m2.get("profile"):
+        diffs.append(f"profil {m1.get('profile')} vs {m2.get('profile')}")
+    if ui.format_payload(m1.get("payload", {})) != ui.format_payload(m2.get("payload", {})):
+        diffs.append(f"ładunek {ui.format_payload(m1.get('payload', {}))} vs {ui.format_payload(m2.get('payload', {}))}")
+    diff_text = f"Różnice sesji: {'; '.join(diffs)}." if diffs else "Ten sam profil i tryb ładunku."
+    return (
+        f"Część wspólna: {common_algos}/{total_algos} wariantów algorytmów oraz "
+        f"{common_attacks}/{total_attacks} wariantów ataku. {diff_text}"
+    )
+
+
 def _render_comparison(first: Path, second: Path, comparison: report_mgr.SessionComparison) -> None:
-    """Kafelek zestawienia: PSNR osadzenia i BER po atakach obu sesji (wąsy 95% CI) oraz tabele zestawienia."""
+    """Kafelek zestawienia: PSNR osadzenia i BER po atakach obu sesji (dot-and-interval / dumbbell, bez LOESS)."""
     labels = (_slot_label(first), _slot_label(second))
     with ui.tile(ui.TILE_NEUTRAL, "analysis-comparison"):
         st.markdown(f"**{report_mgr.TITLE_COMPARISON}: {labels[0]} vs {labels[1]}**")
         ui.badge_row([_session_badge(number, session) for number, session in enumerate((first, second), start=1)])
+        st.caption(_comparison_overlap_caption(first, second, comparison))
         frame = _comparison_frame(comparison.overview, labels)
         quality_column, robustness_column = st.columns(2)
         with quality_column:
             _comparison_chart(frame, "psnr", "analysis-comparison-psnr")
         with robustness_column:
             _comparison_chart(frame, BER_METRIC, "analysis-comparison-ber", COMPARISON_ROBUSTNESS_TITLE)
+        if _all_single_image(frame):
+            st.caption(SINGLE_IMAGE_NOTE)
         st.markdown("**Algorytmy**")
         _comparison_dataframe(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS)
         st.markdown("**Warianty ataku**")
@@ -394,7 +411,7 @@ def _comparison_frame(overview: pd.DataFrame, labels: Sequence[str]) -> pd.DataF
 
 
 def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str | None = None) -> None:
-    """Zestawienie sesji: duże punkty z linią aproksymacji LOESS (dla przebiegu) albo odcinkiem Δ (dla algorytmów)."""
+    """Zestawienie sesji bez LOESS: dokładne łamane (przebieg parametru) albo wykres punktowy / dumbbell."""
     y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
     sessions = list(dict.fromkeys(frame[SESSION_COLUMN]))
     sweeps = report_mgr.plugin_numeric_sweeps(frame)
@@ -408,6 +425,7 @@ def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str |
             session_rows = frame[frame[SESSION_COLUMN] == session_label]
             color = COMPARISON_COLORS[session_index % len(COMPARISON_COLORS)]
             symbol = COMPARISON_SYMBOLS[session_index % len(COMPARISON_SYMBOLS)]
+            dash = COMPARISON_DASHES[session_index % len(COMPARISON_DASHES)]
             for plugin, sweep in sweeps.items():
                 sub = session_rows[session_rows[ui.PLUGIN_COLUMN] == plugin].dropna(subset=[y_column])
                 if sub.empty:
@@ -415,28 +433,16 @@ def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str |
                 ordered = sub.assign(_param_value=sub["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
                 x_vals = ordered["_param_value"].to_numpy(dtype=float)
                 y_vals = ordered[y_column].to_numpy(dtype=float)
-                ci_low = ordered[f"{metric}{report_mgr.CI_LOW_SUFFIX}"].to_numpy(dtype=float)
-                ci_high = ordered[f"{metric}{report_mgr.CI_HIGH_SUFFIX}"].to_numpy(dtype=float)
+                ci_low, ci_high = report_mgr.uncertainty_bounds(ordered, metric, report_mgr.UNCERTAINTY_CI)
                 all_x.extend(x_vals.tolist())
-                _add_uncertainty_ribbon(figure, x_vals, ci_low, ci_high, color, RIBBON_ALPHA)
-                gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-                figure.add_trace(
-                    go.Scatter(
-                        x=gx,
-                        y=gy,
-                        mode="lines",
-                        line={"color": color, "width": APPROXIMATION_LINE_WIDTH},
-                        name=f"{session_label} · {sweep.plugin_name}",
-                        legendgroup=f"{session_label}-{plugin}",
-                        hoverinfo="skip",
-                    )
-                )
+                _add_uncertainty_ribbon(figure, x_vals, ci_low.to_numpy(dtype=float), ci_high.to_numpy(dtype=float), color, RIBBON_ALPHA)
                 hover_texts = [_comparison_hover_text(row, metric) for row in ordered.to_dict("records")]
                 figure.add_trace(
                     go.Scatter(
                         x=x_vals,
                         y=y_vals,
-                        mode="markers",
+                        mode="lines+markers",
+                        line={"color": color, "width": LINE_WIDTH, "dash": dash},
                         marker={
                             "size": LARGE_POINT_SIZE if len(x_vals) <= report_mgr.BAR_LABEL_MAX_ITEMS else SWEEP_POINT_SIZE,
                             "symbol": symbol,
@@ -445,7 +451,6 @@ def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str |
                         },
                         name=f"{session_label} · {sweep.plugin_name}",
                         legendgroup=f"{session_label}-{plugin}",
-                        showlegend=False,
                         customdata=hover_texts,
                         hovertemplate="%{customdata}<extra></extra>",
                     )
@@ -457,41 +462,36 @@ def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str |
             symbol = COMPARISON_SYMBOLS[session_index % len(COMPARISON_SYMBOLS)]
             for row in session_rows.to_dict("records"):
                 mean_val = float(row[y_column])
-                hover = _comparison_hover_text(row, metric)
+                count = _row_count(row)
+                low_val = row.get(f"{metric}{report_mgr.CI_LOW_SUFFIX}") if count >= 2 else np.nan
+                high_val = row.get(f"{metric}{report_mgr.CI_HIGH_SUFFIX}") if count >= 2 else np.nan
                 _add_reference_line(
                     figure,
                     x_min,
                     x_max,
                     mean_val,
-                    row.get(f"{metric}{report_mgr.CI_LOW_SUFFIX}"),
-                    row.get(f"{metric}{report_mgr.CI_HIGH_SUFFIX}"),
+                    low_val,
+                    high_val,
                     color,
                     symbol,
                     f"{session_label} · {row[SERIES_COLUMN]} ({ui.format_metric(metric, mean_val)})",
-                    hover,
+                    _comparison_hover_text(row, metric),
                 )
         x_title = f"{next(iter(sweeps.values())).plugin_name}: {shared_param}" if len(sweeps) == 1 else shared_param
     else:
         categories = list(dict.fromkeys(frame[SERIES_COLUMN]))
         index_of = {label: index for index, label in enumerate(categories)}
         dense = len(categories) > report_mgr.BAR_LABEL_MAX_ITEMS
-        if len(sessions) == 2 and not dense:
-            first_map = (
-                frame[frame[SESSION_COLUMN] == sessions[0]]
-                .set_index(SERIES_COLUMN)[y_column]
-                .to_dict()
-            )
-            second_map = (
-                frame[frame[SESSION_COLUMN] == sessions[1]]
-                .set_index(SERIES_COLUMN)[y_column]
-                .to_dict()
-            )
+        if len(sessions) == 2:
+            first_map = frame[frame[SESSION_COLUMN] == sessions[0]].set_index(SERIES_COLUMN)[y_column].to_dict()
+            second_map = frame[frame[SESSION_COLUMN] == sessions[1]].set_index(SERIES_COLUMN)[y_column].to_dict()
             for label, pos in index_of.items():
                 v1, v2 = first_map.get(label), second_map.get(label)
                 if pd.notna(v1) and pd.notna(v2):
+                    offset = 0.0 if dense else COMPARISON_DODGE_OFFSET
                     figure.add_trace(
                         go.Scatter(
-                            x=[pos - COMPARISON_DODGE_OFFSET, pos + COMPARISON_DODGE_OFFSET],
+                            x=[pos - offset, pos + offset],
                             y=[float(v1), float(v2)],
                             mode="lines",
                             line={"color": GUIDE_LINE_COLOR, "width": 2.0, "dash": "dot"},
@@ -511,42 +511,12 @@ def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str |
             offset = 0.0 if dense or len(sessions) == 1 else (-COMPARISON_DODGE_OFFSET if session_index == 0 else COMPARISON_DODGE_OFFSET)
             x_vals = np.array([index_of[str(item)] + offset for item in sub[SERIES_COLUMN]], dtype=float)
             y_vals = sub[y_column].to_numpy(dtype=float)
-            ci_plus = sub[f"{metric}{CI_PLUS_SUFFIX}"].to_numpy(dtype=float)
-            ci_minus = sub[f"{metric}{CI_MINUS_SUFFIX}"].to_numpy(dtype=float)
+            low_b, high_b = report_mgr.uncertainty_bounds(sub, metric, report_mgr.UNCERTAINTY_CI)
+            low_arr = low_b.to_numpy(dtype=float)
+            high_arr = high_b.to_numpy(dtype=float)
             hover_texts = [_comparison_hover_text(row, metric) for row in sub.to_dict("records")]
-            if dense:
-                gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-                figure.add_trace(
-                    go.Scatter(
-                        x=gx,
-                        y=gy,
-                        mode="lines",
-                        line={"color": color, "width": APPROXIMATION_LINE_WIDTH},
-                        name=session_label,
-                        legendgroup=session_label,
-                        hoverinfo="skip",
-                    )
-                )
-            else:
-                figure.add_trace(
-                    go.Scatter(
-                        x=x_vals,
-                        y=y_vals,
-                        mode="markers",
-                        marker={"size": 1, "opacity": 0.0, "color": color},
-                        error_y={
-                            "type": "data",
-                            "symmetric": False,
-                            "array": ci_plus,
-                            "arrayminus": ci_minus,
-                            "color": report_mgr.rgba_color(color, 0.7),
-                            "thickness": 2.0,
-                            "width": 6,
-                        },
-                        hoverinfo="skip",
-                        showlegend=False,
-                    )
-                )
+            if not dense:
+                _add_interval_bars(figure, x_vals, low_arr, high_arr, report_mgr.rgba_color(color, 0.8))
             figure.add_trace(
                 go.Scatter(
                     x=x_vals,
@@ -556,19 +526,19 @@ def _comparison_chart(frame: pd.DataFrame, metric: str, key: str, y_title: str |
                         "size": LARGE_POINT_SIZE if not dense else DENSE_POINT_SIZE,
                         "symbol": symbol,
                         "color": color,
-                        "line": {"color": POINT_BORDER_COLOR, "width": 1.3},
+                        "line": {"color": POINT_BORDER_COLOR, "width": 1.2},
                     },
                     name=session_label,
                     legendgroup=session_label,
-                    showlegend=not dense,
                     customdata=hover_texts,
                     hovertemplate="%{customdata}<extra></extra>",
                 )
             )
             if not dense:
-                for x_val, y_val, up in zip(x_vals, y_vals, ci_plus):
+                for x_val, y_val, hi_val in zip(x_vals, y_vals, high_arr):
+                    anchor = max(float(y_val), float(hi_val)) if np.isfinite(hi_val) else float(y_val)
                     label_positions_x.append(float(x_val))
-                    label_positions_y.append(float(y_val) + (float(up) if np.isfinite(up) else 0.0))
+                    label_positions_y.append(anchor)
                     label_texts.append(ui.format_metric(metric, y_val))
         if label_texts:
             figure.add_trace(
@@ -639,31 +609,46 @@ def _render_kpis(results: pd.DataFrame) -> None:
 
 
 def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]) -> ChartSelection:
-    """Kafelek „Konfiguracja wykresów” (``gui.md`` §7.6): widok, filtr algorytmów i ataków, metryka, obraz macierzy znaków.
-
-    Filtry startują od wszystkich pozycji; klucze zależą od listy opcji, więc nowa sesja albo nowe
-    wyniki zaczynają od pełnego wyboru. Wiersze ``none`` wybranych algorytmów zostają zawsze.
-    """
+    """Kafelek „Konfiguracja wykresów”: widok, metryka, niepewność, filtry i obraz znaków."""
     series_options = report_mgr.series_keys(results)
     attack_options = report_mgr.attack_names(results)
     images = sorted(results["image"].unique())
     with ui.tile(ui.TILE_NEUTRAL, "analysis-chart-configuration"):
         st.subheader("Konfiguracja wykresów")
-        view_column, metric_column = st.columns(2)
+        view_column, metric_column, uncertainty_column = st.columns(3)
         with view_column:
-            view = st.segmented_control(
-                "Widok", CHART_VIEWS, default=VIEW_COMPARE, required=True, key=CHART_VIEW_KEY, help=VIEW_HELP
+            view = (
+                st.segmented_control(
+                    "Widok", CHART_VIEWS, default=VIEW_COMPARE, required=True, key=CHART_VIEW_KEY, help=VIEW_HELP
+                )
+                or VIEW_COMPARE
             )
             st.caption(VIEW_DESCRIPTIONS[view])
         with metric_column:
-            metric = st.segmented_control(
-                "Metryka odporności",
-                tuple(ROBUSTNESS_METRICS),
-                format_func=ROBUSTNESS_METRICS.get,
-                default=next(iter(ROBUSTNESS_METRICS)),
-                required=True,
-                key=METRIC_KEY,
-                help="Oś Y kafelków odporności na atak, degradacji obrazu po ataku i przebiegu parametru ataku.",
+            metric = (
+                st.segmented_control(
+                    "Metryka odporności",
+                    tuple(ROBUSTNESS_METRICS),
+                    format_func=ROBUSTNESS_METRICS.get,
+                    default=next(iter(ROBUSTNESS_METRICS)),
+                    required=True,
+                    key=METRIC_KEY,
+                    help="Oś Y kafelków odporności na atak, degradacji obrazu po ataku i przebiegu parametru ataku.",
+                )
+                or BER_METRIC
+            )
+        with uncertainty_column:
+            uncertainty = (
+                st.segmented_control(
+                    "Niepewność",
+                    tuple(report_mgr.UNCERTAINTY_MODES),
+                    format_func=report_mgr.UNCERTAINTY_MODES.get,
+                    default=report_mgr.DEFAULT_UNCERTAINTY_MODE,
+                    required=True,
+                    key=UNCERTAINTY_KEY,
+                    help=UNCERTAINTY_HELP,
+                )
+                or report_mgr.DEFAULT_UNCERTAINTY_MODE
             )
         multi_image = len(images) > 1
         series_column, attack_column, *image_column = st.columns(3 if multi_image else 2)
@@ -688,7 +673,7 @@ def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mg
         if multi_image:
             with image_column[0]:
                 image = _mark_image_control(images)
-    return ChartSelection(view, tuple(series), tuple(attacks), metric, image)
+    return ChartSelection(view, tuple(series), tuple(attacks), metric, image, uncertainty)
 
 
 def _mark_image_control(images: Sequence[str]) -> str:
@@ -703,18 +688,17 @@ def _mark_image_control(images: Sequence[str]) -> str:
     )
 
 
-def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:
-    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności tabeli ``gui.md`` §8.
-
-    Returns:
-        Wybór „Konfiguracji wykresów” (widok i warianty algorytmów obowiązują też kafelek planu FPR).
-    """
+def _render_scenarios(session: Path, results: pd.DataFrame, has_fpr: bool) -> ChartSelection:
+    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności ``report_mgr.detect_scenarios``."""
     labels = report_mgr.series_labels(results)
     selection = _render_chart_configuration(results, labels)
     if not selection.series:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-no-series"):
             st.info("Brak wybranych algorytmów – zaznacz co najmniej jeden w „Konfiguracji wykresów” (pole „Algorytmy”).")
         return selection
+    filtered_results = report_mgr.select_results(results, selection.series, selection.attacks)
+    fpr_tables = _session_fpr_tables(session, selection.series) if has_fpr else None
+    colorscale = ui.heatmap_colorscale()
     scenarios = [
         (scenario, table)
         for scenario, table in _session_scenarios(session, selection)
@@ -728,7 +712,16 @@ def _render_scenarios(session: Path, results: pd.DataFrame) -> ChartSelection:
                 "parametr wtyczki – jakość” w zakładce Lab."
             )
     for index, (scenario, table) in enumerate(scenarios):
-        context = ChartContext(session, selection.metric, selection.image, f"analysis-scenario-{index}")
+        context = ChartContext(
+            session=session,
+            metric=selection.metric,
+            image=selection.image,
+            key=f"analysis-scenario-{index}",
+            uncertainty=selection.uncertainty,
+            filtered_results=filtered_results,
+            fpr_tables=fpr_tables,
+            heatmap_colorscale=colorscale,
+        )
         _render_scenario(scenario, table, labels, context)
     return selection
 
@@ -742,10 +735,7 @@ def _session_scenarios(session: Path, selection: ChartSelection) -> list[tuple[r
 def _scenario_tables(
     session: str, mtime_ns: int, series: tuple[report_mgr.SeriesKey, ...], attacks: tuple[str, ...]
 ) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
-    """Scenariusze ``detect_scenarios`` wyników ``select_results`` z tabelami ``scenario_table``.
-
-    Buforowane po czasie modyfikacji ``results.csv`` i wyborze wariantów wtyczek oraz ataków.
-    """
+    """Scenariusze ``detect_scenarios`` wyników ``select_results`` z tabelami ``scenario_table``."""
     results = report_mgr.select_results(storage_mgr.read_results(Path(session)), series, attacks)
     return [(scenario, report_mgr.scenario_table(results, scenario)) for scenario in report_mgr.detect_scenarios(results)]
 
@@ -753,7 +743,7 @@ def _scenario_tables(
 def _render_scenario(
     scenario: report_mgr.Scenario, table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str], context: ChartContext
 ) -> None:
-    """Kafelek scenariusza (``gui.md`` §8): tytuł-zdanie, chipy, wykres Plotly i zwinięta tabela scenariusza."""
+    """Kafelek scenariusza: tytuł-zdanie, chipy, wykres Plotly i zwinięta tabela scenariusza."""
     frame = _chart_frame(table, labels)
     with ui.tile(ui.TILE_NEUTRAL, context.key):
         st.markdown(f"**{report_mgr.scenario_title(scenario, context.metric)}**")
@@ -767,11 +757,7 @@ def _render_scenario(
 
 
 def _chart_frame(table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]) -> pd.DataFrame:
-    """Tabela scenariusza z etykietami do wyświetlenia i długościami wąsów min–max i 95% CI (``report_mgr``).
-
-    Etykiety serii pochodzą z całego ``results.csv`` sesji (``report_mgr.series_labels``), więc filtr
-    algorytmów nie zmienia etykiet.
-    """
+    """Tabela scenariusza z etykietami do wyświetlenia i długościami wąsów min–max oraz 95% CI (``report_mgr``)."""
     frame = table.assign(
         **{
             SERIES_COLUMN: [
@@ -796,13 +782,18 @@ def _chart_frame(table: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]
 
 def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, context: ChartContext) -> list[ui.Badge]:
     """Chipy kafelka: metryki, algorytmy (z dymkiem opisu), liczebność ``n`` albo obraz macierzy znaków."""
-    shown_metrics = {
-        report_mgr.SCENARIO_ROBUSTNESS: (context.metric,),
-        report_mgr.SCENARIO_DEGRADATION: (ATTACK_QUALITY_METRIC, context.metric),
-        report_mgr.SCENARIO_ATTACK_PARAM: (context.metric, ATTACK_QUALITY_METRIC),
-        report_mgr.SCENARIO_MARKS: (BER_METRIC,),
-    }.get(scenario.kind, scenario.metrics)
+    if scenario.kind == report_mgr.SCENARIO_ATTACK_PARAM and scenario.plugin is None:
+        shown_metrics: Sequence[str] = (BER_METRIC, "ncc")
+    else:
+        shown_metrics = {
+            report_mgr.SCENARIO_ROBUSTNESS: (context.metric,),
+            report_mgr.SCENARIO_DEGRADATION: (ATTACK_QUALITY_METRIC, context.metric),
+            report_mgr.SCENARIO_ATTACK_PARAM: (context.metric, ATTACK_QUALITY_METRIC),
+            report_mgr.SCENARIO_MARKS: (BER_METRIC,),
+        }.get(scenario.kind, scenario.metrics)
     badges: list[ui.Badge] = [(report_mgr.METRIC_AXIS_TITLES[name], "gray") for name in shown_metrics]
+    if scenario.kind == report_mgr.SCENARIO_ATTACK_PARAM:
+        badges.append(("Przegląd wieloalgorytmiczny" if scenario.plugin is None else "Szczegóły algorytmu", "gray"))
     badges.extend(ui.plugin_chip(plugin) for plugin in dict.fromkeys(table[ui.PLUGIN_COLUMN]))
     if scenario.kind == report_mgr.SCENARIO_MARKS:
         if context.image is not None:
@@ -821,12 +812,145 @@ def _scenario_badges(scenario: report_mgr.Scenario, table: pd.DataFrame, context
     return badges
 
 
+def _gui_plugin_color(plugin: str) -> str:
+    """Kolor wtyczki z palety WCAG 3:1 dla ciemnego GUI (``#1E293B``)."""
+    return report_mgr.plugin_color(plugin, palette=report_mgr.GUI_PLUGIN_PALETTE)
+
+
+def _gui_variant_colors(frame: pd.DataFrame) -> dict[str, str]:
+    """Paleta wariantów wtyczek dla ciemnego GUI z zachowaniem kontrastu WCAG 3:1."""
+    return report_mgr.series_variant_colors(
+        frame,
+        label_column=SERIES_COLUMN,
+        palette=report_mgr.GUI_PLUGIN_PALETTE,
+        dark_theme=True,
+    )
+
+
+def _row_count(row: Mapping[str, Any]) -> int:
+    value = row.get(metrics.SUMMARY_COUNT_COLUMN)
+    return int(value) if pd.notna(value) else 0
+
+
+def _all_single_image(frame: pd.DataFrame) -> bool:
+    if frame.empty or metrics.SUMMARY_COUNT_COLUMN not in frame.columns:
+        return False
+    counts = pd.to_numeric(frame[metrics.SUMMARY_COUNT_COLUMN], errors="coerce").dropna()
+    return not counts.empty and bool((counts < 2).all())
+
+
+def _max_count(frame: pd.DataFrame) -> int:
+    if frame.empty or metrics.SUMMARY_COUNT_COLUMN not in frame.columns:
+        return 0
+    counts = pd.to_numeric(frame[metrics.SUMMARY_COUNT_COLUMN], errors="coerce").dropna()
+    return int(counts.max()) if not counts.empty else 0
+
+
+def _add_interval_bars(
+    figure: go.Figure,
+    x_values: np.ndarray,
+    low_values: np.ndarray,
+    high_values: np.ndarray,
+    color: str = WHISKER_COLOR,
+    *,
+    cap_half_width: float = 0.08,
+    log_y: bool = False,
+    row: int | None = None,
+    col: int | None = None,
+) -> None:
+    """Pionowe odcinki przedziału ``[low, high]`` z poziomymi czapeczkami (dokładne dla 95% CI, IQR i min–max)."""
+    xs: list[float | None] = []
+    ys: list[float | None] = []
+    for x_val, low_val, high_val in zip(x_values, low_values, high_values):
+        if not (np.isfinite(x_val) and np.isfinite(low_val) and np.isfinite(high_val)):
+            continue
+        lo, hi = float(low_val), float(high_val)
+        if log_y:
+            if hi <= 0.0:
+                continue
+            lo = max(lo, hi * 1e-4, 1e-9)
+        if hi - lo <= 1e-12:
+            continue
+        x_f = float(x_val)
+        xs.extend([x_f, x_f, None, x_f - cap_half_width, x_f + cap_half_width, None, x_f - cap_half_width, x_f + cap_half_width, None])
+        ys.extend([lo, hi, None, lo, lo, None, hi, hi, None])
+    if not xs:
+        return
+    trace = go.Scatter(
+        x=xs,
+        y=ys,
+        mode="lines",
+        line={"color": color, "width": 1.8},
+        hoverinfo="skip",
+        showlegend=False,
+    )
+    if row is not None and col is not None:
+        figure.add_trace(trace, row=row, col=col)
+    else:
+        figure.add_trace(trace)
+
+
+def _add_horizontal_interval_bars(
+    figure: go.Figure,
+    y_values: np.ndarray,
+    low_values: np.ndarray,
+    high_values: np.ndarray,
+    color: str = WHISKER_COLOR,
+) -> None:
+    """Poziome odcinki przedziału ``[low, high]`` na osi X (np. PSNR w kompromisie)."""
+    xs: list[float | None] = []
+    ys: list[float | None] = []
+    for y_val, low_val, high_val in zip(y_values, low_values, high_values):
+        if not (np.isfinite(y_val) and np.isfinite(low_val) and np.isfinite(high_val)):
+            continue
+        lo, hi = float(low_val), float(high_val)
+        if hi - lo <= 1e-12:
+            continue
+        y_f = float(y_val)
+        xs.extend([lo, hi, None])
+        ys.extend([y_f, y_f, None])
+    if not xs:
+        return
+    figure.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="lines",
+            line={"color": color, "width": 1.8},
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+
+
 def _quality_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    _series_comparison_pair(frame, QUALITY_METRICS, context.key)
+    raw = (
+        context.filtered_results[context.filtered_results["attack"] == metrics.NO_ATTACK]
+        if context.filtered_results is not None
+        else None
+    )
+    _series_comparison_pair(frame, QUALITY_METRICS, context, raw_rows=raw)
 
 
 def _timing_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    _series_comparison_pair(frame, TIMING_METRICS, context.key)
+    default_scale = TIMING_SCALE_LOG if report_mgr.should_use_log_timing(frame, TIMING_METRICS) else TIMING_SCALE_LINEAR
+    scale = (
+        st.segmented_control(
+            "Skala osi Y",
+            TIMING_SCALES,
+            default=default_scale,
+            required=True,
+            key=f"{context.key}-timing-scale",
+            help="Skala logarytmiczna log10 ułatwia porównanie algorytmów różniących się czasem o rzędy wielkości.",
+        )
+        or default_scale
+    )
+    raw = (
+        context.filtered_results[context.filtered_results["attack"] == metrics.NO_ATTACK]
+        if context.filtered_results is not None
+        else None
+    )
+    _series_comparison_pair(frame, TIMING_METRICS, context, log_y=scale == TIMING_SCALE_LOG, raw_rows=raw)
 
 
 def _shared_sweep_param(sweeps: Mapping[str, report_mgr.DegradationNumericSweep]) -> str | None:
@@ -846,12 +970,16 @@ def _add_uncertainty_ribbon(
     alpha: float,
     row: int | None = None,
     col: int | None = None,
+    log_y: bool = False,
 ) -> None:
-    """Półprzezroczyste pasmo rozrzutu (min–max albo 95% CI) zamiast gęstych nakładających się wąsów."""
+    """Półprzezroczyste pasmo przedziału niepewności dla przekrojów ciągłych (ukryte przy ``n < 2``)."""
     valid = np.isfinite(x_values) & np.isfinite(low_values) & np.isfinite(high_values)
     if np.count_nonzero(valid) < 2:
         return
     xv, lv, hv = x_values[valid], low_values[valid], high_values[valid]
+    if log_y:
+        lv = np.maximum(lv, np.maximum(hv * 1e-4, 1e-9))
+        hv = np.maximum(hv, lv)
     if float(np.max(hv - lv)) <= 1e-12:
         return
     trace = go.Scatter(
@@ -881,10 +1009,11 @@ def _add_reference_line(
     label: str,
     hover_text: str,
     showlegend: bool = True,
+    direct_label: str | None = None,
     row: int | None = None,
     col: int | None = None,
 ) -> None:
-    """Pozioma linia odniesienia wtyczki pojedynczej (np. DCT-RDH obok przebiegu 50 wartości DCT-STDM)."""
+    """Pozioma linia odniesienia stałej wtyczki referencyjnej (np. DCT-RDH obok przebiegu DCT-STDM)."""
     if not np.isfinite(mean_val):
         return
     xs = np.array([x_min, 0.5 * (x_min + x_max), x_max], dtype=float)
@@ -904,12 +1033,12 @@ def _add_reference_line(
         x=xs,
         y=ys,
         mode="lines+markers",
-        line={"color": color, "width": 2.4, "dash": "dashdot"},
+        line={"color": color, "width": 2.2, "dash": "dashdot"},
         marker={
             "size": [REFERENCE_POINT_SIZE, 0, REFERENCE_POINT_SIZE],
             "symbol": symbol,
             "color": color,
-            "line": {"color": REFERENCE_BORDER_COLOR, "width": 1.6},
+            "line": {"color": REFERENCE_BORDER_COLOR, "width": 1.4},
         },
         name=label,
         legendgroup=label,
@@ -921,37 +1050,89 @@ def _add_reference_line(
         figure.add_trace(trace, row=row, col=col)
     else:
         figure.add_trace(trace)
+    if direct_label:
+        label_trace = go.Scatter(
+            x=[x_max],
+            y=[mean_val],
+            mode="text",
+            text=[f" {direct_label}"],
+            textposition="middle right",
+            textfont={"color": color, "size": 11},
+            hoverinfo="skip",
+            showlegend=False,
+        )
+        if row is not None and col is not None:
+            figure.add_trace(label_trace, row=row, col=col)
+        else:
+            figure.add_trace(label_trace)
 
 
-def _series_comparison_pair(frame: pd.DataFrame, value_metrics: Sequence[str], key: str) -> None:
-    """Dwa wykresy porównawcze obok siebie: duże punkty + linia aproksymacji LOESS (bez zasłaniających słupków)."""
-    used_approximation = False
+def _series_comparison_pair(
+    frame: pd.DataFrame,
+    value_metrics: Sequence[str],
+    context: ChartContext,
+    *,
+    log_y: bool = False,
+    raw_rows: pd.DataFrame | None = None,
+) -> None:
+    """Dwa wykresy porównawcze obok siebie: dot-and-interval (dyskretne) albo dokładna łamana (przebieg parametru)."""
+    sweeps = report_mgr.plugin_numeric_sweeps(frame)
+    show_distribution = False
+    if not sweeps and raw_rows is not None and not raw_rows.empty and _max_count(frame) >= report_mgr.DISTRIBUTION_MIN_N:
+        show_distribution = st.toggle(
+            "Pokaż rozkład obserwacji (box/strip)",
+            value=False,
+            key=f"{context.key}-distribution",
+            help=f"Dla n ≥ {report_mgr.DISTRIBUTION_MIN_N} obrazów nakłada rozkład pudełkowy i indywidualne obserwacje.",
+        )
     for column, value_metric in zip(st.columns(len(value_metrics)), value_metrics, strict=True):
-        figure, x_title, approx_used = _single_metric_comparison_figure(frame, value_metric, include_attack=False)
-        used_approximation = used_approximation or approx_used
+        figure, x_title, _ = _single_metric_comparison_figure(
+            frame,
+            value_metric,
+            include_attack=False,
+            uncertainty=context.uncertainty,
+            log_y=log_y,
+            raw_rows=raw_rows if show_distribution else None,
+        )
+        y_title = report_mgr.METRIC_AXIS_TITLES.get(value_metric, value_metric)
+        if log_y:
+            y_title = f"{y_title} (skala log10)"
         with column:
             _show_chart(
                 figure,
                 x_title,
                 value_metric,
-                f"{key}-{value_metric}",
+                f"{context.key}-{value_metric}",
+                y_title=y_title,
                 zero_floor=value_metric == BER_METRIC,
-                top_padding=True,
-                alt=f"Porównanie algorytmów dla metryki {report_mgr.METRIC_AXIS_TITLES.get(value_metric, value_metric)}",
+                top_padding=not log_y,
+                log_y=log_y,
+                alt=f"Porównanie algorytmów dla metryki {y_title}",
             )
-    if used_approximation:
-        st.caption(APPROXIMATION_CAPTION)
+    if _all_single_image(frame):
+        st.caption(SINGLE_IMAGE_NOTE)
+    elif sweeps:
+        st.caption(
+            f"Dokładne łamane punkt-do-punktu w kolejności parametru; pasmo niepewności: {report_mgr.UNCERTAINTY_MODES[context.uncertainty]}."
+        )
+    else:
+        st.caption(
+            f"Wykres punktowy z przedziałem ({report_mgr.UNCERTAINTY_MODES[context.uncertainty]}, bez sztucznego łączenia kategorii)."
+        )
 
 
 def _single_metric_comparison_figure(
     frame: pd.DataFrame,
     metric: str,
     include_attack: bool = False,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+    log_y: bool = False,
+    raw_rows: pd.DataFrame | None = None,
 ) -> tuple[go.Figure, str, bool]:
-    """Jednolity wykres porównawczy 1-D: duże punkty + linia aproksymacji (przebiegi, odniesienia i algorytmy).
+    """Jednolity wykres porównawczy 1-D bez LOESS: dokładna łamana dla przebiegu albo dot-and-interval dla kategorii.
 
     Returns:
-        ``(figure, x_title, used_approximation)`` – gotowa figura Plotly, tytuł osi X i flaga krzywej LOESS.
+        ``(figure, x_title, is_sweep)`` – gotowa figura Plotly, tytuł osi X i flaga przebiegu parametru.
     """
     y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
     sweeps = report_mgr.plugin_numeric_sweeps(frame)
@@ -959,7 +1140,6 @@ def _single_metric_comparison_figure(
 
     if shared_param is not None:
         figure = go.Figure()
-        single_plugin = frame[ui.PLUGIN_COLUMN].nunique() == 1
         all_x: list[float] = []
         plugin_list = report_mgr.plugin_order(frame[ui.PLUGIN_COLUMN])
         for plugin_index, (plugin, sweep) in enumerate(sweeps.items()):
@@ -967,50 +1147,35 @@ def _single_metric_comparison_figure(
             ordered = sub.assign(_param_value=sub["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
             x_vals = ordered["_param_value"].to_numpy(dtype=float)
             y_vals = ordered[y_column].to_numpy(dtype=float)
-            y_low = ordered[f"{metric}{report_mgr.MIN_SUFFIX}"].to_numpy(dtype=float)
-            y_high = ordered[f"{metric}{report_mgr.MAX_SUFFIX}"].to_numpy(dtype=float)
+            low_b, high_b = report_mgr.uncertainty_bounds(ordered, metric, uncertainty)
             all_x.extend(x_vals.tolist())
-            color = report_mgr.plugin_color(plugin)
-            _add_uncertainty_ribbon(figure, x_vals, y_low, y_high, color, RIBBON_ALPHA)
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": DEGRADATION_SWEEP_LINE_COLOR if single_plugin else color, "width": APPROXIMATION_LINE_WIDTH},
-                    name=f"{sweep.plugin_name} – aproksymacja",
-                    legendgroup=plugin,
-                    showlegend=not single_plugin or len(plugin_list) > 1,
-                    hoverinfo="skip",
-                )
+            color = _gui_plugin_color(plugin)
+            symbol, dash = report_mgr.series_encoding(plugin_index, backend="plotly")
+            _add_uncertainty_ribbon(
+                figure,
+                x_vals,
+                low_b.to_numpy(dtype=float),
+                high_b.to_numpy(dtype=float),
+                color,
+                RIBBON_ALPHA,
+                log_y=log_y,
             )
-            hover_texts = [_series_hover_text(row, metric, include_attack=include_attack) for row in ordered.to_dict("records")]
-            marker: dict[str, Any] = {
-                "size": LARGE_POINT_SIZE if len(x_vals) <= report_mgr.BAR_LABEL_MAX_ITEMS else SWEEP_POINT_SIZE,
-                "symbol": VARIANT_SYMBOLS[plugin_index % len(VARIANT_SYMBOLS)],
-                "line": {"color": POINT_BORDER_COLOR, "width": 1.1},
-            }
-            if single_plugin:
-                marker.update(
-                    {
-                        "color": x_vals,
-                        "colorscale": report_mgr.DEGRADATION_COLOR_SCALE,
-                        "cmin": sweep.min_value,
-                        "cmax": sweep.max_value,
-                    }
-                )
-            else:
-                marker["color"] = color
+            hover_texts = [_series_hover_text(row, metric, include_attack=include_attack, uncertainty=uncertainty) for row in ordered.to_dict("records")]
             figure.add_trace(
                 go.Scatter(
                     x=x_vals,
                     y=y_vals,
-                    mode="markers",
-                    marker=marker,
+                    mode="lines+markers",
+                    line={"color": color, "width": LINE_WIDTH, "dash": dash},
+                    marker={
+                        "size": LARGE_POINT_SIZE if len(x_vals) <= report_mgr.BAR_LABEL_MAX_ITEMS else SWEEP_POINT_SIZE,
+                        "symbol": symbol,
+                        "color": color,
+                        "line": {"color": POINT_BORDER_COLOR, "width": 1.1},
+                    },
                     name=sweep.plugin_name,
                     legendgroup=plugin,
-                    showlegend=False,
+                    showlegend=len(plugin_list) > 1,
                     customdata=hover_texts,
                     hovertemplate="%{customdata}<extra></extra>",
                 )
@@ -1021,27 +1186,28 @@ def _single_metric_comparison_figure(
             if plugin in sweeps:
                 continue
             ref_rows = frame[frame[ui.PLUGIN_COLUMN] == plugin]
-            color = report_mgr.plugin_color(plugin)
-            for row in ref_rows.to_dict("records"):
+            color = _gui_plugin_color(plugin)
+            ref_low, ref_high = report_mgr.uncertainty_bounds(ref_rows, metric, uncertainty)
+            for row_idx, row in zip(ref_rows.index, ref_rows.to_dict("records")):
                 mean_val = float(row[y_column])
+                symbol, _ = report_mgr.series_encoding(len(sweeps) + ref_count, backend="plotly")
                 ref_label = f"{row[SERIES_COLUMN]} (odniesienie: {ui.format_metric(metric, mean_val)})"
                 _add_reference_line(
                     figure,
                     x_min,
                     x_max,
                     mean_val,
-                    row.get(f"{metric}{report_mgr.MIN_SUFFIX}"),
-                    row.get(f"{metric}{report_mgr.MAX_SUFFIX}"),
+                    ref_low.loc[row_idx],
+                    ref_high.loc[row_idx],
                     color,
-                    VARIANT_SYMBOLS[(len(sweeps) + ref_count) % len(VARIANT_SYMBOLS)],
+                    symbol,
                     ref_label,
-                    _series_hover_text(row, metric, include_attack=include_attack),
+                    _series_hover_text(row, metric, include_attack=include_attack, uncertainty=uncertainty),
+                    direct_label=f"{row[SERIES_COLUMN]}: {ui.format_metric(metric, mean_val)}",
                 )
                 ref_count += 1
         if len(plugin_list) > 1:
-            figure.update_layout(
-                legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0},
-            )
+            figure.update_layout(legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0})
         else:
             figure.update_layout(showlegend=False)
         x_title = f"{next(iter(sweeps.values())).plugin_name}: {shared_param}" if len(sweeps) == 1 else shared_param
@@ -1062,39 +1228,35 @@ def _single_metric_comparison_figure(
             ordered = sub.assign(_param_value=sub["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
             x_vals = ordered["_param_value"].to_numpy(dtype=float)
             y_vals = ordered[y_column].to_numpy(dtype=float)
-            y_low = ordered[f"{metric}{report_mgr.MIN_SUFFIX}"].to_numpy(dtype=float)
-            y_high = ordered[f"{metric}{report_mgr.MAX_SUFFIX}"].to_numpy(dtype=float)
-            color = report_mgr.plugin_color(plugin)
-            _add_uncertainty_ribbon(figure, x_vals, y_low, y_high, color, RIBBON_ALPHA, row=1, col=col_index)
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": color, "width": APPROXIMATION_LINE_WIDTH},
-                    name=f"{sweep.plugin_name} – aproksymacja",
-                    legendgroup=plugin,
-                    hoverinfo="skip",
-                ),
+            low_b, high_b = report_mgr.uncertainty_bounds(ordered, metric, uncertainty)
+            color = _gui_plugin_color(plugin)
+            symbol, dash = report_mgr.series_encoding(col_index - 1, backend="plotly")
+            _add_uncertainty_ribbon(
+                figure,
+                x_vals,
+                low_b.to_numpy(dtype=float),
+                high_b.to_numpy(dtype=float),
+                color,
+                RIBBON_ALPHA,
                 row=1,
                 col=col_index,
+                log_y=log_y,
             )
-            hover_texts = [_series_hover_text(row, metric, include_attack=include_attack) for row in ordered.to_dict("records")]
+            hover_texts = [_series_hover_text(row, metric, include_attack=include_attack, uncertainty=uncertainty) for row in ordered.to_dict("records")]
             figure.add_trace(
                 go.Scatter(
                     x=x_vals,
                     y=y_vals,
-                    mode="markers",
+                    mode="lines+markers",
+                    line={"color": color, "width": LINE_WIDTH, "dash": dash},
                     marker={
                         "size": LARGE_POINT_SIZE if len(x_vals) <= report_mgr.BAR_LABEL_MAX_ITEMS else SWEEP_POINT_SIZE,
-                        "symbol": VARIANT_SYMBOLS[(col_index - 1) % len(VARIANT_SYMBOLS)],
+                        "symbol": symbol,
                         "color": color,
                         "line": {"color": POINT_BORDER_COLOR, "width": 1.1},
                     },
                     name=sweep.plugin_name,
                     legendgroup=plugin,
-                    showlegend=False,
                     customdata=hover_texts,
                     hovertemplate="%{customdata}<extra></extra>",
                 ),
@@ -1103,20 +1265,23 @@ def _single_metric_comparison_figure(
             )
             x_min, x_max = float(np.min(x_vals)), float(np.max(x_vals))
             for ref_index, ref_plugin in enumerate(ref_plugins):
-                ref_color = report_mgr.plugin_color(ref_plugin)
-                for row in frame[frame[ui.PLUGIN_COLUMN] == ref_plugin].to_dict("records"):
+                ref_color = _gui_plugin_color(ref_plugin)
+                ref_sub = frame[frame[ui.PLUGIN_COLUMN] == ref_plugin]
+                ref_low, ref_high = report_mgr.uncertainty_bounds(ref_sub, metric, uncertainty)
+                symbol_ref, _ = report_mgr.series_encoding(len(swept_items) + ref_index, backend="plotly")
+                for row_idx, row in zip(ref_sub.index, ref_sub.to_dict("records")):
                     mean_val = float(row[y_column])
                     _add_reference_line(
                         figure,
                         x_min,
                         x_max,
                         mean_val,
-                        row.get(f"{metric}{report_mgr.MIN_SUFFIX}"),
-                        row.get(f"{metric}{report_mgr.MAX_SUFFIX}"),
+                        ref_low.loc[row_idx],
+                        ref_high.loc[row_idx],
                         ref_color,
-                        VARIANT_SYMBOLS[(len(swept_items) + ref_index) % len(VARIANT_SYMBOLS)],
+                        symbol_ref,
                         f"{row[SERIES_COLUMN]} (odniesienie: {ui.format_metric(metric, mean_val)})",
-                        _series_hover_text(row, metric, include_attack=include_attack),
+                        _series_hover_text(row, metric, include_attack=include_attack, uncertainty=uncertainty),
                         showlegend=col_index == 1,
                         row=1,
                         col=col_index,
@@ -1124,74 +1289,70 @@ def _single_metric_comparison_figure(
         figure.update_layout(legend={"orientation": "h", "yanchor": "bottom", "y": 1.08, "xanchor": "left", "x": 0.0})
         return figure, "", True
 
-    return _discrete_points_figure(frame, metric, include_attack=include_attack), SERIES_AXIS_TITLE, len(frame) >= 3
+    return (
+        _discrete_points_figure(
+            frame,
+            metric,
+            include_attack=include_attack,
+            uncertainty=uncertainty,
+            log_y=log_y,
+            raw_rows=raw_rows,
+        ),
+        SERIES_AXIS_TITLE,
+        False,
+    )
 
 
-def _discrete_points_figure(frame: pd.DataFrame, metric: str, include_attack: bool = False) -> go.Figure:
-    """Porównanie dyskretnych algorytmów: duże punkty, linia aproksymacji/trendu i etykiety ponad górnym wąsem."""
+def _discrete_points_figure(
+    frame: pd.DataFrame,
+    metric: str,
+    include_attack: bool = False,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+    log_y: bool = False,
+    raw_rows: pd.DataFrame | None = None,
+) -> go.Figure:
+    """Porównanie dyskretnych algorytmów (dot-and-interval, zero linii łączących i zero LOESS)."""
     y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
-    colors = report_mgr.series_variant_colors(frame, label_column=SERIES_COLUMN)
+    colors = _gui_variant_colors(frame)
     labels = list(frame[SERIES_COLUMN])
     positions = np.arange(len(labels), dtype=float)
     y_vals = frame[y_column].to_numpy(dtype=float)
-    whisker_plus = frame[f"{metric}{WHISKER_PLUS_SUFFIX}"].to_numpy(dtype=float)
-    whisker_minus = frame[f"{metric}{WHISKER_MINUS_SUFFIX}"].to_numpy(dtype=float)
+    low_b, high_b = report_mgr.uncertainty_bounds(frame, metric, uncertainty)
+    low_arr = low_b.to_numpy(dtype=float)
+    high_arr = high_b.to_numpy(dtype=float)
     dense = len(labels) > report_mgr.BAR_LABEL_MAX_ITEMS
-    hover_texts = [_series_hover_text(row, metric, include_attack=include_attack) for row in frame.to_dict("records")]
+    hover_texts = [_series_hover_text(row, metric, include_attack=include_attack, uncertainty=uncertainty) for row in frame.to_dict("records")]
 
     figure = go.Figure()
-    if len(positions) >= 3:
-        gx, gy = report_mgr.approximation_curve(positions, y_vals, metric=metric)
-        figure.add_trace(
-            go.Scatter(
-                x=gx,
-                y=gy,
-                mode="lines",
-                line={"color": GUIDE_LINE_COLOR, "width": 2.4, "dash": "solid"},
-                name="Linia aproksymacji",
-                hoverinfo="skip",
-                showlegend=False,
+    if raw_rows is not None and not raw_rows.empty and metric in raw_rows.columns:
+        series_map = dict(zip(zip(frame[ui.PLUGIN_COLUMN], frame["params"]), positions))
+        for (plugin, params), pos in series_map.items():
+            sub_raw = raw_rows[(raw_rows[ui.PLUGIN_COLUMN] == plugin) & (raw_rows["params"] == params)][metric].dropna()
+            if sub_raw.empty:
+                continue
+            label = labels[int(pos)]
+            clr = colors[label]
+            figure.add_trace(
+                go.Box(
+                    x=np.full(len(sub_raw), pos, dtype=float),
+                    y=sub_raw.to_numpy(dtype=float),
+                    boxpoints="all",
+                    jitter=0.28,
+                    pointpos=0.0,
+                    width=0.38,
+                    fillcolor=report_mgr.rgba_color(clr, 0.16),
+                    line={"color": report_mgr.rgba_color(clr, 0.65), "width": 1.2},
+                    marker={"size": 5, "color": report_mgr.rgba_color(clr, 0.65)},
+                    name=label,
+                    showlegend=False,
+                    hoverinfo="y",
+                )
             )
-        )
-    elif len(positions) == 2:
-        figure.add_trace(
-            go.Scatter(
-                x=positions,
-                y=y_vals,
-                mode="lines",
-                line={"color": GUIDE_LINE_COLOR, "width": 2.2},
-                hoverinfo="skip",
-                showlegend=False,
-            )
-        )
 
-    if dense:
-        y_low = frame[f"{metric}{report_mgr.MIN_SUFFIX}"].to_numpy(dtype=float)
-        y_high = frame[f"{metric}{report_mgr.MAX_SUFFIX}"].to_numpy(dtype=float)
-        _add_uncertainty_ribbon(figure, positions, y_low, y_high, "#94a3b8", RIBBON_ALPHA)
-    else:
-        figure.add_trace(
-            go.Scatter(
-                x=positions,
-                y=y_vals,
-                mode="markers",
-                marker={"size": 1, "opacity": 0.0},
-                error_y={
-                    "type": "data",
-                    "symmetric": False,
-                    "array": whisker_plus,
-                    "arrayminus": whisker_minus,
-                    "color": WHISKER_COLOR,
-                    "thickness": 2.0,
-                    "width": 7,
-                },
-                hoverinfo="skip",
-                showlegend=False,
-            )
-        )
+    _add_interval_bars(figure, positions, low_arr, high_arr, WHISKER_COLOR, cap_half_width=0.10, log_y=log_y)
 
     plugin_ranks = {plugin: idx for idx, plugin in enumerate(report_mgr.plugin_order(frame[ui.PLUGIN_COLUMN]))}
-    symbols = [VARIANT_SYMBOLS[plugin_ranks.get(str(plugin), 0) % len(VARIANT_SYMBOLS)] for plugin in frame[ui.PLUGIN_COLUMN]]
+    symbols = [report_mgr.series_encoding(plugin_ranks.get(str(plugin), 0), backend="plotly")[0] for plugin in frame[ui.PLUGIN_COLUMN]]
     point_colors = [colors[label] for label in labels]
     figure.add_trace(
         go.Scatter(
@@ -1210,11 +1371,11 @@ def _discrete_points_figure(frame: pd.DataFrame, metric: str, include_attack: bo
         )
     )
     if not dense:
-        label_y = y_vals + np.where(np.isfinite(whisker_plus), whisker_plus, 0.0)
+        anchor_y = np.where(np.isfinite(high_arr), np.maximum(y_vals, high_arr), y_vals)
         figure.add_trace(
             go.Scatter(
                 x=positions,
-                y=label_y,
+                y=anchor_y,
                 mode="text",
                 text=_bar_value_labels(frame[y_column], metric),
                 textposition="top center",
@@ -1235,12 +1396,30 @@ def _discrete_points_figure(frame: pd.DataFrame, metric: str, include_attack: bo
 
 
 def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Odporność na atak: duże punkty z linią aproksymacji LOESS (bez zasłaniających słupków) dla 1 i wielu wariantów."""
+    """Odporność na atak (dot-and-interval na osi kategorycznej, zero LOESS)."""
     attack_variants = list(dict.fromkeys(frame[ATTACK_COLUMN]))
     thresholds = report_mgr.ATTACKED_BER_THRESHOLDS if context.metric == BER_METRIC else None
     if len(attack_variants) == 1:
         st.caption(f"Wariant ataku: `{attack_variants[0]}`")
-        figure, x_title, approx_used = _single_metric_comparison_figure(frame, context.metric, include_attack=True)
+        raw = None
+        if context.filtered_results is not None and scenario.attack is not None:
+            raw = context.filtered_results[context.filtered_results["attack"] == scenario.attack]
+        sweeps = report_mgr.plugin_numeric_sweeps(frame)
+        show_dist = False
+        if not sweeps and raw is not None and not raw.empty and _max_count(frame) >= report_mgr.DISTRIBUTION_MIN_N:
+            show_dist = st.toggle(
+                "Pokaż rozkład obserwacji (box/strip)",
+                value=False,
+                key=f"{context.key}-distribution",
+                help=f"Dla n ≥ {report_mgr.DISTRIBUTION_MIN_N} obrazów nakłada rozkład pudełkowy i indywidualne obserwacje.",
+            )
+        figure, x_title, is_sweep = _single_metric_comparison_figure(
+            frame,
+            context.metric,
+            include_attack=True,
+            uncertainty=context.uncertainty,
+            raw_rows=raw if show_dist else None,
+        )
         _show_chart(
             figure,
             x_title,
@@ -1251,11 +1430,15 @@ def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, contex
             top_padding=True,
             alt=f"Odporność na {scenario.attack or 'atak'} dla metryki {report_mgr.METRIC_AXIS_TITLES.get(context.metric, context.metric)}",
         )
-        if approx_used:
-            st.caption(APPROXIMATION_CAPTION)
+        if _all_single_image(frame):
+            st.caption(SINGLE_IMAGE_NOTE)
+        elif is_sweep:
+            st.caption(
+                f"Dokładne łamane punkt-do-punktu w kolejności parametru; pasmo niepewności: {report_mgr.UNCERTAINTY_MODES[context.uncertainty]}."
+            )
         return
-    colors = report_mgr.series_variant_colors(frame, label_column=SERIES_COLUMN)
-    figure, dense_hidden = _robustness_multi_attack_figure(frame, context.metric, colors)
+    colors = _gui_variant_colors(frame)
+    figure, dense_hidden = _robustness_multi_attack_figure(frame, context.metric, colors, uncertainty=context.uncertainty)
     _show_chart(
         figure,
         ATTACK_AXIS_TITLE,
@@ -1266,22 +1449,35 @@ def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, contex
         top_padding=True,
         alt=f"Odporność na warianty ataku {scenario.attack or ''} dla metryki {report_mgr.METRIC_AXIS_TITLES.get(context.metric, context.metric)}",
     )
-    if dense_hidden:
-        st.caption(f"{APPROXIMATION_CAPTION} {DENSE_WHISKER_CAPTION}")
+    if _all_single_image(frame):
+        st.caption(SINGLE_IMAGE_NOTE)
+    elif dense_hidden:
+        st.caption(DENSE_WHISKER_CAPTION)
     else:
-        st.caption(APPROXIMATION_CAPTION)
+        st.caption(
+            f"Wykres punktowy z przedziałem ({report_mgr.UNCERTAINTY_MODES[context.uncertainty]}, bez linii łączących kategorie); "
+            "przebieg ciągły w funkcji parametru dostępny w widoku „Wpływ parametru”."
+        )
 
 
-def _robustness_sweep_line(frame: pd.DataFrame, metric: str, sweep: report_mgr.DegradationNumericSweep) -> go.Figure:
-    """Przebieg jednego parametru liczbowego jednej wtyczki dla 1 wariantu ataku: punkty plasma + linia aproksymacji."""
-    figure, _, _ = _single_metric_comparison_figure(frame, metric, include_attack=True)
+def _robustness_sweep_line(
+    frame: pd.DataFrame,
+    metric: str,
+    sweep: report_mgr.DegradationNumericSweep,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+) -> go.Figure:
+    """Przebieg jednego parametru liczbowego jednej wtyczki dla 1 wariantu ataku: dokładna łamana punkt-do-punktu."""
+    figure, _, _ = _single_metric_comparison_figure(frame, metric, include_attack=True, uncertainty=uncertainty)
     return figure
 
 
 def _robustness_multi_attack_figure(
-    frame: pd.DataFrame, metric: str, colors: Mapping[str, str]
+    frame: pd.DataFrame,
+    metric: str,
+    colors: Mapping[str, str],
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
 ) -> tuple[go.Figure, bool]:
-    """Wielowariantowa odporność na atak: duże punkty + linia aproksymacji LOESS zamiast zgrupowanych słupków."""
+    """Wielowariantowa odporność kategoryczna: punkty z przedziałem niepewności per seria (bez LOESS i bez linii)."""
     y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
     categories = list(dict.fromkeys(frame[ATTACK_COLUMN]))
     index_of = {label: index for index, label in enumerate(categories)}
@@ -1291,57 +1487,51 @@ def _robustness_multi_attack_figure(
     figure = go.Figure()
     legend_plugins: set[str] = set()
     plugin_ranks = {plugin: idx for idx, plugin in enumerate(report_mgr.plugin_order(frame[ui.PLUGIN_COLUMN]))}
+    n_series = max(1, len(series_list))
+    offsets = np.linspace(-0.24, 0.24, n_series) if (1 < n_series <= report_mgr.ROBUSTNESS_DENSE_GROUP_MAX) else np.zeros(n_series)
 
     for series_index, label in enumerate(series_list):
         sub = frame[frame[SERIES_COLUMN] == label]
         if sub.empty:
             continue
         plugin = str(sub[ui.PLUGIN_COLUMN].iloc[0])
-        positions = np.array([index_of[str(attack)] for attack in sub[ATTACK_COLUMN]], dtype=float)
+        positions = np.array([index_of[str(attack)] + offsets[series_index] for attack in sub[ATTACK_COLUMN]], dtype=float)
         order = np.argsort(positions, kind="stable")
         ordered = sub.iloc[order]
         x_vals = positions[order]
         y_vals = ordered[y_column].to_numpy(dtype=float)
-        color = report_mgr.plugin_color(plugin) if dense_series else colors[label]
-        symbol = VARIANT_SYMBOLS[(plugin_ranks.get(plugin, 0) if dense_series else series_index) % len(VARIANT_SYMBOLS)]
-        hover_texts = [_series_hover_text(row, metric, include_attack=True) for row in ordered.to_dict("records")]
+        color = _gui_plugin_color(plugin) if dense_series else colors[label]
+        symbol, _ = report_mgr.series_encoding(plugin_ranks.get(plugin, 0) if dense_series else series_index, backend="plotly")
+        hover_texts = [_series_hover_text(row, metric, include_attack=True, uncertainty=uncertainty) for row in ordered.to_dict("records")]
         legend_name = ui.plugin_label(plugin) if dense_series else label
         show_legend = (plugin not in legend_plugins) if dense_series else True
         legend_group = plugin if dense_series else label
         legend_plugins.add(plugin)
 
-        if len(x_vals) >= 3:
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-        else:
-            gx, gy = x_vals, y_vals
-        figure.add_trace(
-            go.Scatter(
-                x=gx,
-                y=gy,
-                mode="lines",
-                line={"color": color, "width": 1.8 if dense_series else APPROXIMATION_LINE_WIDTH},
-                opacity=0.65 if dense_series else 0.95,
-                name=legend_name,
-                legendgroup=legend_group,
-                showlegend=show_legend,
-                hoverinfo="skip",
+        if show_whiskers:
+            low_b, high_b = report_mgr.uncertainty_bounds(ordered, metric, uncertainty)
+            _add_interval_bars(
+                figure,
+                x_vals,
+                low_b.to_numpy(dtype=float),
+                high_b.to_numpy(dtype=float),
+                report_mgr.rgba_color(color, 0.78),
+                cap_half_width=0.05,
             )
-        )
         figure.add_trace(
             go.Scatter(
                 x=x_vals,
                 y=y_vals,
-                error_y=_trace_whiskers(ordered, metric) if show_whiskers else None,
                 mode="markers",
                 marker={
-                    "size": DENSE_POINT_SIZE if dense_series else 12,
+                    "size": DENSE_POINT_SIZE if dense_series else 11,
                     "symbol": symbol,
                     "color": color,
                     "line": {"color": POINT_BORDER_COLOR, "width": 1.0},
                 },
                 name=legend_name,
                 legendgroup=legend_group,
-                showlegend=False,
+                showlegend=show_legend,
                 customdata=hover_texts,
                 hovertemplate="%{customdata}<extra></extra>",
             )
@@ -1350,7 +1540,7 @@ def _robustness_multi_attack_figure(
         tickmode="array",
         tickvals=list(range(len(categories))),
         ticktext=categories,
-        range=[-0.4, max(0.4, len(categories) - 0.6)],
+        range=[-0.45, max(0.45, len(categories) - 0.55)],
     )
     figure.update_layout(
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0, "title": {"text": f"{SERIES_AXIS_TITLE}: "}},
@@ -1359,15 +1549,61 @@ def _robustness_multi_attack_figure(
 
 
 def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Metryka odporności w funkcji PSNR po ataku: osobne panele sygnałowe/DL i geometryczne, kompaktowa legenda."""
-    groups = report_mgr.degradation_groups(frame)
+    """WAVES Odporność a degradacja: przełączniki osi X (PSNR/SSIM) i Y (BER/NCC/TPR@0.1%FPR), dokładne łamane i tabela siły ataku."""
+    work_frame = frame
+    has_tpr = False
+    if context.fpr_tables is not None and not context.fpr_tables.tpr.empty:
+        work_frame = report_mgr.degradation_with_tpr(frame, context.fpr_tables.tpr)
+        has_tpr = report_mgr.has_values(work_frame, f"{report_mgr.TPR_AT_FPR_METRIC}{report_mgr.MEAN_SUFFIX}")
+
+    x_options = [
+        metric
+        for metric in report_mgr.DEGRADATION_QUALITY_METRICS
+        if report_mgr.has_values(work_frame, f"{metric}{report_mgr.MEAN_SUFFIX}")
+    ]
+    if not x_options:
+        st.caption("Brak danych jakości obrazu po ataku (attack_psnr / attack_ssim).")
+        return
+    y_options: list[str] = list(ROBUSTNESS_METRICS)
+    if has_tpr:
+        y_options.append(report_mgr.TPR_AT_FPR_METRIC)
+    default_y = context.metric if context.metric in y_options else y_options[0]
+
+    x_col, y_col = st.columns(2)
+    with x_col:
+        if len(x_options) > 1:
+            x_metric = (
+                st.segmented_control(
+                    "Oś X (degradacja obrazu)",
+                    x_options,
+                    format_func=lambda m: report_mgr.METRIC_AXIS_TITLES.get(m, m),
+                    default=x_options[0],
+                    required=True,
+                    key=f"{context.key}-deg-x",
+                )
+                or x_options[0]
+            )
+        else:
+            x_metric = x_options[0]
+    with y_col:
+        y_metric = (
+            st.segmented_control(
+                "Oś Y (odporność WAVES)",
+                y_options,
+                format_func=lambda m: report_mgr.METRIC_AXIS_TITLES.get(m, m),
+                default=default_y,
+                required=True,
+                key=ui.options_key(f"{context.key}-deg-y", tuple(y_options)),
+            )
+            or default_y
+        )
+
+    groups = report_mgr.degradation_groups(work_frame)
     if not groups:
         return
-    sweeps = report_mgr.plugin_numeric_sweeps(frame)
-    single_sweep = next(iter(sweeps.items())) if len(sweeps) == 1 else None
-    series_colors = report_mgr.series_variant_colors(frame, label_column=SERIES_COLUMN)
+    series_colors = _gui_variant_colors(work_frame)
     symbols = {
-        attack: ATTACK_SYMBOLS[index % len(ATTACK_SYMBOLS)] for index, attack in enumerate(report_mgr.attack_names(frame))
+        attack: ATTACK_SYMBOLS[index % len(ATTACK_SYMBOLS)] for index, attack in enumerate(report_mgr.attack_names(work_frame))
     }
     columns = st.columns(len(groups)) if len(groups) > 1 else [st.container()]
     whiskers_hidden = False
@@ -1375,90 +1611,102 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
         with column:
             if len(groups) > 1:
                 st.caption(f"**{group_title}**")
-            if single_sweep is not None:
-                figure, hidden = _degradation_sweep_figure(group_frame, context.metric, single_sweep[0], single_sweep[1], symbols)
-            else:
-                figure, hidden = _degradation_series_figure(group_frame, context.metric, series_colors, symbols)
+            figure, hidden = _degradation_series_figure(
+                group_frame,
+                x_metric,
+                y_metric,
+                series_colors,
+                symbols,
+                uncertainty=context.uncertainty,
+            )
             whiskers_hidden = whiskers_hidden or hidden
-            attacked_only = report_mgr.ATTACKED_BER_THRESHOLDS if context.metric == BER_METRIC else None
+            attacked_only = report_mgr.ATTACKED_BER_THRESHOLDS if y_metric == BER_METRIC else ()
             _show_chart(
                 figure,
-                report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC],
-                context.metric,
+                report_mgr.METRIC_AXIS_TITLES[x_metric],
+                y_metric if y_metric != report_mgr.TPR_AT_FPR_METRIC else None,
                 f"{context.key}-{index}",
-                thresholds=attacked_only,
+                y_title=report_mgr.METRIC_AXIS_TITLES[y_metric],
+                thresholds=attacked_only if y_metric == BER_METRIC else (),
                 height=DEGRADATION_SWEEP_HEIGHT,
-                zero_floor=context.metric == BER_METRIC,
-                alt=f"Odporność ({report_mgr.METRIC_AXIS_TITLES.get(context.metric, context.metric)}) względem PSNR po ataku – {group_title}",
+                zero_floor=y_metric == BER_METRIC,
+                alt=f"Odporność ({report_mgr.METRIC_AXIS_TITLES[y_metric]}) względem {report_mgr.METRIC_AXIS_TITLES[x_metric]} – {group_title}",
             )
-    if single_sweep is not None:
-        st.caption(report_mgr.degradation_sweep_note(single_sweep[1]))
-    if whiskers_hidden:
+
+    strength_table = report_mgr.attack_strength_table(work_frame, x_metric=x_metric)
+    if not strength_table.empty:
+        metric_short = "PSNR" if x_metric == "attack_psnr" else "SSIM"
+        st.markdown(f"**Tabela siły ataku ({metric_short}@BER={metrics.BER_MAX_ATTACKED:.2f})**")
+        st.dataframe(strength_table, hide_index=True)
+
+    if _all_single_image(work_frame):
+        st.caption(SINGLE_IMAGE_NOTE)
+    elif whiskers_hidden and y_metric != report_mgr.TPR_AT_FPR_METRIC:
         st.caption(DENSE_WHISKER_CAPTION)
-    note = report_mgr.geometric_note(frame["attack"])
+    note = report_mgr.geometric_note(work_frame["attack"])
     if note:
         st.caption(note)
 
 
 def _degradation_series_figure(
     frame: pd.DataFrame,
-    metric: str,
+    x_metric: str,
+    y_metric: str,
     colors: Mapping[str, str],
     symbols: Mapping[str, str],
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
 ) -> tuple[go.Figure, bool]:
-    """Panel degradacji: przy dużej liczbie wariantów legenda zwinięta do nazw algorytmów + linia aproksymacji."""
-    x_column = f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"
-    y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
+    """Panel degradacji WAVES: łamane punkt-do-punktu wyłącznie w kolejności parametru siły ataku (bez LOESS)."""
+    x_column = f"{x_metric}{report_mgr.MEAN_SUFFIX}"
+    y_column = f"{y_metric}{report_mgr.MEAN_SUFFIX}"
     figure = go.Figure()
     compact_legend = len(colors) > report_mgr.BAR_LABEL_MAX_ITEMS
-    show_whiskers = len(frame) <= report_mgr.DEGRADATION_WHISKER_MAX_POINTS
+    show_whiskers = len(frame) <= report_mgr.DEGRADATION_WHISKER_MAX_POINTS and y_metric != report_mgr.TPR_AT_FPR_METRIC
     legend_shown: set[str] = set()
+    series_order = list(dict.fromkeys(frame[ui.PLUGIN_COLUMN] if compact_legend else frame[SERIES_COLUMN]))
+    series_rank = {item: idx for idx, item in enumerate(series_order)}
     group_cols = [ui.PLUGIN_COLUMN, "attack"] if compact_legend else [SERIES_COLUMN, "attack"]
 
     for (group_key, attack), points in frame.groupby(group_cols, sort=False):
-        ordered = points.sort_values(x_column)
+        valid_points = points.dropna(subset=[x_column, y_column])
+        if valid_points.empty:
+            continue
+        sweep = report_mgr.attack_strength_param(valid_points)
+        if sweep is not None:
+            param_name, param_vals = sweep
+            ordered = valid_points.assign(_attack_param=param_vals).sort_values("_attack_param", kind="stable")
+            mode = "lines+markers"
+        else:
+            ordered = valid_points
+            mode = "markers"
         x_vals = ordered[x_column].to_numpy(dtype=float)
         y_vals = ordered[y_column].to_numpy(dtype=float)
-        color = report_mgr.plugin_color(str(group_key)) if compact_legend else colors[str(group_key)]
+        color = _gui_plugin_color(str(group_key)) if compact_legend else colors[str(group_key)]
         display_name = ui.plugin_label(str(group_key)) if compact_legend else str(group_key)
-        hover_texts = [_degradation_hover_text(row, metric) for row in ordered.to_dict("records")]
-        if len(ordered) >= 3:
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": color, "width": 2.0},
-                    opacity=0.8,
-                    legendgroup=display_name,
-                    showlegend=False,
-                    hoverinfo="skip",
-                )
-            )
-        elif len(ordered) == 2:
-            figure.add_trace(
-                go.Scatter(
-                    x=x_vals,
-                    y=y_vals,
-                    mode="lines",
-                    line={"color": color, "width": 2.0},
-                    opacity=0.8,
-                    legendgroup=display_name,
-                    showlegend=False,
-                    hoverinfo="skip",
-                )
+        _, dash = report_mgr.series_encoding(series_rank.get(group_key, 0), backend="plotly")
+        hover_texts = [
+            _degradation_hover_text(row, x_metric, y_metric, uncertainty=uncertainty) for row in ordered.to_dict("records")
+        ]
+        if show_whiskers:
+            low_b, high_b = report_mgr.uncertainty_bounds(ordered, y_metric, uncertainty)
+            _add_interval_bars(
+                figure,
+                x_vals,
+                low_b.to_numpy(dtype=float),
+                high_b.to_numpy(dtype=float),
+                report_mgr.rgba_color(color, 0.72),
+                cap_half_width=0.0,
             )
         figure.add_trace(
             go.Scatter(
                 x=x_vals,
                 y=y_vals,
-                error_y=_trace_whiskers(ordered, metric) if show_whiskers else None,
-                mode="markers",
+                mode=mode,
+                line={"color": color, "width": 2.0, "dash": dash},
                 marker={
                     "symbol": symbols[str(attack)],
                     "color": color,
-                    "size": 12 if show_whiskers else 9,
+                    "size": 11 if show_whiskers else 9,
                     "line": {"color": POINT_BORDER_COLOR, "width": 1.0},
                 },
                 name=display_name,
@@ -1481,258 +1729,164 @@ def _degradation_series_figure(
             )
         )
     figure.update_layout(
-        legend={
-            "orientation": "h",
-            "yanchor": "top",
-            "y": -0.24,
-            "xanchor": "left",
-            "x": 0.0,
-        }
-    )
-    return figure, not show_whiskers
-
-
-def _degradation_sweep_figure(
-    frame: pd.DataFrame,
-    metric: str,
-    swept_plugin: str,
-    sweep: report_mgr.DegradationNumericSweep,
-    symbols: Mapping[str, str],
-) -> tuple[go.Figure, bool]:
-    """Panel degradacji dla przebiegu 1 parametru (+ opcjonalne wtyczki odniesienia): pasek kolorów + kompaktowa legenda."""
-    x_column = f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"
-    y_column = f"{metric}{report_mgr.MEAN_SUFFIX}"
-    figure = go.Figure()
-    swept_rows = frame[frame[ui.PLUGIN_COLUMN] == swept_plugin]
-    ref_rows = frame[frame[ui.PLUGIN_COLUMN] != swept_plugin]
-    show_whiskers = len(swept_rows) <= report_mgr.DEGRADATION_WHISKER_MAX_POINTS
-    colorbar_shown = False
-
-    for (attack, _attack_display), points in swept_rows.groupby(["attack", ATTACK_COLUMN], sort=False):
-        ordered = points.assign(_param_value=points["params"].map(sweep.values_by_params)).sort_values("_param_value", kind="stable")
-        x_vals = ordered[x_column].to_numpy(dtype=float)
-        y_vals = ordered[y_column].to_numpy(dtype=float)
-        if len(ordered) >= 3:
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": DEGRADATION_SWEEP_LINE_COLOR, "width": 1.8},
-                    legendgroup=str(attack),
-                    showlegend=False,
-                    hoverinfo="skip",
-                )
-            )
-        elif len(ordered) == 2:
-            figure.add_trace(
-                go.Scatter(
-                    x=x_vals,
-                    y=y_vals,
-                    mode="lines",
-                    line={"color": DEGRADATION_SWEEP_LINE_COLOR, "width": 1.8},
-                    legendgroup=str(attack),
-                    showlegend=False,
-                    hoverinfo="skip",
-                )
-            )
-        marker: dict[str, Any] = {
-            "symbol": symbols[str(attack)],
-            "size": 10 if show_whiskers else 9,
-            "color": ordered["_param_value"],
-            "colorscale": report_mgr.DEGRADATION_COLOR_SCALE,
-            "cmin": sweep.min_value,
-            "cmax": sweep.max_value,
-            "showscale": not colorbar_shown,
-            "line": {"color": DEGRADATION_MARKER_BORDER_COLOR, "width": 0.8},
-        }
-        if not colorbar_shown:
-            marker["colorbar"] = {"title": {"text": f"{sweep.plugin_name}: {sweep.param_name}"}, "thickness": 14, "x": 1.02}
-            colorbar_shown = True
-        hover_texts = [_degradation_hover_text(row, metric) for row in ordered.to_dict("records")]
-        figure.add_trace(
-            go.Scatter(
-                x=x_vals,
-                y=y_vals,
-                error_y=_trace_whiskers(ordered, metric) if show_whiskers else None,
-                mode="markers",
-                marker=marker,
-                name=str(attack),
-                legendgroup=str(attack),
-                showlegend=False,
-                customdata=hover_texts,
-                hovertemplate="%{customdata}<extra></extra>",
-            )
-        )
-
-    ref_legend_shown: set[str] = set()
-    for (plugin, attack), points in ref_rows.groupby([ui.PLUGIN_COLUMN, "attack"], sort=False):
-        plugin_key = str(plugin)
-        color = report_mgr.plugin_color(plugin_key)
-        ref_name = f"{ui.plugin_label(plugin_key)} (odniesienie)"
-        hover_texts = [_degradation_hover_text(row, metric) for row in points.to_dict("records")]
-        figure.add_trace(
-            go.Scatter(
-                x=points[x_column],
-                y=points[y_column],
-                error_y=_trace_whiskers(points, metric) if len(points) <= 6 else None,
-                mode="markers",
-                marker={
-                    "symbol": symbols[str(attack)],
-                    "color": color,
-                    "size": REFERENCE_POINT_SIZE,
-                    "line": {"color": REFERENCE_BORDER_COLOR, "width": 1.8},
-                },
-                name=ref_name,
-                legendgroup=ref_name,
-                showlegend=ref_name not in ref_legend_shown,
-                customdata=hover_texts,
-                hovertemplate="%{customdata}<extra></extra>",
-            )
-        )
-        ref_legend_shown.add(ref_name)
-
-    for attack in report_mgr.attack_names(frame):
-        figure.add_trace(
-            go.Scatter(
-                x=[None],
-                y=[None],
-                mode="markers",
-                marker={"symbol": symbols[attack], "color": DEGRADATION_LEGEND_MARKER_COLOR, "size": 10},
-                name=attack,
-                legendgroup=attack,
-                showlegend=True,
-            )
-        )
-    figure.update_layout(
-        legend={
-            "orientation": "h",
-            "yanchor": "top",
-            "y": -0.26,
-            "xanchor": "left",
-            "x": 0.0,
-            "title": {"text": f"{ATTACK_LEGEND_TITLE}: "},
-        }
+        legend={"orientation": "h", "yanchor": "top", "y": -0.24, "xanchor": "left", "x": 0.0}
     )
     return figure, not show_whiskers
 
 
 def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """BER po atakach (równe ważenie kategorii w obrębie rodziny) w funkcji PSNR osadzenia: duże punkty + krzywa LOESS."""
+    """Kompromis PSNR vs BER z filtrem podrodzin, dokładnymi łamanymi (bez LOESS) i empiryczną frontierą Pareto."""
     quality_metric, robustness_metric = scenario.metrics
     x_column = f"{quality_metric}{report_mgr.MEAN_SUFFIX}"
     y_column = f"{robustness_metric}{report_mgr.MEAN_SUFFIX}"
-    families = report_mgr.tradeoff_families(frame)
-    lower, upper = report_mgr.confidence_whiskers(families, robustness_metric)
-    families = families.assign(
-        **{
-            f"{robustness_metric}{CI_MINUS_SUFFIX}": lower,
-            f"{robustness_metric}{CI_PLUS_SUFFIX}": upper,
-            FAMILY_SERIES_COLUMN: [
-                report_mgr.family_series_label(name, family)
-                for name, family in zip(families[PLUGIN_NAME_COLUMN], families[report_mgr.FAMILY_COLUMN])
-            ],
-        }
-    )
-    ordered = families.sort_values([PLUGIN_NAME_COLUMN, report_mgr.FAMILY_COLUMN, x_column], key=_plugin_name_rank(families), kind="stable")
+
+    if context.filtered_results is not None:
+        available_subfamilies = report_mgr.available_attack_subfamilies(context.filtered_results)
+    else:
+        available_subfamilies = []
+
+    if available_subfamilies:
+        default_subfamilies = [
+            sf for sf in (report_mgr.SUBFAMILY_CLASSICAL_ALL, report_mgr.SUBFAMILY_DL) if sf in available_subfamilies
+        ] or [available_subfamilies[0]]
+        selected_subfamilies = st.pills(
+            "Podrodziny ataków",
+            available_subfamilies,
+            default=default_subfamilies,
+            format_func=report_mgr.ATTACK_SUBFAMILIES.get,
+            selection_mode="multi",
+            key=ui.options_key(f"{context.key}-subfamilies", tuple(available_subfamilies)),
+            help="Równo ważony średni BER w obrębie wybranych podrodzin ataków (każda podrodzina to osobna seria).",
+        )
+        if not selected_subfamilies:
+            st.info("Zaznacz co najmniej jedną podrodzinę ataków, aby wyświetlić wykres kompromisu.")
+            return
+        subfamily_table = report_mgr.tradeoff_subfamily_table(context.filtered_results, selected_subfamilies)
+        subfamily_table = subfamily_table.assign(
+            **{
+                SERIES_COLUMN: subfamily_table[report_mgr.PLUGIN_LABEL_COLUMN],
+                PLUGIN_NAME_COLUMN: ui.plugin_labels(subfamily_table[ui.PLUGIN_COLUMN]),
+            }
+        )
+    else:
+        families = report_mgr.tradeoff_families(frame)
+        subfamily_table = families.assign(
+            **{
+                report_mgr.SUBFAMILY_COLUMN: families[report_mgr.FAMILY_COLUMN].map(
+                    {
+                        "classical": report_mgr.SUBFAMILY_CLASSICAL_ALL,
+                        "dl": report_mgr.SUBFAMILY_DL,
+                    }
+                ),
+                report_mgr.SUBFAMILY_LABEL_COLUMN: families[report_mgr.FAMILY_LABEL_COLUMN],
+            }
+        )
+
+    if subfamily_table.empty:
+        st.caption("Brak danych dla wybranych podrodzin ataków.")
+        return
+
+    sweeps = report_mgr.plugin_numeric_sweeps(subfamily_table)
     figure = go.Figure()
-    used_approximation = False
     direct_x: list[float] = []
     direct_y: list[float] = []
     direct_labels: list[str] = []
+    pareto_shown = False
 
-    for series_name, points in ordered.groupby(FAMILY_SERIES_COLUMN, sort=False):
-        plugin = str(points[ui.PLUGIN_COLUMN].iloc[0])
-        family = str(points[report_mgr.FAMILY_COLUMN].iloc[0])
-        color = report_mgr.plugin_color(plugin)
-        symbol = FAMILY_SYMBOLS[family]
-        dash = FAMILY_LINE_DASHES[family]
-        x_vals = points[x_column].to_numpy(dtype=float)
-        y_vals = points[y_column].to_numpy(dtype=float)
-        hover_texts = [_tradeoff_hover_text(row, quality_metric, robustness_metric) for row in points.to_dict("records")]
-        dense = len(points) > report_mgr.TRADEOFF_ANNOTATE_MAX
+    for (plugin, subfamily), points in subfamily_table.groupby([ui.PLUGIN_COLUMN, report_mgr.SUBFAMILY_COLUMN], sort=False):
+        plugin_key = str(plugin)
+        subfamily_key = str(subfamily)
+        subfamily_label = str(points[report_mgr.SUBFAMILY_LABEL_COLUMN].iloc[0])
+        series_name = f"{ui.plugin_label(plugin_key)} · {subfamily_label}"
+        color = _gui_plugin_color(plugin_key)
+        symbol, dash = SUBFAMILY_ENCODINGS.get(subfamily_key, ("circle", "solid"))
+        if plugin_key in sweeps:
+            ordered = points.assign(_param=points["params"].map(sweeps[plugin_key].values_by_params)).sort_values("_param", kind="stable")
+        else:
+            ordered = points.sort_values(x_column, kind="stable")
+        x_vals = ordered[x_column].to_numpy(dtype=float)
+        y_vals = ordered[y_column].to_numpy(dtype=float)
+        hover_texts = [
+            _tradeoff_hover_text(row, quality_metric, robustness_metric, uncertainty=context.uncertainty)
+            for row in ordered.to_dict("records")
+        ]
+        dense = len(ordered) > report_mgr.TRADEOFF_ANNOTATE_MAX
+        y_low, y_high = report_mgr.uncertainty_bounds(ordered, robustness_metric, context.uncertainty)
+        x_low, x_high = report_mgr.uncertainty_bounds(ordered, quality_metric, context.uncertainty)
 
-        if dense:
-            ci_low = points[f"{robustness_metric}{report_mgr.CI_LOW_SUFFIX}"].to_numpy(dtype=float)
-            ci_high = points[f"{robustness_metric}{report_mgr.CI_HIGH_SUFFIX}"].to_numpy(dtype=float)
-            _add_uncertainty_ribbon(figure, x_vals, ci_low, ci_high, color, RIBBON_ALPHA)
-        if len(points) >= 3:
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=robustness_metric)
-            used_approximation = True
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": color, "width": APPROXIMATION_LINE_WIDTH, "dash": dash},
-                    name=str(series_name),
-                    legendgroup=str(series_name),
-                    hoverinfo="skip",
-                )
+        if len(ordered) >= 2:
+            _add_uncertainty_ribbon(figure, x_vals, y_low.to_numpy(dtype=float), y_high.to_numpy(dtype=float), color, RIBBON_ALPHA)
+            mode = "lines+markers"
+        else:
+            mode = "markers"
+            _add_interval_bars(
+                figure,
+                x_vals,
+                y_low.to_numpy(dtype=float),
+                y_high.to_numpy(dtype=float),
+                report_mgr.rgba_color(color, 0.75),
+                cap_half_width=0.0,
             )
-        elif len(points) == 2:
-            figure.add_trace(
-                go.Scatter(
-                    x=x_vals,
-                    y=y_vals,
-                    mode="lines",
-                    line={"color": color, "width": APPROXIMATION_LINE_WIDTH, "dash": dash},
-                    name=str(series_name),
-                    legendgroup=str(series_name),
-                    hoverinfo="skip",
-                )
+            _add_horizontal_interval_bars(
+                figure,
+                y_vals,
+                x_low.to_numpy(dtype=float),
+                x_high.to_numpy(dtype=float),
+                report_mgr.rgba_color(color, 0.75),
             )
 
-        error_x = (
-            None
-            if dense
-            else {
-                "type": "data",
-                "symmetric": False,
-                "array": points[f"{quality_metric}{CI_PLUS_SUFFIX}"],
-                "arrayminus": points[f"{quality_metric}{CI_MINUS_SUFFIX}"],
-                "color": report_mgr.rgba_color(color, 0.7),
-                "thickness": 1.8,
-            }
-        )
-        error_y = (
-            None
-            if dense
-            else {
-                "type": "data",
-                "symmetric": False,
-                "array": points[f"{robustness_metric}{CI_PLUS_SUFFIX}"],
-                "arrayminus": points[f"{robustness_metric}{CI_MINUS_SUFFIX}"],
-                "color": report_mgr.rgba_color(color, 0.7),
-                "thickness": 1.8,
-            }
-        )
         figure.add_trace(
             go.Scatter(
                 x=x_vals,
                 y=y_vals,
-                error_x=error_x,
-                error_y=error_y,
-                mode="markers",
+                mode=mode,
+                line={"color": color, "width": LINE_WIDTH, "dash": dash},
                 marker={
                     "size": SWEEP_POINT_SIZE if dense else LARGE_POINT_SIZE,
                     "symbol": symbol,
                     "color": color,
-                    "line": {"color": REFERENCE_BORDER_COLOR if len(points) == 1 else POINT_BORDER_COLOR, "width": 1.6 if len(points) == 1 else 1.1},
+                    "line": {"color": REFERENCE_BORDER_COLOR if len(ordered) == 1 else POINT_BORDER_COLOR, "width": 1.5 if len(ordered) == 1 else 1.1},
                 },
-                name=str(series_name),
-                legendgroup=str(series_name),
-                showlegend=len(points) < 2,
+                name=series_name,
+                legendgroup=series_name,
                 customdata=hover_texts,
                 hovertemplate="%{customdata}<extra></extra>",
             )
         )
-        if len(points) == 1:
-            ci_up = float(points[f"{robustness_metric}{CI_PLUS_SUFFIX}"].iloc[0])
+        if len(ordered) == 1:
+            hi_val = float(y_high.iloc[0]) if np.isfinite(y_high.iloc[0]) else float(y_vals[0])
             direct_x.append(float(x_vals[0]))
-            direct_y.append(float(y_vals[0]) + (ci_up if np.isfinite(ci_up) else 0.0))
-            direct_labels.append(str(points[SERIES_COLUMN].iloc[0]))
+            direct_y.append(max(float(y_vals[0]), hi_val))
+            direct_labels.append(str(ordered[SERIES_COLUMN].iloc[0]))
+
+    # Empiryczna frontiera Pareto (wyższy PSNR, niższy BER) osobno dla każdej wybranej podrodziny.
+    for subfamily_key, sub_df in subfamily_table.groupby(report_mgr.SUBFAMILY_COLUMN, sort=False):
+        if len(sub_df) < 2:
+            continue
+        frontier = report_mgr.pareto_frontier(sub_df, x_column, y_column)
+        if frontier.empty:
+            continue
+        pareto_shown = True
+        sf_label = str(sub_df[report_mgr.SUBFAMILY_LABEL_COLUMN].iloc[0])
+        fx = frontier[x_column].to_numpy(dtype=float)
+        fy = frontier[y_column].to_numpy(dtype=float)
+        pareto_hover = [
+            f"<b>Frontiera Pareto ({sf_label})</b><br>{row[SERIES_COLUMN]}<br>"
+            f"PSNR: {ui.format_metric(quality_metric, row[x_column])} dB · BER: {ui.format_metric(robustness_metric, row[y_column])}"
+            for row in frontier.to_dict("records")
+        ]
+        figure.add_trace(
+            go.Scatter(
+                x=fx,
+                y=fy,
+                mode="lines+markers" if len(frontier) >= 2 else "markers",
+                line={"color": PARETO_COLOR, "width": 1.8, "dash": "dot", "shape": "vh"},
+                marker={"size": 17, "symbol": "circle-open", "color": PARETO_COLOR, "line": {"color": PARETO_COLOR, "width": 2.2}},
+                name=f"Frontiera Pareto ({sf_label})",
+                customdata=pareto_hover,
+                hovertemplate="%{customdata}<extra></extra>",
+            )
+        )
 
     if direct_labels:
         figure.add_trace(
@@ -1749,7 +1903,7 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         )
 
     figure.update_layout(
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0, "title": {"text": f"{FAMILY_LEGEND_TITLE}: "}},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0, "title": {"text": f"{SUBFAMILY_LEGEND_TITLE}: "}},
     )
     psnr_threshold = report_mgr.METRIC_THRESHOLDS[quality_metric][0]
     figure.add_vline(
@@ -1767,22 +1921,54 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         thresholds=report_mgr.ATTACKED_BER_THRESHOLDS,
         zero_floor=True,
         top_padding=True,
-        alt="Kompromis niewidoczność (PSNR) a odporność (średni BER) dla wybranych algorytmów",
+        alt="Kompromis niewidoczność (PSNR) a odporność (średni BER) z empiryczną frontierą Pareto",
     )
-    if used_approximation:
-        st.caption(
-            f"Krzywa kompromisu: {report_mgr.APPROXIMATION_METHOD_LABEL}; pasmo lub wąsy – 95% CI po obrazach."
-        )
+    notes: list[str] = []
+    if _all_single_image(subfamily_table):
+        notes.append(SINGLE_IMAGE_NOTE)
+    else:
+        notes.append(f"Niepewność po obrazach: {report_mgr.UNCERTAINTY_MODES[context.uncertainty]}.")
+    if pareto_shown:
+        notes.append("Obrys cyjanowy i linia schodkowa: empiryczna frontiera Pareto (wyższy PSNR, niższy BER).")
+    st.caption(" ".join(notes))
 
 
 def _attack_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Dwa wykresy w funkcji parametru ataku: duże punkty + krzywa aproksymacji LOESS dla metryki odporności i PSNR po ataku."""
+    """Przebieg parametru ataku: wspólny wykres wieloalgorytmiczny (BER i NCC) albo szczegóły per wtyczka (metryka + PSNR po ataku)."""
     axis_title = ui.attack_param_texts(str(scenario.attack), str(scenario.param))[0]
+    if scenario.plugin is None:
+        ber_column, ncc_column = st.columns(2)
+        dense_hidden = False
+        with ber_column:
+            fig_ber, hidden_ber = _series_line(frame, BER_METRIC, axis_title, uncertainty=context.uncertainty)
+            dense_hidden = dense_hidden or hidden_ber
+            _show_chart(
+                fig_ber,
+                axis_title,
+                BER_METRIC,
+                f"{context.key}-overview-ber",
+                thresholds=report_mgr.ATTACKED_BER_THRESHOLDS,
+                zero_floor=True,
+                alt=f"BER wszystkich algorytmów w funkcji {axis_title}",
+            )
+        with ncc_column:
+            fig_ncc, hidden_ncc = _series_line(frame, "ncc", axis_title, uncertainty=context.uncertainty)
+            dense_hidden = dense_hidden or hidden_ncc
+            _show_chart(
+                fig_ncc,
+                axis_title,
+                "ncc",
+                f"{context.key}-overview-ncc",
+                alt=f"NCC wszystkich algorytmów w funkcji {axis_title}",
+            )
+        _sweep_caption(frame, context.uncertainty, dense_hidden)
+        return
+
     robustness_column, quality_column = st.columns(2)
     thresholds = report_mgr.ATTACKED_BER_THRESHOLDS if context.metric == BER_METRIC else None
     dense_hidden = False
     with robustness_column:
-        fig_rob, hidden_rob = _series_line(frame, context.metric, axis_title)
+        fig_rob, hidden_rob = _series_line(frame, context.metric, axis_title, uncertainty=context.uncertainty)
         dense_hidden = dense_hidden or hidden_rob
         _show_chart(
             fig_rob,
@@ -1795,7 +1981,7 @@ def _attack_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
         )
     with quality_column:
         if report_mgr.has_values(frame, f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"):
-            fig_qual, hidden_qual = _series_line(frame, ATTACK_QUALITY_METRIC, axis_title)
+            fig_qual, hidden_qual = _series_line(frame, ATTACK_QUALITY_METRIC, axis_title, uncertainty=context.uncertainty)
             dense_hidden = dense_hidden or hidden_qual
             _show_chart(
                 fig_qual,
@@ -1809,73 +1995,116 @@ def _attack_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
                 f"Brak {ATTACK_QUALITY_METRIC} w {storage_mgr.RESULTS_NAME} – sesja zapisana przed dodaniem kolumny "
                 "(wiersze starszych sesji mają wartość pustą)."
             )
-    st.caption(f"{APPROXIMATION_CAPTION} {DENSE_WHISKER_CAPTION}" if dense_hidden else APPROXIMATION_CAPTION)
+    _sweep_caption(frame, context.uncertainty, dense_hidden)
+
+
+def _sweep_caption(frame: pd.DataFrame, uncertainty: str, dense_hidden: bool) -> None:
+    if _all_single_image(frame):
+        st.caption(f"Dokładne łamane punkt-do-punktu w kolejności parametru. {SINGLE_IMAGE_NOTE}")
+    elif dense_hidden:
+        st.caption(f"Dokładne łamane punkt-do-punktu w kolejności parametru. {DENSE_WHISKER_CAPTION}")
+    else:
+        st.caption(
+            f"Dokładne łamane punkt-do-punktu w kolejności parametru; niepewność: {report_mgr.UNCERTAINTY_MODES[uncertainty]}."
+        )
 
 
 def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """PSNR i SSIM (``none``) oraz BER i NCC (warianty ataku) w funkcji parametru: punkty + krzywa aproksymacji LOESS."""
+    """PSNR i SSIM (``none``) oraz BER i NCC (warianty ataku) w funkcji parametru: dokładne łamane + linie referencyjne."""
     axis_title = ui.plugin_param_title(str(scenario.plugin), str(scenario.param))
     unattacked = frame[frame["attack"] == metrics.NO_ATTACK]
     plugin_key = str(scenario.plugin)
-    plugin_clr = report_mgr.plugin_color(plugin_key)
+    plugin_clr = _gui_plugin_color(plugin_key)
     numeric_values = all(
         isinstance(value, int | float) and not isinstance(value, bool) for value in frame[report_mgr.VALUE_COLUMN].unique()
     )
     n_values = frame[report_mgr.VALUE_COLUMN].nunique()
     dense_points = n_values > report_mgr.DENSE_WHISKER_MAX
 
+    ref_table = (
+        report_mgr.plugin_param_references(context.filtered_results, scenario)
+        if context.filtered_results is not None
+        else pd.DataFrame()
+    )
+    ref_frame = (
+        _chart_frame(ref_table, report_mgr.series_labels(context.filtered_results))
+        if not ref_table.empty and context.filtered_results is not None
+        else pd.DataFrame()
+    )
+
+    x_bounds: tuple[float, float] | None = None
+    if numeric_values and not frame.empty:
+        num_x = pd.to_numeric(frame[report_mgr.VALUE_COLUMN], errors="coerce").dropna()
+        if not num_x.empty:
+            x_bounds = (float(num_x.min()), float(num_x.max()))
+
     for column, metric in zip(st.columns(2), report_mgr.PLUGIN_SWEEP_QUALITY_METRICS, strict=True):
         ordered = unattacked.sort_values(report_mgr.VALUE_COLUMN, kind="stable")
         y_col = f"{metric}{report_mgr.MEAN_SUFFIX}"
-        hover_texts = [_series_hover_text(row, metric) for row in ordered.to_dict("records")]
+        hover_texts = [_series_hover_text(row, metric, uncertainty=context.uncertainty) for row in ordered.to_dict("records")]
         figure = go.Figure()
         if numeric_values and not ordered.empty:
             x_vals = ordered[report_mgr.VALUE_COLUMN].to_numpy(dtype=float)
             y_vals = ordered[y_col].to_numpy(dtype=float)
-            y_low = ordered[f"{metric}{report_mgr.MIN_SUFFIX}"].to_numpy(dtype=float)
-            y_high = ordered[f"{metric}{report_mgr.MAX_SUFFIX}"].to_numpy(dtype=float)
-            _add_uncertainty_ribbon(figure, x_vals, y_low, y_high, plugin_clr, RIBBON_ALPHA)
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": plugin_clr, "width": APPROXIMATION_LINE_WIDTH},
-                    name=ui.plugin_label(plugin_key),
-                    hoverinfo="skip",
-                )
-            )
+            low_b, high_b = report_mgr.uncertainty_bounds(ordered, metric, context.uncertainty)
+            _add_uncertainty_ribbon(figure, x_vals, low_b.to_numpy(dtype=float), high_b.to_numpy(dtype=float), plugin_clr, RIBBON_ALPHA)
             figure.add_trace(
                 go.Scatter(
                     x=x_vals,
                     y=y_vals,
-                    mode="markers",
+                    mode="lines+markers",
+                    line={"color": plugin_clr, "width": LINE_WIDTH, "dash": "solid"},
                     marker={
                         "size": SWEEP_POINT_SIZE if dense_points else LARGE_POINT_SIZE,
+                        "symbol": "circle",
                         "color": plugin_clr,
                         "line": {"color": POINT_BORDER_COLOR, "width": 1.0},
                     },
-                    showlegend=False,
+                    name=ui.plugin_label(plugin_key),
+                    showlegend=not ref_frame.empty,
                     customdata=hover_texts,
                     hovertemplate="%{customdata}<extra></extra>",
                 )
             )
+            if x_bounds is not None and not ref_frame.empty:
+                ref_none = ref_frame[ref_frame["attack"] == metrics.NO_ATTACK]
+                r_low, r_high = report_mgr.uncertainty_bounds(ref_none, metric, context.uncertainty)
+                for ref_idx, (row_idx, row) in enumerate(zip(ref_none.index, ref_none.to_dict("records")), start=1):
+                    r_plugin = str(row[ui.PLUGIN_COLUMN])
+                    r_color = _gui_plugin_color(r_plugin)
+                    r_symbol, _ = report_mgr.series_encoding(ref_idx, backend="plotly")
+                    mean_val = float(row[y_col])
+                    _add_reference_line(
+                        figure,
+                        x_bounds[0],
+                        x_bounds[1],
+                        mean_val,
+                        r_low.loc[row_idx],
+                        r_high.loc[row_idx],
+                        r_color,
+                        r_symbol,
+                        f"{row[SERIES_COLUMN]} (odniesienie: {ui.format_metric(metric, mean_val)})",
+                        _series_hover_text(row, metric, uncertainty=context.uncertainty),
+                        direct_label=f"{row[SERIES_COLUMN]}: {ui.format_metric(metric, mean_val)}",
+                    )
         else:
+            x_cat = ordered[report_mgr.VALUE_COLUMN].astype(str)
             figure.add_trace(
                 go.Scatter(
-                    x=ordered[report_mgr.VALUE_COLUMN].astype(str),
+                    x=x_cat,
                     y=ordered[y_col],
-                    error_y=_trace_whiskers(ordered, metric),
                     mode="lines+markers",
-                    line={"color": plugin_clr, "width": APPROXIMATION_LINE_WIDTH},
+                    line={"color": plugin_clr, "width": LINE_WIDTH},
                     marker={"size": LARGE_POINT_SIZE, "color": plugin_clr, "line": {"color": POINT_BORDER_COLOR, "width": 1.1}},
                     name=ui.plugin_label(plugin_key),
                     customdata=hover_texts,
                     hovertemplate="%{customdata}<extra></extra>",
                 )
             )
-        figure.update_layout(showlegend=False)
+        figure.update_layout(
+            showlegend=not ref_frame.empty,
+            legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0},
+        )
         with column:
             _show_chart(
                 figure,
@@ -1886,9 +2115,6 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
             )
 
     attack_variants = list(dict.fromkeys(frame[ATTACK_COLUMN]))
-    attack_symbols = {
-        attack: ATTACK_SYMBOLS[index % len(ATTACK_SYMBOLS)] for index, attack in enumerate(report_mgr.ordered_attacks(frame["attack"].unique()))
-    }
     show_multi_whiskers = not (dense_points and len(attack_variants) > 2)
 
     for column, metric in zip(st.columns(2), report_mgr.PLUGIN_SWEEP_ROBUSTNESS_METRICS, strict=True):
@@ -1898,49 +2124,38 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
             sub = frame[frame[ATTACK_COLUMN] == attack_variant].sort_values(report_mgr.VALUE_COLUMN, kind="stable")
             if sub.empty:
                 continue
-            attack_name = str(sub["attack"].iloc[0])
-            color = report_mgr.PLUGIN_PALETTE[index % len(report_mgr.PLUGIN_PALETTE)]
-            symbol = attack_symbols.get(attack_name, "circle")
-            hover_texts = [_series_hover_text(row, metric, include_attack=True) for row in sub.to_dict("records")]
+            color = report_mgr.GUI_PLUGIN_PALETTE[index % len(report_mgr.GUI_PLUGIN_PALETTE)]
+            symbol, dash = report_mgr.series_encoding(index, backend="plotly")
+            hover_texts = [_series_hover_text(row, metric, include_attack=True, uncertainty=context.uncertainty) for row in sub.to_dict("records")]
             if numeric_values:
                 x_vals = sub[report_mgr.VALUE_COLUMN].to_numpy(dtype=float)
                 y_vals = sub[y_col].to_numpy(dtype=float)
+                low_b, high_b = report_mgr.uncertainty_bounds(sub, metric, context.uncertainty)
                 if len(attack_variants) <= 2 and dense_points:
-                    _add_uncertainty_ribbon(
+                    _add_uncertainty_ribbon(figure, x_vals, low_b.to_numpy(dtype=float), high_b.to_numpy(dtype=float), color, RIBBON_ALPHA)
+                elif show_multi_whiskers and not dense_points:
+                    _add_interval_bars(
                         figure,
                         x_vals,
-                        sub[f"{metric}{report_mgr.MIN_SUFFIX}"].to_numpy(dtype=float),
-                        sub[f"{metric}{report_mgr.MAX_SUFFIX}"].to_numpy(dtype=float),
-                        color,
-                        RIBBON_ALPHA,
+                        low_b.to_numpy(dtype=float),
+                        high_b.to_numpy(dtype=float),
+                        report_mgr.rgba_color(color, 0.7),
+                        cap_half_width=0.0,
                     )
-                gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=metric)
-                figure.add_trace(
-                    go.Scatter(
-                        x=gx,
-                        y=gy,
-                        mode="lines",
-                        line={"color": color, "width": 2.4},
-                        name=attack_variant,
-                        legendgroup=attack_variant,
-                        hoverinfo="skip",
-                    )
-                )
                 figure.add_trace(
                     go.Scatter(
                         x=x_vals,
                         y=y_vals,
-                        error_y=_trace_whiskers(sub, metric) if (show_multi_whiskers and not dense_points) else None,
-                        mode="markers",
+                        mode="lines+markers",
+                        line={"color": color, "width": LINE_WIDTH, "dash": dash},
                         marker={
-                            "size": DENSE_POINT_SIZE if dense_points else 11,
+                            "size": DENSE_POINT_SIZE if dense_points else 10,
                             "symbol": symbol,
                             "color": color,
                             "line": {"color": POINT_BORDER_COLOR, "width": 0.9},
                         },
                         name=attack_variant,
                         legendgroup=attack_variant,
-                        showlegend=False,
                         customdata=hover_texts,
                         hovertemplate="%{customdata}<extra></extra>",
                     )
@@ -1950,15 +2165,17 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
                     go.Scatter(
                         x=sub[report_mgr.VALUE_COLUMN].astype(str),
                         y=sub[y_col],
-                        error_y=_trace_whiskers(sub, metric) if show_multi_whiskers else None,
                         mode="lines+markers",
-                        line={"color": color, "width": 2.4},
-                        marker={"size": 11, "symbol": symbol, "color": color, "line": {"color": POINT_BORDER_COLOR, "width": 1.0}},
+                        line={"color": color, "width": LINE_WIDTH, "dash": dash},
+                        marker={"size": 10, "symbol": symbol, "color": color, "line": {"color": POINT_BORDER_COLOR, "width": 1.0}},
                         name=attack_variant,
                         customdata=hover_texts,
                         hovertemplate="%{customdata}<extra></extra>",
                     )
                 )
+        # Stałe wtyczki referencyjne jako poziome linie referencyjne (dla ≤ 3 ataków per atak, inaczej średnia po atakach).
+        if x_bounds is not None and not ref_frame.empty:
+            _add_plugin_param_robustness_refs(figure, ref_frame, metric, attack_variants, x_bounds, context.uncertainty)
         figure.update_layout(legend_title_text=ATTACK_AXIS_TITLE)
         with column:
             _show_chart(
@@ -1969,44 +2186,167 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
                 zero_floor=metric == BER_METRIC,
                 alt=f"{report_mgr.METRIC_AXIS_TITLES.get(metric, metric)} w funkcji {axis_title} dla wariantów ataku",
             )
-    if numeric_values:
-        st.caption(f"{APPROXIMATION_CAPTION} {DENSE_WHISKER_CAPTION}" if not show_multi_whiskers else APPROXIMATION_CAPTION)
+    _sweep_caption(frame, context.uncertainty, not show_multi_whiskers)
 
 
-def _ber_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Mapa ciepła średniego BER: wiersze algorytmy, kolumny warianty ataku (z ``none``), przewijana dla > 18 wariantów."""
+def _add_plugin_param_robustness_refs(
+    figure: go.Figure,
+    ref_frame: pd.DataFrame,
+    metric: str,
+    attack_variants: Sequence[str],
+    x_bounds: tuple[float, float],
+    uncertainty: str,
+) -> None:
+    """Poziome linie referencyjne stałych wtyczek na wykresach BER/NCC w ``plugin_param``."""
+    y_col = f"{metric}{report_mgr.MEAN_SUFFIX}"
+    matching = ref_frame[ref_frame[ATTACK_COLUMN].isin(attack_variants)]
+    if matching.empty:
+        return
+    if len(attack_variants) <= 3:
+        r_low, r_high = report_mgr.uncertainty_bounds(matching, metric, uncertainty)
+        for idx, (row_idx, row) in enumerate(zip(matching.index, matching.to_dict("records"))):
+            r_color = _gui_plugin_color(str(row[ui.PLUGIN_COLUMN]))
+            r_symbol, _ = report_mgr.series_encoding(idx, backend="plotly")
+            mean_val = float(row[y_col])
+            short = f"{row[SERIES_COLUMN]} ({row[ATTACK_COLUMN]}): {ui.format_metric(metric, mean_val)}"
+            _add_reference_line(
+                figure,
+                x_bounds[0],
+                x_bounds[1],
+                mean_val,
+                r_low.loc[row_idx],
+                r_high.loc[row_idx],
+                r_color,
+                r_symbol,
+                short,
+                _series_hover_text(row, metric, include_attack=True, uncertainty=uncertainty),
+                direct_label=short,
+            )
+        return
+    attacked_refs = matching[matching["attack"] != metrics.NO_ATTACK]
+    source = attacked_refs if not attacked_refs.empty else matching
+    for idx, (series_label, group) in enumerate(source.groupby(SERIES_COLUMN, sort=False)):
+        r_color = _gui_plugin_color(str(group[ui.PLUGIN_COLUMN].iloc[0]))
+        r_symbol, _ = report_mgr.series_encoding(idx, backend="plotly")
+        mean_val = float(group[y_col].mean())
+        short = f"{series_label} (śr. po atakach): {ui.format_metric(metric, mean_val)}"
+        hover = f"<b>{series_label}</b><br>Odniesienie (średnia po {len(group)} wariantach ataku): {ui.format_metric(metric, mean_val)}"
+        _add_reference_line(
+            figure,
+            x_bounds[0],
+            x_bounds[1],
+            mean_val,
+            np.nan,
+            np.nan,
+            r_color,
+            r_symbol,
+            short,
+            hover,
+            direct_label=f"{series_label}: {ui.format_metric(metric, mean_val)}",
+        )
+
+
+def _ber_matrix_figure(
+    frame: pd.DataFrame,
+    colorscale: str = report_mgr.DEFAULT_HEATMAP_COLORSCALE,
+) -> tuple[go.Figure, int, int, bool]:
+    """Mapa ciepła średniego BER w wybranej percepcyjnej skali z automatycznym kontrastem tekstu i wyróżnieniem ``BER > 0.5``."""
+    resolved_scale = report_mgr.resolve_heatmap_colorscale(colorscale)
     series = list(dict.fromkeys(frame[SERIES_COLUMN]))
     attacks = list(dict.fromkeys(frame.sort_values("attack", key=report_mgr.attack_rank, kind="stable")[ATTACK_COLUMN]))
     means = _matrix(frame, f"{BER_METRIC}{report_mgr.MEAN_SUFFIX}", series, attacks)
     shares = _matrix(frame, report_mgr.PASSED_SHARE_COLUMN, series, attacks)
     counts = _matrix(frame, metrics.SUMMARY_COUNT_COLUMN, series, attacks)
     decimals = metrics.METRIC_DECIMALS[BER_METRIC]
+
+    z_values = means.to_numpy(dtype=float)
+    shares_arr = shares.to_numpy(dtype=float)
+    counts_arr = counts.to_numpy(dtype=float)
+    hover_notes = np.empty(z_values.shape, dtype=object)
+    annotations: list[dict[str, Any]] = []
+    shapes: list[dict[str, Any]] = []
+    has_inversion = False
+
+    for row_idx in range(len(series)):
+        for col_idx in range(len(attacks)):
+            val = float(z_values[row_idx, col_idx])
+            inverted = np.isfinite(val) and val > metrics.RANDOM_GUESS_BER + report_mgr.BER_INVERSION_TOLERANCE
+            if inverted:
+                has_inversion = True
+                hover_notes[row_idx, col_idx] = "<br><b>Inwersja bitów (BER > 0.5)</b>"
+                cell_text = f"<b>{ui.format_metric(BER_METRIC, val)}*</b>"
+                shapes.append(
+                    {
+                        "type": "rect",
+                        "xref": "x",
+                        "yref": "y",
+                        "x0": col_idx - 0.48,
+                        "x1": col_idx + 0.48,
+                        "y0": row_idx - 0.48,
+                        "y1": row_idx + 0.48,
+                        "line": {"color": BER_INVERSION_BORDER_COLOR, "width": 2.4},
+                        "fillcolor": "rgba(0,0,0,0)",
+                    }
+                )
+            else:
+                hover_notes[row_idx, col_idx] = ""
+                cell_text = ui.format_metric(BER_METRIC, val)
+            text_color = report_mgr.heatmap_cell_text_color(val, 0.0, metrics.RANDOM_GUESS_BER, resolved_scale)
+            annotations.append(
+                {
+                    "x": col_idx,
+                    "y": row_idx,
+                    "text": cell_text,
+                    "showarrow": False,
+                    "font": {"color": text_color, "size": 11},
+                }
+            )
+
     figure = go.Figure(
         go.Heatmap(
-            z=means.to_numpy(dtype=float),
-            x=attacks,
-            y=series,
+            z=z_values,
+            x=list(range(len(attacks))),
+            y=list(range(len(series))),
             zmin=0.0,
             zmax=metrics.RANDOM_GUESS_BER,
-            colorscale=[list(stop) for stop in BER_MATRIX_COLOR_SCALE],
-            text=means.map(lambda value: ui.format_metric(BER_METRIC, value)).to_numpy(),
-            texttemplate="%{text}",
-            textfont={"color": "#F8FAFC", "size": 11},
-            customdata=np.dstack([shares.to_numpy(dtype=float), counts.to_numpy(dtype=float)]),
-            hovertemplate=(
-                f"<b>%{{y}}</b><br>%{{x}}<br><b>Średni BER:</b> %{{z:.{decimals}f}}"
-                f"<br>{PASSED_SHARE_TITLE}: %{{customdata[0]:.{PASSED_SHARE_DECIMALS}f}}"
-                f"<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[1]:.0f}}<extra></extra>"
+            colorscale=resolved_scale,
+            customdata=np.dstack(
+                [
+                    np.broadcast_to(np.array(attacks, dtype=object)[None, :], z_values.shape),
+                    np.broadcast_to(np.array(series, dtype=object)[:, None], z_values.shape),
+                    shares_arr,
+                    counts_arr,
+                    hover_notes,
+                ]
             ),
-            colorbar={"title": {"text": f"Średni BER (0 – {metrics.RANDOM_GUESS_BER})"}},
+            hovertemplate=(
+                f"<b>%{{customdata[1]}}</b><br>%{{customdata[0]}}<br><b>Średni BER:</b> %{{z:.{decimals}f}}%{{customdata[4]}}"
+                f"<br>{PASSED_SHARE_TITLE}: %{{customdata[2]:.{PASSED_SHARE_DECIMALS}f}}"
+                f"<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[3]:.0f}}<extra></extra>"
+            ),
+            colorbar={"title": {"text": f"Średni BER (0 – {metrics.RANDOM_GUESS_BER}; > 0.5: inwersja)"}},
         )
     )
-    figure.update_yaxes(autorange="reversed", dtick=1, automargin=True)
-    figure.update_xaxes(automargin=True)
-    matrix_height = max(CHART_HEIGHT, BER_MATRIX_ROW_HEIGHT * len(series) + BER_MATRIX_PADDING)
-    if len(series) > BER_MATRIX_SCROLL_ROWS:
+    figure.update_xaxes(tickmode="array", tickvals=list(range(len(attacks))), ticktext=attacks, automargin=True)
+    figure.update_yaxes(
+        tickmode="array",
+        tickvals=list(range(len(series))),
+        ticktext=series,
+        autorange="reversed",
+        dtick=1,
+        automargin=True,
+    )
+    figure.update_layout(annotations=annotations, shapes=shapes)
+    return figure, len(series), len(attacks), has_inversion
+
+
+def _ber_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
+    """Mapa ciepła średniego BER w percepcyjnej skali z okna „Wykresy” (przewijana dla > 18 wariantów)."""
+    figure, n_series, n_attacks, has_inversion = _ber_matrix_figure(frame, context.heatmap_colorscale)
+    matrix_height = max(CHART_HEIGHT, BER_MATRIX_ROW_HEIGHT * n_series + BER_MATRIX_PADDING)
+    if n_series > BER_MATRIX_SCROLL_ROWS:
         st.caption(
-            f"Macierz obejmuje {len(series)} wariantów algorytmów × {len(attacks)} wariantów ataku – przewiń okno poniżej, "
+            f"Macierz obejmuje {n_series} wariantów algorytmów × {n_attacks} wariantów ataku – przewiń okno poniżej, "
             "aby obejrzeć wszystkie wiersze."
         )
         with st.container(height=BER_MATRIX_VIEWPORT_HEIGHT, border=False):
@@ -2017,18 +2357,25 @@ def _ber_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, contex
                 context.key,
                 y_title=SERIES_AXIS_TITLE,
                 height=matrix_height,
-                alt=f"Mapa ciepła średniego BER dla {len(series)} wariantów algorytmów i {len(attacks)} wariantów ataku",
+                alt=f"Mapa ciepła średniego BER ({context.heatmap_colorscale}) dla {n_series} wariantów i {n_attacks} ataków",
             )
-        return
-    _show_chart(
-        figure,
-        ATTACK_AXIS_TITLE,
-        None,
-        context.key,
-        y_title=SERIES_AXIS_TITLE,
-        height=matrix_height,
-        alt=f"Mapa ciepła średniego BER dla {len(series)} wariantów algorytmów i {len(attacks)} wariantów ataku",
-    )
+    else:
+        _show_chart(
+            figure,
+            ATTACK_AXIS_TITLE,
+            None,
+            context.key,
+            y_title=SERIES_AXIS_TITLE,
+            height=matrix_height,
+            alt=f"Mapa ciepła średniego BER ({context.heatmap_colorscale}) dla {n_series} wariantów i {n_attacks} ataków",
+        )
+    caption = f"Skala barw: `{context.heatmap_colorscale}` (zmiana w oknie „Wykresy” obok „Pomocy”)."
+    if has_inversion:
+        caption += (
+            " Komórki z gwiazdką `*` i cyjanowym obramowaniem oznaczają **inwersję bitów (`BER > 0.5`)** – "
+            "wartość nie jest zrównywana z odczytem losowym `0.50`."
+        )
+    st.caption(caption)
 
 
 def _matrix(frame: pd.DataFrame, values: str, rows: Sequence[str], columns: Sequence[str]) -> pd.DataFrame:
@@ -2037,7 +2384,7 @@ def _matrix(frame: pd.DataFrame, values: str, rows: Sequence[str], columns: Sequ
 
 
 def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Siatka znaków odzyskanych: przy > 10 wariantach próbka przekrojowa lub stronicowanie dla zachowania czytelności."""
+    """Siatka znaków odzyskanych: rozmiar rzeczywisty w siatce i powiększony podgląd w oknie dialogowym."""
     images = list(dict.fromkeys(frame[report_mgr.IMAGE_COLUMN]))
     image = context.image if context.image in images else images[0]
     rows = frame[frame[report_mgr.IMAGE_COLUMN] == image]
@@ -2045,14 +2392,23 @@ def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: Ch
     selected_series = _select_marks_series(rows, all_series, context.key)
     visible = rows[rows[SERIES_COLUMN].isin(selected_series)]
     grid_columns = _mark_grid_columns(visible)
-    _reference_mark_row(context.session, image, grid_columns)
-    for series, points in visible.groupby(SERIES_COLUMN, sort=False):
-        ui.badge_row([(str(series), "blue")])
+    manifest = storage_mgr.read_manifest(context.session)
+    _reference_mark_row(manifest, image, grid_columns, context.key)
+    for series_index, (series, points) in enumerate(visible.groupby(SERIES_COLUMN, sort=False)):
+        series_label = str(series)
+        ui.badge_row([(series_label, "blue")])
         records = points.sort_values("attack", key=report_mgr.attack_rank, kind="stable").to_dict("records")
         for start in range(0, len(records), grid_columns):
-            for column, row in zip(st.columns(grid_columns), records[start : start + grid_columns]):
+            for offset, (column, row) in enumerate(zip(st.columns(grid_columns), records[start : start + grid_columns])):
                 with column:
-                    _recovered_mark_cell(context.session, row)
+                    _recovered_mark_cell(
+                        context.session,
+                        manifest,
+                        image,
+                        series_label,
+                        row,
+                        f"{context.key}-mark-{series_index}-{start + offset}",
+                    )
 
 
 def _select_marks_series(rows: pd.DataFrame, all_series: Sequence[str], key_prefix: str) -> list[str]:
@@ -2085,31 +2441,110 @@ def _mark_grid_columns(rows: pd.DataFrame) -> int:
     return min(MARK_GRID_COLUMNS, max(1, int(variants.max()) if not variants.empty else 1))
 
 
-def _reference_mark_row(session: Path, image: str, grid_columns: int) -> None:
-    """Znak wzorcowy obrazu (``ui.reference_mark``) w pierwszej komórce siatki o ``grid_columns`` kolumnach."""
+def _reference_mark_row(manifest: Mapping[str, Any], image: str, grid_columns: int, key_prefix: str) -> None:
+    """Znak wzorcowy obrazu w rozmiarze rzeczywistym z przyciskiem powiększenia w oknie dialogowym."""
     with st.columns(grid_columns)[0]:
         try:
-            mark, source = ui.reference_mark(storage_mgr.read_manifest(session), image)
+            mark, source = ui.reference_mark(manifest, image, size=None)
         except (OSError, ValueError, KeyError):
             st.caption(f"{ui.ROLE_REFERENCE_MARK}: brak pliku logo")
             return
-        st.image(mark, width="stretch")
-        st.caption(ui.ROLE_REFERENCE_MARK, help=source)
+        height, width = mark.shape[:2]
+        st.image(mark, width="content", alt=f"Znak wzorcowy ({height}×{width} px)")
+        if st.button(
+            ui.ROLE_REFERENCE_MARK,
+            key=f"{key_prefix}-ref-mark",
+            type="tertiary",
+            wrap=True,
+            help=f"Powiększ w oknie dialogowym ({height}×{width} px) · {source}",
+        ):
+            _open_reference_mark_dialog(manifest, image, source, (height, width))
 
 
-def _recovered_mark_cell(session: Path, row: Mapping[str, Any]) -> None:
+def _recovered_mark_cell(
+    session: Path,
+    manifest: Mapping[str, Any],
+    image: str,
+    series_label: str,
+    row: Mapping[str, Any],
+    button_key: str,
+) -> None:
     path = report_mgr.recovered_mark_path(session, row)
+    caption = f"{row[ATTACK_COLUMN]} · BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
     if path.is_file():
-        st.image(ui.session_logo(path, MARK_GRID_SIZE), width="stretch")
+        mark = ui.session_logo(path, size=None)
+        height, width = mark.shape[:2]
+        st.image(mark, width="content", alt=f"Znak odzyskany po ataku {row[ATTACK_COLUMN]} ({height}×{width} px)")
+        if st.button(
+            caption,
+            key=button_key,
+            type="tertiary",
+            wrap=True,
+            help=f"Powiększ w oknie dialogowym ({height}×{width} px) · {ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}",
+        ):
+            _open_recovered_mark_dialog(manifest, image, path, series_label, row, (height, width))
     else:
         st.caption("Brak obrazu")
-    caption = f"{row[ATTACK_COLUMN]} · BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
-    st.caption(caption, help=f"{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}")
+        st.caption(caption, help=f"{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}")
 
 
-def _series_line(frame: pd.DataFrame, value_metric: str, param_label: str) -> tuple[go.Figure, bool]:
-    """Przebieg parametru ataku: duże punkty + linia aproksymacji LOESS i półprzezroczyste pasmo dla gęstych serii."""
-    colors, variants = _series_styles(frame)
+@st.dialog("Podgląd znaku wzorcowego", width="medium")
+def _open_reference_mark_dialog(
+    manifest: Mapping[str, Any], image: str, source: str, shape: tuple[int, int]
+) -> None:
+    enlarged, _ = ui.reference_mark(manifest, image, size=MARK_DIALOG_SIZE)
+    height, width = shape
+    st.image(enlarged, width="content", alt=f"Powiększony znak wzorcowy ({height}×{width} px)")
+    st.caption(f"{ui.ROLE_REFERENCE_MARK} · rozmiar rzeczywisty `{height}×{width} px` · źródło `{source}`")
+
+
+@st.dialog("Podgląd znaku odzyskanego", width="large")
+def _open_recovered_mark_dialog(
+    manifest: Mapping[str, Any],
+    image: str,
+    path: Path,
+    series_label: str,
+    row: Mapping[str, Any],
+    shape: tuple[int, int],
+) -> None:
+    height, width = shape
+    attack = str(row[ATTACK_COLUMN])
+    badges: list[ui.Badge] = [
+        (series_label, "blue"),
+        (attack, "gray"),
+        (f"BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}", "gray"),
+    ]
+    if "ncc" in row and pd.notna(row["ncc"]):
+        badges.append((f"NCC {ui.format_metric('ncc', row['ncc'])}", "gray"))
+    ui.badge_row(badges)
+    left, right = st.columns(2)
+    with left:
+        st.markdown(f"**{ui.ROLE_RECOVERED_MARK}**")
+        st.image(
+            ui.session_logo(path, MARK_DIALOG_SIZE),
+            width="content",
+            alt=f"Powiększony znak odzyskany po ataku {attack} ({height}×{width} px)",
+        )
+        st.caption(f"Rozmiar rzeczywisty `{height}×{width} px` · `{ui.display_path(path)}`")
+    with right:
+        st.markdown(f"**{ui.ROLE_REFERENCE_MARK}**")
+        try:
+            ref_enlarged, ref_source = ui.reference_mark(manifest, image, size=MARK_DIALOG_SIZE)
+        except (OSError, ValueError, KeyError):
+            st.caption(f"{ui.ROLE_REFERENCE_MARK}: brak pliku logo")
+            return
+        st.image(ref_enlarged, width="content", alt=f"Powiększony znak wzorcowy ({height}×{width} px)")
+        st.caption(f"Rozmiar rzeczywisty `{height}×{width} px` · `{ref_source}`")
+
+
+def _series_line(
+    frame: pd.DataFrame,
+    value_metric: str,
+    param_label: str,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+) -> tuple[go.Figure, bool]:
+    """Przebieg parametru ataku: dokładne łamane punkt-do-punktu (bez LOESS) z redundantnymi ``(marker, styl linii)``."""
+    colors, _ = _series_styles(frame)
     y_col = f"{value_metric}{report_mgr.MEAN_SUFFIX}"
     numeric_values = all(
         isinstance(value, int | float) and not isinstance(value, bool) for value in frame[report_mgr.VALUE_COLUMN].unique()
@@ -2120,63 +2555,62 @@ def _series_line(frame: pd.DataFrame, value_metric: str, param_label: str) -> tu
     show_whiskers = not dense_series and not (dense_points and len(colors) > 2)
     figure = go.Figure()
     legend_plugins: set[str] = set()
+    plugin_ranks = {plugin: idx for idx, plugin in enumerate(report_mgr.plugin_order(frame[ui.PLUGIN_COLUMN]))}
 
-    for label in colors:
+    for series_index, label in enumerate(colors):
         sub = frame[frame[SERIES_COLUMN] == label].sort_values(report_mgr.VALUE_COLUMN, kind="stable")
         if sub.empty:
             continue
         plugin = str(sub[ui.PLUGIN_COLUMN].iloc[0])
-        color = report_mgr.plugin_color(plugin) if dense_series else colors[label]
-        symbol = VARIANT_SYMBOLS[variants.get(label, 0) % len(VARIANT_SYMBOLS)]
+        color = _gui_plugin_color(plugin) if dense_series else colors[label]
+        symbol, dash = report_mgr.series_encoding(
+            plugin_ranks.get(plugin, 0) if dense_series else series_index,
+            backend="plotly",
+        )
         legend_name = ui.plugin_label(plugin) if dense_series else label
         show_legend = (plugin not in legend_plugins) if dense_series else True
         legend_group = plugin if dense_series else label
         legend_plugins.add(plugin)
         hover_texts = [
-            _series_hover_text(row, value_metric, extra_line=f"{param_label}: {row[report_mgr.VALUE_COLUMN]}")
+            _series_hover_text(
+                row,
+                value_metric,
+                extra_line=f"{param_label}: {row[report_mgr.VALUE_COLUMN]}",
+                uncertainty=uncertainty,
+            )
             for row in sub.to_dict("records")
         ]
         if numeric_values:
             x_vals = sub[report_mgr.VALUE_COLUMN].to_numpy(dtype=float)
             y_vals = sub[y_col].to_numpy(dtype=float)
+            low_b, high_b = report_mgr.uncertainty_bounds(sub, value_metric, uncertainty)
             if dense_points and len(colors) <= 2:
-                _add_uncertainty_ribbon(
+                _add_uncertainty_ribbon(figure, x_vals, low_b.to_numpy(dtype=float), high_b.to_numpy(dtype=float), color, RIBBON_ALPHA)
+            elif show_whiskers and not dense_points:
+                _add_interval_bars(
                     figure,
                     x_vals,
-                    sub[f"{value_metric}{report_mgr.MIN_SUFFIX}"].to_numpy(dtype=float),
-                    sub[f"{value_metric}{report_mgr.MAX_SUFFIX}"].to_numpy(dtype=float),
-                    color,
-                    RIBBON_ALPHA,
+                    low_b.to_numpy(dtype=float),
+                    high_b.to_numpy(dtype=float),
+                    report_mgr.rgba_color(color, 0.72),
+                    cap_half_width=0.0,
                 )
-            gx, gy = report_mgr.approximation_curve(x_vals, y_vals, metric=value_metric)
-            figure.add_trace(
-                go.Scatter(
-                    x=gx,
-                    y=gy,
-                    mode="lines",
-                    line={"color": color, "width": 1.8 if dense_series else APPROXIMATION_LINE_WIDTH},
-                    opacity=0.65 if dense_series else 0.95,
-                    name=legend_name,
-                    legendgroup=legend_group,
-                    showlegend=show_legend,
-                    hoverinfo="skip",
-                )
-            )
             figure.add_trace(
                 go.Scatter(
                     x=x_vals,
                     y=y_vals,
-                    error_y=_trace_whiskers(sub, value_metric) if (show_whiskers and not dense_points) else None,
-                    mode="markers",
+                    mode="lines+markers",
+                    line={"color": color, "width": 1.8 if dense_series else LINE_WIDTH, "dash": dash},
+                    opacity=0.72 if dense_series else 0.98,
                     marker={
-                        "size": DENSE_POINT_SIZE if (dense_points or dense_series) else 11,
+                        "size": DENSE_POINT_SIZE if (dense_points or dense_series) else 10,
                         "symbol": symbol,
                         "color": color,
                         "line": {"color": POINT_BORDER_COLOR, "width": 0.9},
                     },
                     name=legend_name,
                     legendgroup=legend_group,
-                    showlegend=False,
+                    showlegend=show_legend,
                     customdata=hover_texts,
                     hovertemplate="%{customdata}<extra></extra>",
                 )
@@ -2186,10 +2620,9 @@ def _series_line(frame: pd.DataFrame, value_metric: str, param_label: str) -> tu
                 go.Scatter(
                     x=sub[report_mgr.VALUE_COLUMN].astype(str),
                     y=sub[y_col],
-                    error_y=_trace_whiskers(sub, value_metric) if show_whiskers else None,
                     mode="lines+markers",
-                    line={"color": color, "width": APPROXIMATION_LINE_WIDTH},
-                    marker={"size": 11, "symbol": symbol, "color": color, "line": {"color": POINT_BORDER_COLOR, "width": 1.0}},
+                    line={"color": color, "width": LINE_WIDTH, "dash": dash},
+                    marker={"size": 10, "symbol": symbol, "color": color, "line": {"color": POINT_BORDER_COLOR, "width": 1.0}},
                     name=legend_name,
                     legendgroup=legend_group,
                     showlegend=show_legend,
@@ -2201,36 +2634,37 @@ def _series_line(frame: pd.DataFrame, value_metric: str, param_label: str) -> tu
     return figure, not show_whiskers
 
 
-def _whisker_arguments(metric: str) -> dict[str, str]:
-    """Argumenty ``error_y`` Plotly Express: wąsy min–max zamiast odchylenia (BER nie schodzi poniżej 0)."""
-    return {"error_y": f"{metric}{WHISKER_PLUS_SUFFIX}", "error_y_minus": f"{metric}{WHISKER_MINUS_SUFFIX}"}
-
-
-def _trace_whiskers(frame: pd.DataFrame, metric: str) -> dict[str, Any]:
-    return {
-        "type": "data",
-        "symmetric": False,
-        "array": frame[f"{metric}{WHISKER_PLUS_SUFFIX}"],
-        "arrayminus": frame[f"{metric}{WHISKER_MINUS_SUFFIX}"],
-    }
-
-
 def _bar_value_labels(values: pd.Series, metric: str) -> list[str]:
-    """Podpisy wartości liczbowych nad słupkami; ``NaN`` (brak wtyczki w jednej z sesji) daje pusty napis."""
+    """Podpisy wartości liczbowych nad punktami; ``NaN`` (brak wtyczki w jednej z sesji) daje pusty napis."""
     return ["" if pd.isna(value) else ui.format_metric(metric, value) for value in values]
 
 
-def _metric_hover_lines(row: Mapping[str, Any], metric: str, include_minmax: bool = True, include_count: bool = True) -> str:
-    """Czytelne wiersze dymku metryki bez surowego ``NaN`` (dla ``n = 1`` nie wyświetla nieistniejącego 95% CI)."""
+def _metric_hover_lines(
+    row: Mapping[str, Any],
+    metric: str,
+    include_minmax: bool = True,
+    include_count: bool = True,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+) -> str:
+    """Czytelne wiersze dymku metryki bez surowego ``NaN`` (dla ``n = 1`` nie wyświetla nieistniejącego przedziału)."""
     title = report_mgr.METRIC_AXIS_TITLES.get(metric, metric)
     mean_value = row.get(f"{metric}{report_mgr.MEAN_SUFFIX}")
+    if metric == report_mgr.TPR_AT_FPR_METRIC:
+        formatted = report_mgr.format_number(mean_value, report_mgr.RATE_DECIMALS)
+        return f"<b>{title}:</b> {formatted}"
     lines = [f"<b>{title}:</b> {ui.format_metric(metric, mean_value)}"]
-    count = int(row.get(metrics.SUMMARY_COUNT_COLUMN, 0)) if pd.notna(row.get(metrics.SUMMARY_COUNT_COLUMN)) else 0
+    count = _row_count(row)
     if count >= 2:
         ci_low = row.get(f"{metric}{report_mgr.CI_LOW_SUFFIX}")
         ci_high = row.get(f"{metric}{report_mgr.CI_HIGH_SUFFIX}")
         if pd.notna(ci_low) and pd.notna(ci_high):
             lines.append(f"95% CI: [{ui.format_metric(metric, ci_low)}; {ui.format_metric(metric, ci_high)}]")
+        q1 = row.get(f"{metric}{report_mgr.Q1_SUFFIX}")
+        q3 = row.get(f"{metric}{report_mgr.Q3_SUFFIX}")
+        med = row.get(f"{metric}{report_mgr.MEDIAN_SUFFIX}")
+        if pd.notna(q1) and pd.notna(q3) and (uncertainty == report_mgr.UNCERTAINTY_IQR or pd.notna(med)):
+            med_text = f", med. {ui.format_metric(metric, med)}" if pd.notna(med) else ""
+            lines.append(f"IQR [Q1–Q3]: [{ui.format_metric(metric, q1)}; {ui.format_metric(metric, q3)}]{med_text}")
         val_min = row.get(f"{metric}{report_mgr.MIN_SUFFIX}")
         val_max = row.get(f"{metric}{report_mgr.MAX_SUFFIX}")
         if include_minmax and pd.notna(val_min) and pd.notna(val_max):
@@ -2238,39 +2672,54 @@ def _metric_hover_lines(row: Mapping[str, Any], metric: str, include_minmax: boo
         if include_count:
             lines.append(f"n = {count} obrazów")
     elif include_count:
-        lines.append("n = 1 (brak 95% CI dla 1 obrazu)")
+        lines.append("n = 1 (brak przedziału niepewności dla 1 obrazu)")
     return "<br>".join(lines)
 
 
 def _series_hover_text(
-    row: Mapping[str, Any], metric: str, include_attack: bool = False, extra_line: str = ""
+    row: Mapping[str, Any],
+    metric: str,
+    include_attack: bool = False,
+    extra_line: str = "",
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
 ) -> str:
     parts = [f"<b>{row[SERIES_COLUMN]}</b>"]
     if include_attack and ATTACK_COLUMN in row:
         parts.append(str(row[ATTACK_COLUMN]))
     if extra_line:
         parts.append(extra_line)
-    parts.append(_metric_hover_lines(row, metric))
+    parts.append(_metric_hover_lines(row, metric, uncertainty=uncertainty))
     return "<br>".join(parts)
 
 
-def _degradation_hover_text(row: Mapping[str, Any], metric: str) -> str:
-    attack_psnr = ui.format_metric(ATTACK_QUALITY_METRIC, row.get(f"{ATTACK_QUALITY_METRIC}{report_mgr.MEAN_SUFFIX}"))
+def _degradation_hover_text(
+    row: Mapping[str, Any],
+    x_metric: str,
+    y_metric: str,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+) -> str:
+    x_val = ui.format_metric(x_metric, row.get(f"{x_metric}{report_mgr.MEAN_SUFFIX}"))
     parts = [
         f"<b>{row[SERIES_COLUMN]}</b>",
         str(row[ATTACK_COLUMN]),
-        f"<b>{report_mgr.METRIC_AXIS_TITLES[ATTACK_QUALITY_METRIC]}:</b> {attack_psnr}",
-        _metric_hover_lines(row, metric),
+        f"<b>{report_mgr.METRIC_AXIS_TITLES[x_metric]}:</b> {x_val}",
+        _metric_hover_lines(row, y_metric, uncertainty=uncertainty),
     ]
     return "<br>".join(parts)
 
 
-def _tradeoff_hover_text(row: Mapping[str, Any], quality_metric: str, robustness_metric: str) -> str:
+def _tradeoff_hover_text(
+    row: Mapping[str, Any],
+    quality_metric: str,
+    robustness_metric: str,
+    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
+) -> str:
+    subfamily_label = row.get(report_mgr.SUBFAMILY_LABEL_COLUMN) or row.get(report_mgr.FAMILY_LABEL_COLUMN) or ""
     parts = [
         f"<b>{row[SERIES_COLUMN]}</b>",
-        str(row[report_mgr.FAMILY_LABEL_COLUMN]),
-        _metric_hover_lines(row, quality_metric, include_minmax=False, include_count=False),
-        _metric_hover_lines(row, robustness_metric, include_minmax=False, include_count=True),
+        str(subfamily_label),
+        _metric_hover_lines(row, quality_metric, include_minmax=True, include_count=False, uncertainty=uncertainty),
+        _metric_hover_lines(row, robustness_metric, include_minmax=True, include_count=True, uncertainty=uncertainty),
     ]
     n_attacks = row.get(report_mgr.ATTACK_COUNT_COLUMN)
     atk_min = row.get(f"{robustness_metric}{report_mgr.ATTACK_MIN_SUFFIX}")
@@ -2283,15 +2732,9 @@ def _tradeoff_hover_text(row: Mapping[str, Any], quality_metric: str, robustness
     return "<br>".join(parts)
 
 
-def _plugin_name_rank(frame: pd.DataFrame) -> Callable[[pd.Series], pd.Series]:
-    """Klucz sortowania: nazwa algorytmu według kolejności rejestru, pozostałe kolumny bez zmian."""
-    order = {ui.plugin_label(plugin): rank for rank, plugin in enumerate(report_mgr.plugin_order(frame[ui.PLUGIN_COLUMN]))}
-    return lambda column: column.map(order) if column.name == PLUGIN_NAME_COLUMN else column
-
-
 def _series_styles(frame: pd.DataFrame) -> SeriesStyles:
-    """Kolory z jednolitej palety ``report_mgr.series_variant_colors`` oraz numer wariantu ``params``."""
-    colors = report_mgr.series_variant_colors(frame, label_column=SERIES_COLUMN)
+    """Kolory z palety WCAG 3:1 dla ciemnego GUI oraz numer wariantu ``params``."""
+    colors = _gui_variant_colors(frame)
     variants: dict[str, int] = {}
     for _, labels in frame.groupby(ui.PLUGIN_COLUMN, sort=False)[SERIES_COLUMN]:
         for position, label in enumerate(dict.fromkeys(labels)):
@@ -2314,28 +2757,18 @@ def _apply_y_padding(
         raw_y = getattr(trace, "y", None)
         if raw_y is None:
             continue
-        err_y = getattr(trace, "error_y", None)
-        plus_array = getattr(err_y, "array", None) if err_y is not None else None
-        minus_array = getattr(err_y, "arrayminus", None) if err_y is not None else None
-        for index, item in enumerate(raw_y):
+        for item in raw_y:
             if item is None:
                 continue
-            value = float(item)
+            try:
+                value = float(item)
+            except (TypeError, ValueError):
+                continue
             if not np.isfinite(value):
                 continue
             y_values.append(value)
-            upper = value
-            lower = value
-            if plus_array is not None and index < len(plus_array) and plus_array[index] is not None:
-                delta = float(plus_array[index])
-                if np.isfinite(delta):
-                    upper = value + delta
-            if minus_array is not None and index < len(minus_array) and minus_array[index] is not None:
-                delta = float(minus_array[index])
-                if np.isfinite(delta):
-                    lower = value - delta
-            lower_values.append(lower)
-            upper_values.append(upper)
+            lower_values.append(value)
+            upper_values.append(value)
     if not y_values:
         return
     if zero_floor and metric == BER_METRIC and min(y_values) >= -1e-6:
@@ -2371,14 +2804,10 @@ def _show_chart(
     height: int = CHART_HEIGHT,
     zero_floor: bool = False,
     top_padding: bool = False,
+    log_y: bool = False,
     alt: str | None = None,
 ) -> None:
-    """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics`` (``gui.md`` §8), dymek 2× i ``theme="streamlit"``.
-
-    Progi i opisy pochodzą z ``report_mgr.METRIC_THRESHOLDS`` (te same co w raporcie PDF). Dla BER dochodzi
-    kropkowana linia odczytu losowego ``report_mgr.RANDOM_GUESS_LABEL``; ``thresholds`` zastępuje domyślne
-    progi metryki (odporność na atak, przebieg parametru ataku, degradacja, kompromis, FPR – tylko próg po ataku).
-    """
+    """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics``, dymek 14 px i ``theme="streamlit"``."""
     active_thresholds = report_mgr.METRIC_THRESHOLDS.get(metric or "", ()) if thresholds is None else thresholds
     for value, text in active_thresholds:
         figure.add_hline(
@@ -2396,7 +2825,9 @@ def _show_chart(
             annotation_text=report_mgr.RANDOM_GUESS_LABEL,
             annotation_position="top left",
         )
-    if zero_floor or top_padding:
+    if log_y:
+        figure.update_yaxes(type="log")
+    elif zero_floor or top_padding:
         _apply_y_padding(
             figure,
             metric,
@@ -2434,7 +2865,7 @@ SCENARIO_CHARTS: Mapping[str, Callable[[pd.DataFrame, report_mgr.Scenario, Chart
 
 
 def _scenario_dataframe(frame: pd.DataFrame, table: pd.DataFrame) -> None:
-    """Tabela ``scenario_table`` z nazwami algorytmów i etykietami wyświetlanymi zamiast kluczy (``gui.md`` §4)."""
+    """Tabela ``scenario_table`` z nazwami algorytmów i etykietami wyświetlanymi zamiast kluczy."""
     labels = {
         ui.PLUGIN_COLUMN: ui.plugin_labels(table[ui.PLUGIN_COLUMN]),
         report_mgr.PLUGIN_LABEL_COLUMN: frame[SERIES_COLUMN],
@@ -2455,11 +2886,9 @@ def _scenario_dataframe(frame: pd.DataFrame, table: pd.DataFrame) -> None:
 
 
 def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) -> None:
-    """Kafelek planu analizy FPR (``gui.md`` §8): rozkład BER bez osadzenia, krzywa FPR(τ), tabele FPR i TPR@FPR.
-
-    ``series`` – warianty algorytmów z „Konfiguracji wykresów”; ``None`` (sesja bez ``results.csv``) – wszystkie.
-    """
+    """Kafelek planu analizy FPR: rozkład BER bez osadzenia, krzywa FPR(τ), macierz i wykres TPR@0.1%FPR."""
     tables = _session_fpr_tables(session, series)
+    colorscale = ui.heatmap_colorscale()
     with ui.tile(ui.TILE_NEUTRAL, "analysis-fpr"):
         st.markdown(f"**{report_mgr.TITLE_FPR}**")
         ui.badge_row(_fpr_badges(tables))
@@ -2473,6 +2902,13 @@ def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) 
             _fpr_distribution_chart(rows)
         with curve_column:
             _fpr_curve_chart(curve, tables.summary)
+        if not tables.tpr.empty:
+            st.markdown(f"**{report_mgr.TITLE_TPR_AT_FPR} ({report_mgr.TPR_AT_FPR_AXIS_TITLE})**")
+            tpr_matrix_col, tpr_chart_col = st.columns(2)
+            with tpr_matrix_col:
+                _tpr_matrix_chart(tables.tpr, colorscale)
+            with tpr_chart_col:
+                _tpr_attack_chart(tables.tpr)
         with st.expander("Tabela scenariusza"):
             _fpr_dataframe(report_mgr.format_fpr_summary(tables.summary))
             st.caption(report_mgr.FPR_LEGEND)
@@ -2493,6 +2929,124 @@ def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) 
                     for column, decimals in metrics.METRIC_DECIMALS.items()
                 },
             )
+
+
+def _tpr_matrix_chart(tpr: pd.DataFrame, colorscale: str) -> None:
+    """Mapa ciepła ``TPR@0.1%FPR`` w wybranej percepcyjnej skali barw z automatycznym kontrastem tekstu."""
+    resolved = report_mgr.resolve_heatmap_colorscale(colorscale)
+    frame = tpr.assign(
+        **{
+            SERIES_COLUMN: tpr[report_mgr.PLUGIN_LABEL_COLUMN],
+            ATTACK_COLUMN: tpr[report_mgr.ATTACK_LABEL_COLUMN],
+        }
+    )
+    series = list(dict.fromkeys(frame[SERIES_COLUMN]))
+    attacks = list(dict.fromkeys(frame.sort_values("attack", key=report_mgr.attack_rank, kind="stable")[ATTACK_COLUMN]))
+    pivot = frame.pivot_table(index=SERIES_COLUMN, columns=ATTACK_COLUMN, values=report_mgr.TPR_AT_FPR_METRIC, aggfunc="first").reindex(
+        index=series, columns=attacks
+    )
+    z_values = pivot.to_numpy(dtype=float)
+    annotations: list[dict[str, Any]] = []
+    for r_idx in range(len(series)):
+        for c_idx in range(len(attacks)):
+            val = float(z_values[r_idx, c_idx])
+            annotations.append(
+                {
+                    "x": c_idx,
+                    "y": r_idx,
+                    "text": report_mgr.format_number(val, report_mgr.RATE_DECIMALS),
+                    "showarrow": False,
+                    "font": {"color": report_mgr.heatmap_cell_text_color(val, 0.0, 1.0, resolved), "size": 11},
+                }
+            )
+    figure = go.Figure(
+        go.Heatmap(
+            z=z_values,
+            x=list(range(len(attacks))),
+            y=list(range(len(series))),
+            zmin=0.0,
+            zmax=1.0,
+            colorscale=resolved,
+            customdata=np.dstack(
+                [
+                    np.broadcast_to(np.array(attacks, dtype=object)[None, :], z_values.shape),
+                    np.broadcast_to(np.array(series, dtype=object)[:, None], z_values.shape),
+                ]
+            ),
+            hovertemplate=(
+                f"<b>%{{customdata[1]}}</b><br>%{{customdata[0]}}<br>"
+                f"<b>{report_mgr.TPR_AT_FPR_AXIS_TITLE}:</b> %{{z:.{report_mgr.RATE_DECIMALS}f}}<extra></extra>"
+            ),
+            colorbar={"title": {"text": report_mgr.TPR_AT_FPR_AXIS_TITLE}},
+        )
+    )
+    figure.update_xaxes(tickmode="array", tickvals=list(range(len(attacks))), ticktext=attacks, automargin=True)
+    figure.update_yaxes(tickmode="array", tickvals=list(range(len(series))), ticktext=series, autorange="reversed", dtick=1, automargin=True)
+    figure.update_layout(annotations=annotations)
+    _show_chart(
+        figure,
+        ATTACK_AXIS_TITLE,
+        None,
+        "analysis-fpr-tpr-matrix",
+        y_title=SERIES_AXIS_TITLE,
+        alt=f"Macierz {report_mgr.TPR_AT_FPR_AXIS_TITLE} ({resolved})",
+    )
+
+
+def _tpr_attack_chart(tpr: pd.DataFrame) -> None:
+    """Wykres punktowy ``TPR@0.1%FPR`` po wariantach ataku z redundantnym kodowaniem ``(kolor, marker)``."""
+    frame = tpr.assign(
+        **{
+            SERIES_COLUMN: tpr[report_mgr.PLUGIN_LABEL_COLUMN],
+            ATTACK_COLUMN: tpr[report_mgr.ATTACK_LABEL_COLUMN],
+        }
+    )
+    colors, _ = _series_styles(frame)
+    attacks = list(dict.fromkeys(frame.sort_values("attack", key=report_mgr.attack_rank, kind="stable")[ATTACK_COLUMN]))
+    index_of = {label: idx for idx, label in enumerate(attacks)}
+    n_series = max(1, len(colors))
+    offsets = np.linspace(-0.2, 0.2, n_series) if 1 < n_series <= 8 else np.zeros(n_series)
+    figure = go.Figure()
+    for series_idx, label in enumerate(colors):
+        sub = frame[frame[SERIES_COLUMN] == label]
+        if sub.empty:
+            continue
+        symbol, _ = report_mgr.series_encoding(series_idx, backend="plotly")
+        x_vals = [index_of[str(attack)] + offsets[series_idx] for attack in sub[ATTACK_COLUMN]]
+        y_vals = sub[report_mgr.TPR_AT_FPR_METRIC].to_numpy(dtype=float)
+        hover = [
+            f"<b>{label}</b><br>{row[ATTACK_COLUMN]}<br><b>{report_mgr.TPR_AT_FPR_AXIS_TITLE}:</b> "
+            f"{report_mgr.format_number(row[report_mgr.TPR_AT_FPR_METRIC], report_mgr.RATE_DECIMALS)}<br>"
+            f"Próg τ*: {report_mgr.format_number(row[metrics.TAU_AT_TARGET_COLUMN], report_mgr.TAU_DECIMALS)}"
+            for row in sub.to_dict("records")
+        ]
+        figure.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=y_vals,
+                mode="markers",
+                marker={
+                    "size": 11,
+                    "symbol": symbol,
+                    "color": colors[label],
+                    "line": {"color": POINT_BORDER_COLOR, "width": 1.0},
+                },
+                name=label,
+                customdata=hover,
+                hovertemplate="%{customdata}<extra></extra>",
+            )
+        )
+    figure.update_xaxes(tickmode="array", tickvals=list(range(len(attacks))), ticktext=attacks, range=[-0.45, max(0.45, len(attacks) - 0.55)])
+    figure.update_yaxes(range=[-0.04, 1.06])
+    figure.update_layout(legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0.0})
+    _show_chart(
+        figure,
+        ATTACK_AXIS_TITLE,
+        None,
+        "analysis-fpr-tpr-chart",
+        y_title=report_mgr.TPR_AT_FPR_AXIS_TITLE,
+        alt=f"Wykres {report_mgr.TPR_AT_FPR_AXIS_TITLE} po wariantach ataku",
+    )
 
 
 def _session_fpr_tables(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) -> report_mgr.FprTables:
@@ -2528,12 +3082,12 @@ def _fpr_badges(tables: report_mgr.FprTables) -> list[ui.Badge]:
 
 
 def _with_display_series(table: pd.DataFrame) -> pd.DataFrame:
-    """Etykieta wariantu do wyświetlenia (``gui.md`` §4): ``report_mgr`` podaje nazwę algorytmu i parametry różniące warianty."""
+    """Etykieta wariantu do wyświetlenia: ``report_mgr`` podaje nazwę algorytmu i parametry różniące warianty."""
     return table.assign(**{SERIES_COLUMN: table[report_mgr.PLUGIN_LABEL_COLUMN]})
 
 
 def _fpr_distribution_chart(rows: pd.DataFrame) -> None:
-    """Rozkład BER bez osadzenia: pudełko i punkty obrazów (albo podsumowanie punktowe przy > 12 wariantach)."""
+    """Rozkład BER bez osadzenia: pudełko i punkty obrazów (paleta WCAG 3:1 dla ciemnego GUI)."""
     colors, _ = _series_styles(rows)
     dense = len(colors) > report_mgr.BAR_LABEL_MAX_ITEMS
     figure = px.box(
@@ -2559,22 +3113,26 @@ def _fpr_distribution_chart(rows: pd.DataFrame) -> None:
 
 
 def _fpr_curve_chart(curve: pd.DataFrame, summary: pd.DataFrame) -> None:
-    """Empiryczna krzywa FPR(τ) wariantów i referencja dwumianowa dla każdej pojemności ``K`` (linia kropkowana)."""
+    """Empiryczna krzywa FPR(τ) wariantów (redundantny kolor, marker, styl linii) i referencja dwumianowa."""
     colors, _ = _series_styles(curve)
     dense = len(colors) > report_mgr.BAR_LABEL_MAX_ITEMS
-    figure = px.line(
-        curve,
-        x=report_mgr.FPR_TAU_COLUMN,
-        y=metrics.FPR_COLUMN,
-        color=SERIES_COLUMN,
-        color_discrete_map=colors,
-        markers=not dense,
-        category_orders={SERIES_COLUMN: list(colors)},
-    )
-    figure.update_traces(
-        marker={"size": 9},
-        hovertemplate="<b>%{fullData.name}</b><br>Próg τ: %{x:.2f}<br><b>FPR:</b> %{y:.3f}<extra></extra>",
-    )
+    figure = go.Figure()
+    for series_idx, label in enumerate(colors):
+        sub = curve[curve[SERIES_COLUMN] == label]
+        if sub.empty:
+            continue
+        symbol, dash = report_mgr.series_encoding(series_idx, backend="plotly")
+        figure.add_trace(
+            go.Scatter(
+                x=sub[report_mgr.FPR_TAU_COLUMN],
+                y=sub[metrics.FPR_COLUMN],
+                mode="lines" if dense else "lines+markers",
+                line={"color": colors[label], "width": LINE_WIDTH, "dash": dash},
+                marker={"size": 7, "symbol": symbol, "color": colors[label]},
+                name=label,
+                hovertemplate=f"<b>{label}</b><br>Próg τ: %{{x:.2f}}<br><b>FPR:</b> %{{y:.3f}}<extra></extra>",
+            )
+        )
     if dense:
         figure.update_layout(showlegend=False)
     for capacity in sorted(summary["capacity_bits"].astype(int).unique()):
@@ -2613,10 +3171,14 @@ def _fpr_dataframe(text: pd.DataFrame) -> None:
 
 
 def _render_summary(session: Path, results: pd.DataFrame) -> None:
-    """Raport zbiorczy na samym dole widoku (decyzja użytkownika 2026-11-20) i surowe dane ``results.csv``."""
+    """Raport zbiorczy na samym dole widoku z podziałem na podrodziny ataków i surowymi danymi ``results.csv``."""
     summary = ui.session_summary(session)
+    subfamily_table = report_mgr.subfamily_summary_table(results)
     with ui.tile(ui.TILE_NEUTRAL, "analysis-summary"):
         st.subheader("Raport zbiorczy")
+        if not subfamily_table.empty:
+            st.markdown("**Odporność według podrodzin ataków (równe ważenie kategorii, `k` = liczba kategorii)**")
+            st.dataframe(subfamily_table, hide_index=True)
         st.caption(
             f"Grupowanie po {', '.join(metrics.SUMMARY_GROUP_COLUMNS)}; w komórkach metryk średnia ± odchylenie "
             f"standardowe próbkowe i {metrics.CONFIDENCE_LEVEL:.0%} przedział ufności średniej po obrazach [dolna; górna] "

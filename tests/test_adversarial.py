@@ -1,4 +1,4 @@
-"""Testy ataku adwersarialnego (Dodatek D4): odpowiedniki ekstraktorów (D4.2) i środowisko treningowe (D4.3).
+"""Testy ataku adwersarialnego: odpowiedniki ekstraktorów i środowisko treningowe.
 
 Moduł jest pomijany bez ``torch``. Testy zgodności bitów, podziału danych i przebiegu dymnego wymagają
 zbioru ``workspace/datasets/BOWS2/cover/`` (poza Gitem), a wtyczka DCT-STDM – pliku
@@ -29,7 +29,7 @@ dl_attacks = pytest.importorskip("core.dl_attacks")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 BOWS2_COVER_DIR = PROJECT_ROOT / "workspace" / "datasets" / "BOWS2" / "cover"
 VALIDATION_POSITIONS = range(100, 500, 20)
-"""Co 20. obraz walidacji D4.1 (pozycje 100–499 listy ``sorted()`` nazw BOWS2) – 20 obrazów."""
+"""Co 20. obraz walidacji (pozycje 100–499 listy ``sorted()`` nazw BOWS2) – 20 obrazów."""
 KEYS: tuple[int, ...] = (42, 1_234_567, 2_000_000_011)
 PAYLOAD_LENGTH = 1024
 AGREEMENT_THRESHOLD = 0.99
@@ -58,7 +58,7 @@ def _oracle_info(key: str) -> engine.PluginInfo:
 def validation_covers() -> list[tuple[np.ndarray, np.ndarray]]:
     """Kanał Y i chrominancja 20 obrazów walidacyjnych po regule 512x512 (jak ``engine.embed``)."""
     if not BOWS2_COVER_DIR.is_dir():
-        pytest.skip(f"Brak zbioru walidacyjnego D4: {BOWS2_COVER_DIR}.")
+        pytest.skip(f"Brak zbioru walidacyjnego: {BOWS2_COVER_DIR}.")
     names = sorted(path.name for path in BOWS2_COVER_DIR.iterdir() if image_mgr.is_image_name(path.name))
     if len(names) <= VALIDATION_POSITIONS[-1]:
         pytest.skip(f"Zbiór {BOWS2_COVER_DIR} ma {len(names)} obrazów, potrzeba co najmniej {VALIDATION_POSITIONS[-1] + 1}.")
@@ -232,7 +232,7 @@ def test_margins_reject_luminance_of_wrong_shape() -> None:
 
 def _bows2_or_skip() -> None:
     if not BOWS2_COVER_DIR.is_dir():
-        pytest.skip(f"Brak zbioru źródłowego podziału D4.1: {BOWS2_COVER_DIR}.")
+        pytest.skip(f"Brak zbioru źródłowego podziału danych: {BOWS2_COVER_DIR}.")
 
 
 def _random_generator(seed: int = 0) -> Any:
@@ -726,7 +726,7 @@ def test_evaluate_checkpoint_stops_without_records_and_repeats_identically(
 
 def test_load_generator_rejects_foreign_architecture_and_missing_file(tmp_path: Path) -> None:
     checkpoint = tmp_path / "foreign.pt"
-    meta = {**adversarial_env.generator_signature(), "version": "0.0.0"}
+    meta = {**dl_attacks.generator_signature(), "version": "0.0.0"}
     torch.save({"state_dict": dl_attacks.AdversarialGenerator().state_dict(), "meta": meta}, checkpoint)
 
     with pytest.raises(ValueError, match="nie pasuje"):

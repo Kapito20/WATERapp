@@ -1,6 +1,6 @@
 """Sesja robocza na dysku: sloty ``current/``, ``previous/``, ``saved/``, import plików, ``app_errors.jsonl``.
 
-Specyfikacja: ``02_ARCHITECTURE.md`` §3. Stan aplikacji to wyłącznie pliki w katalogu
+Stan aplikacji to wyłącznie pliki w katalogu
 ``workspace/``; każda funkcja przyjmuje jego ścieżkę jako argument ``workspace``
 (domyślnie ``workspace/`` w korzeniu repozytorium), co pozwala uruchamiać testy
 w katalogu tymczasowym. Sloty sesji: ``current`` (bieżąca), ``previous`` (jedna
@@ -113,7 +113,7 @@ FPR_RESULT_COLUMNS: tuple[str, ...] = (
     "false_positive",
     "extract_time_s",
 )
-"""Kolumny ``fpr_results.csv`` (plan analizy FPR, ``02_ARCHITECTURE.md`` §3); ``reference_image`` – nośnik
+"""Kolumny ``fpr_results.csv`` (plan analizy FPR); ``reference_image`` – nośnik
 referencyjny wtyczki nieślepej (pusty dla ślepej)."""
 
 ANALYSIS_MODES: tuple[str, ...] = ("single", "benchmark", "fpr")
@@ -174,7 +174,7 @@ class FolderContents:
 
 @dataclass(frozen=True)
 class ImportedFolder:
-    """Folder wczytany z dysku jako ``uploads/<nazwa>/`` (``02_ARCHITECTURE.md`` §3, reguła 7)."""
+    """Folder wczytany z dysku jako ``uploads/<nazwa>/``."""
 
     contents: FolderContents
     files: tuple[ImportedFile, ...]
@@ -259,7 +259,7 @@ def payloads_dir(workspace: Path = WORKSPACE_DIR) -> Path:
 
 
 def plugins_dir(workspace: Path = WORKSPACE_DIR) -> Path:
-    """Katalog wtyczek użytkownika ``workspace/plugins/`` (``plugin.md`` §7)."""
+    """Katalog wtyczek użytkownika ``workspace/plugins/``."""
     return Path(workspace) / PLUGINS_DIR_NAME
 
 
@@ -386,7 +386,7 @@ def import_files(
     workspace: Path = WORKSPACE_DIR,
     regions: Sequence[CropRegion | None] | None = None,
 ) -> list[ImportedFile]:
-    """Wczytuje pliki z dysku do katalogu roboczego (``02_ARCHITECTURE.md`` §3, reguła 7).
+    """Wczytuje pliki z dysku do katalogu roboczego.
 
     Obraz jest sprowadzany do 512x512 (``image_mgr.to_cover``) i zapisywany jako
     ``uploads/<nazwa>.png``; ``regions`` (jeden element na plik, ``None`` – cały obraz)
@@ -463,7 +463,7 @@ def import_folder(
     workspace: Path = WORKSPACE_DIR,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> ImportedFolder:
-    """Wczytuje folder obrazów z dysku jako zbiór ``uploads/<nazwa_folderu>/`` (``02_ARCHITECTURE.md`` §3, reguła 7).
+    """Wczytuje folder obrazów z dysku jako zbiór ``uploads/<nazwa_folderu>/``.
 
     Każdy obraz leżący wprost w folderze jest sprowadzany do 512x512 (``image_mgr.to_cover``,
     cały obraz) i zapisywany jako ``<nazwa>.png`` w katalogu tymczasowym w ``uploads/``;
@@ -641,7 +641,7 @@ def new_manifest(
     plugins: Sequence[Mapping[str, Any]],
     attacks: Sequence[Sequence[Mapping[str, Any]]],
 ) -> dict[str, Any]:
-    """Tworzy manifest nowej analizy w układzie z ``02_ARCHITECTURE.md`` §3.
+    """Tworzy manifest nowej analizy (``manifest.json`` slotu ``current/``).
 
     Args:
         mode: ``"single"``, ``"benchmark"`` albo ``"fpr"`` (plan analizy FPR na obrazach nieznakowanych).
@@ -780,7 +780,7 @@ def read_fpr_results(session: Path | None = None) -> pd.DataFrame:
     Pusta komórka ``reference_image`` (wtyczka ślepa) jest pustym tekstem, nie ``NaN``.
 
     Raises:
-        FileNotFoundError: Sesja nie ma pliku planu FPR (sesje bez planu FPR i sesje sprzed celu 9).
+        FileNotFoundError: Sesja nie ma pliku planu FPR (sesje bez planu FPR, także w starszym formacie).
     """
     path = fpr_results_path(current_dir() if session is None else Path(session))
     if not path.is_file():

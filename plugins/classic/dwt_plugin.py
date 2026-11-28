@@ -31,14 +31,14 @@ Ograniczenia i pojemność:
   4^(L−l) powtórzeń na poziomie l (profil A, L = 3: 64 + 16 + 4 = 84 głosy).
 - Oznaczane są wszystkie pozycje niezależnie od długości ładunku, więc zniekształcenie
   (PSNR) nie zależy od profilu. Bity powyżej pojemności nie są osadzane, a ``extract()``
-  dopełnia wynik zerami (plugin.md §3).
+  dopełnia wynik zerami.
 - Margines błędu Δ/2 zależy od lokalnego kontrastu trójki: w gładkich obszarach siatka
   jest bardzo gęsta, dlatego metoda jest wrażliwa na szum i kompresję.
 - Tryb ``extraction_levels="coarsest"`` (rys. 3) pomija głosy drobnych poziomów, najbardziej
   podatnych na ataki: średni BER profilu A na 6 obrazach po JPEG 0,29 → 0,10, po rozmyciu
-  gaussowskim 0,29 → 0,07, kosztem BER 0,005 bez ataku (``logs/dev_journal.md``).
+  gaussowskim 0,29 → 0,07, kosztem BER 0,005 bez ataku.
 - Hiperparametry domyślne: seed=42, wavelet="db5" (Daubechies 10-pt z §4), level=3,
-  q=3 (kalibracja: PSNR 40 ± 1 dB na src/example.png, ``logs/dev_journal.md``),
+  q=3 (kalibracja: PSNR 40 ± 1 dB na src/example.png),
   extraction_levels="all".
 
 Odstępstwa od artykułu:
@@ -119,8 +119,9 @@ PLUGIN_CONFIG: dict[str, Any] = {
               "description": "Parametr kwantyzacji Q z równania (2); większe Q zagęszcza siatkę "
                              "i monotonicznie zmniejsza zniekształcenie oraz odporność."},
         "extraction_levels": {"default": "all", "type": "str", "choices": EXTRACTION_LEVEL_CHOICES, "tunable": True,
-                              "description": "Poziomy głosujące przy ekstrakcji (§4, rys. 3): wszystkie albo tylko "
-                                             "najgrubszy; coarsest zwiększa odporność na JPEG, szum i filtrację "
+                              "description": "Poziomy głosujące przy ekstrakcji (rozdz. 4 i rys. 3 artykułu): "
+                                             "wszystkie albo tylko najgrubszy; coarsest zwiększa odporność na JPEG, "
+                                             "szum i filtrację "
                                              "kosztem mniejszej liczby głosów na bit, bez wpływu na zniekształcenie."},
     },
 }
@@ -154,7 +155,7 @@ class WatermarkPlugin(BasePlugin):
         self.extraction_levels = extraction_levels
 
     def effective_capacity_bits(self) -> int:
-        """Pojemność przy bieżących parametrach: liczba pozycji najgrubszego poziomu (``plugin.md`` §1.2)."""
+        """Pojemność przy bieżących parametrach: liczba pozycji najgrubszego poziomu."""
         return _coarsest_position_count(self.level)
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:

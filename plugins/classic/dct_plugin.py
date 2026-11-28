@@ -30,7 +30,7 @@ Opis działania i mapowanie pseudokodu:
 Ograniczenia i pojemność:
 - Jeden bit na zbiór z b_i ≥ 2; pojemność zależy od obrazu i wynosi co najwyżej
   4096 · ``num_sets`` (domyślnie 8192 bitów; profile A i B). Bity niemieszczące się
-  w obrazie nie są osadzane, a ``extract()`` dopełnia wynik zerami (plugin.md §3).
+  w obrazie nie są osadzane, a ``extract()`` dopełnia wynik zerami.
 - Metoda jest krucha: atak zmieniający status ciągu zer choćby jednego zbioru przesuwa
   wszystkie kolejne bity (osadzanie sekwencyjne w zbiorach osadzalnych).
 - Hiperparametry domyślne: seed=42, quant_scale=0.7 (rys. 9; profil A na src/example.png:
@@ -44,7 +44,7 @@ Odstępstwa od artykułu:
 - Tablica kwantyzacji to rys. 2 przemnożony jednolicie przez ``quant_scale`` zamiast mnożnika
   0.7 tylko dla pasma średnich i wysokich częstotliwości (rys. 9); kwantowane są tylko
   pozycje zbiorów, więc oba warianty różnią się jedynie zakresem pozycji. Wartość domyślna
-  0.7 z artykułu daje bez zmian PSNR 40 ± 1 dB (kalibracja w ``logs/dev_journal.md``).
+  0.7 z artykułu daje bez zmian PSNR 40 ± 1 dB (kalibracja na src/example.png).
 - Kompensacja obcinania (brak w artykule): po IDCT blok jest przesuwany o stałą tak, by
   mieścił się w [0, 255] → ``_compensate_clipping``. Stała zmienia tylko DC, które nie należy
   do żadnego zbioru; bez niej ±1 osadzone w płaskich nasyconych blokach (0 lub 255) traciło
@@ -169,7 +169,7 @@ class WatermarkPlugin(BasePlugin):
         ]
 
     def effective_capacity_bits(self) -> int:
-        """Górna granica pojemności przy bieżących parametrach: wszystkie zbiory osadzalne (``plugin.md`` §1.2)."""
+        """Górna granica pojemności przy bieżących parametrach: wszystkie zbiory osadzalne."""
         return BLOCK_COUNT * self.num_sets
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:

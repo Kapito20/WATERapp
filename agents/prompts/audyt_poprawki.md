@@ -1,6 +1,6 @@
 # Plan Poprawek Poaudytowych i Rozszerzeń WATERapp
 
-Szczegółowy harmonogram realizacji celów **9–14**, dodatku **D4** (podpunkty `1)`–`5)`) oraz celu **E** (`E.1`–`E.3`) z `instrukcje.md`, opracowany na podstawie audytu technicznego i przeglądu literatury. Zadania podzielono na krótkie, niezależnie weryfikowalne etapy.
+Szczegółowy harmonogram realizacji celów **9–14**, dodatków **D4** i **D1** (podpunkty `1)`–`5)`) oraz celu **E** (`E.1`–`E.3`) z `instrukcje.md`, opracowany na podstawie audytu technicznego i przeglądu literatury. Zadania podzielono na krótkie, niezależnie weryfikowalne etapy.
 
 **Reguły pracy (zgodne z `instrukcje.md` i `CLAUDE.md` §5):**
 1. Wykonywany jest **jeden krótki etap na raz**, zgodnie z zalecaną kolejnością wykonawczą (niżej). Po weryfikacji w terminalu agent zatrzymuje się i czeka na potwierdzenie użytkownika.
@@ -8,7 +8,7 @@ Szczegółowy harmonogram realizacji celów **9–14**, dodatku **D4** (podpunkt
 3. **Podwójne oznaczanie wykonania:** po zaliczeniu etapu agent oznacza go `[wykonane]` w tym pliku (`audyt_poprawki.md`), a po zamknięciu odpowiadającego punktu głównego (lub podpunktu D4 / E) – także `[wykonane]` w `instrukcje.md` (oraz w `CLAUDE.md` §5 po zamknięciu całego celu).
 4. Po każdym etapie agent dopisuje wpis w `logs/dev_journal.md` w formacie z `CLAUDE.md` §4 (w tym wszystkie decyzje, odrzucone warianty i kalibracje).
 5. Sekcje `plik.md §n` czytaj narzędziem `python agents/tool/doc_section.py`, wtyczki sprawdzaj zbiorczo przez `python agents/tool/check_plugins.py --calibration`, a spójność dokumentacji przez `python agents/tool/check_docs.py`.
-6. **Zalecana kolejność wykonawcza:** `9.1 → 9.2 → 9.3 → 9.4 → 13.1 → 13.2 → 13.3 (przebieg 1) → 11.1 → 11.2 → 13.4 → 13.5 → 13.6 → 13.7 → 12.1 → 12.2 → 12.3 → 10.1 → 10.2 → D4.1 → D4.2 → D4.3 → D4.4 → D4.5 → 10.3 → 13.3 (przebieg 2) → E.3 → E.1 → E.2 → 14.1 → 14.2` (najpierw domknięcie poprawek i deduplikacji GUI/CLI/`report_mgr` z pierwszym przebiegiem `13.3`, następnie utwardzenie kontraktu i wtyczek `11`, potem ergonomia paneli, symetria przycisków i pełna deduplikacja GUI `13.4–13.6` według audytu UX/UI oraz przeniesienie planera badania do `Lab` z poprawkami planów analizy `13.7`, nowa wtyczka `12`, ataki DL `10/D4` testowane już na finalnym zestawie wtyczek i uporządkowanym GUI, drugi przebieg `13.3` z nowymi atakami DL, wtyczką i regułami GUI, benchmark `E.3` dostarczający liczb do `E.2`, a na końcu audyt `14`).
+6. **Zalecana kolejność wykonawcza:** `9.1 → 9.2 → 9.3 → 9.4 → 13.1 → 13.2 → 13.3 (przebieg 1) → 11.1 → 11.2 → 13.4 → 13.5 → 13.6 → 13.7 → 12.1 → 12.2 → 12.3 → 10.1 → 10.2 → D4.1 → D4.2 → D4.3 → D4.4 → D4.5 → 10.3 → (D1.1 → D1.2 → D1.3 → D1.4 → D1.5 →)*dodatek 13.3 (przebieg 2) → E.3 → E.1 → E.2 → 14.1 → 14.2` (najpierw domknięcie poprawek i deduplikacji GUI/CLI/`report_mgr` z pierwszym przebiegiem `13.3`, następnie utwardzenie kontraktu i wtyczek `11`, potem ergonomia paneli, symetria przycisków i pełna deduplikacja GUI `13.4–13.6` według audytu UX/UI oraz przeniesienie planera badania do `Lab` z poprawkami planów analizy `13.7`, nowa wtyczka `12`, ataki DL `10/D4` testowane już na finalnym zestawie wtyczek i uporządkowanym GUI, dodatek `D1` (podpis tekstowy SHA3 z głosowaniem, zlecony 2026-11-28) przed drugim przebiegiem `13.3`, aby regresja GUI ↔ CLI objęła tryb `signature`, drugi przebieg `13.3` z nowymi atakami DL, wtyczką, trybem `signature` i regułami GUI, benchmark `E.3` dostarczający liczb do `E.2`, a na końcu audyt `14`).
 
 ---
 
@@ -17,6 +17,7 @@ Szczegółowy harmonogram realizacji celów **9–14**, dodatku **D4** (podpunkt
 * **Cel 9 (Poprawki krytyczne, FPR i plany analizy):** usunięte defekty rdzenia (dynamiczna pojemność, priorytet `get_plugin`, `requires_gpu`, `is_file()`, RGBA logo, walidacja `attack_mgr`); rozwiązany paradoks logiczny `passed`; metryka NCC spójna z literaturą; dostępny opcjonalny plan analizy **FPR** na obrazach nieznakowanych (`fpr_results.csv`) w `core`, CLI i GUI; poprawiona statystyka wykresu kompromisu (równe ważenie kategorii ataków, rozdzielona dyspersja i 95% CI) oraz typowe plany analizy benchmarkowej; `pytest tests/` zielony.
 * **Cel 10 (Ataki oparte na uczeniu głębokim – DL):** zarejestrowane i zweryfikowane w `core/attack_mgr.py` (leniwy import `torch`, inferencja na GPU, jeśli dostępne (inaczej na CPU), `PARAM_RANGES` i `PARAM_INFO`, dostępne w GUI i CLI) dwa ataki DL wg taksonomii WAVES, niezależne od wtyczki i klucza: **atak regeneracyjny** `dl_regen` (Regen-VAE – kodek `bmshj2018-factorized`, parametr `quality`) oraz **atak adwersarialny** `dl_adv` (generator perturbacji z budżetem $L_\infty$ `epsilon`, podpunkty `D4.1–D4.5`); raporty z osobnymi agregatami rodzin ataków klasycznych i DL.
 * **Dodatek D4 (Opracowanie ataku adwersarialnego):** zrealizowane podpunkty `1)–5)` (`D4.1–D4.5`): zatwierdzona ścieżka optymalizacji, skład wyroczni i funkcja straty, różniczkowalne odpowiedniki ekstraktorów zgodne z wtyczkami (≥ 99% bitów), `training/adversarial_env.py` w RAM, trening na zbiorze rozłącznym ze zbiorem testowym `E.3` z oceną przewagi nad szumem o równym PSNR i transferu oraz integracja inferencji `dl_adv` w `core/attack_mgr.py`.
+* **Dodatek D1 (Podpis tekstowy SHA3 z głosowaniem większościowym):** zrealizowane podpunkty `1)–5)` (`D1.1–D1.5`): tryb ładunku `signature` (SHA3-256 tekstu po NFC obcięty do `L ∈ {32, 64, 128, 256}` bitów, powtórzony `r = N/L` razy na nośniku profilu A lub B) z dekodowaniem przez głosowanie większościowe; `signature_results.csv` z weryfikacją (`HD ≤ τ_L`, `P_fa ≤ 0,1%`) i odczytem dokładnym (`HD = 0`); profil analizy podpisu bez obrazów znaku w `Lab`, `Ekstrakcja`, `Analiza` i PDF; CLI z `--payload signature --text`; przebieg kontrolny porównujący wyniki z teorią `P_rep` (Darbon i in. 2001) oraz fałszywą weryfikację na obrazach nieznakowanych z `P_fa(τ_L)`; wtyczki i 18 kolumn `results.csv` bez zmian.
 * **Cel 11 (Dopracowanie zasad tworzenia pluginów):** `BasePlugin` obsługuje dynamiczną pojemność `effective_capacity_bits()`, `test_plugin.py` wykrywa dodatkowe operacje I/O bez fałszywych alarmów, `plugin.md` i `projekt.md` stanowią samodzielny przewodnik dla zewnętrznego inżyniera, a wtyczki `dwt`, `dwt_svd` i `dwt_dct` mają usunięte wykryte uchybienia.
 * **Cel 12 (Odporny algorytm DCT lub lepiej dopasowana metoda z literatury):** nowy odporny algorytm niewidocznego znakowania (klasyczny średniopasmowy DCT lub lepiej dopasowana metoda z katalogu `Literatura/`) zaimplementowany przez zewnętrznego inżyniera wyłącznie na podstawie `plugin.md` i `projekt.md`, zaliczający `test_plugin.py` oraz `check_plugins.py --calibration` (PSNR 40 ± 1 dB, SSIM ≥ 0,95, BER ≤ 0,01 dla profilu A) i włączony do zestawu porównawczego.
 * **Cel 13 (Poprawki rozjazdów specyfikacji interfejsów, logiki i ergonomii UX/UI – weryfikacja):** brak rozjazdów między specyfikacją a GUI/CLI (`app.py`, `attack.py`, `home.py`, `cli_app.py`), wielostronicowa paginacja i spójność kolorów w `core/report_mgr.py`, uporządkowana ergonomia paneli bez rozciągania sąsiadów, pełna symetria przycisków (w tym układ 2+1 i `Session` 3+2), wyeliminowane duplikaty paneli i przycisków w GUI (przy zachowaniu 4-kolumnowego wiersza `Lab`), planer badania w `Lab` z `Analysis` jako podglądem wyników sesji oraz pełne pokrycie testami regresyjnymi i `AppTest`.
@@ -90,7 +91,7 @@ Przeczytaj `02_ARCHITECTURE.md` §3 (raport zbiorczy, równe ważenie kategorii 
 * Scenariusze pojedynczych ataków, przebiegi parametru, „Odporność a degradacja obrazu po ataku” i macierze algorytm × atak pozostają bez zmian (ataki DL jako kolejne kategorie po klasycznych); PDF i zakładka `Analiza` opisują agregat jako „ataki klasyczne”.
 Weryfikacja: `tests/test_report.py` – sesja syntetyczna z atakami klasycznymi i DL (agregat klasyczny równy wynikowi tej samej sesji bez wierszy DL, kolumny rodziny DL, kaskada mieszana w rodzinie DL, PDF bez błędu); `pytest tests/`; `check_docs.py` bez błędów.
 
-10.3. Weryfikacja zbiorcza ataków DL (regeneracyjnego i adwersarialnego z D4).
+10.3. Weryfikacja zbiorcza ataków DL (regeneracyjnego i adwersarialnego z D4). [wykonane]
 Wykonaj dopiero po `10.1`, `10.2` i wszystkich podpunktach `D4.1–D4.5` (sekcja `§D4` niżej). Akcje silnika uruchamiaj wyłącznie w kopii repozytorium (własny cwd, sprawdzony `storage_mgr.WORKSPACE_DIR`).
 * Przeprowadź test integracyjny obu ataków DL (`dl_regen` i `dl_adv` z parametrami domyślnymi) w pełnym potoku `engine.benchmark()` (CLI oraz GUI `Atak`/`Lab`/`Analiza` przez `AppTest`) na `workspace/datasets/classic/` dla wszystkich wtyczek klasycznych, DCT-STDM z celu 12 oraz `HiDDeN` (raportowanego osobno), z atakami odniesienia `gaussian_noise` i `jpeg`.
 * Zweryfikuj raportowanie rodziny DL w tabelach scenariuszy i w PDF (etap `10.2`) oraz to, że brak pobranych wag DL nie blokuje ataków klasycznych (w kopii repozytorium wagi przeniesione tymczasowo: `FileNotFoundError` w `app_errors.jsonl` wyłącznie dla wierszy DL, komplet wierszy klasycznych).
@@ -127,19 +128,134 @@ Przeczytaj `aplikacja.md` §D4 i ustalenia `D4.1`. Utwórz `training/adversarial
 * CLI: `python -m training.adversarial_env --data <folder> --output <checkpoint> [--epochs N] [--max-images M] [--device cuda] [--resume]`.
 Weryfikacja: przebieg dymny (`--epochs 1 --max-images 4`) zapisuje checkpoint z kompletem metadanych i loguje SSIM, BER, NCC; wznowienie od zapisanego stanu działa; asercja rozłączności odrzuca plik ze zbioru `E.3`; test `|δ| ≤ ε`; `pytest tests/`; `check_docs.py` bez błędów.
 
-D4.4. (Podpunkt 4) Trening, kalibracja i walidacja generatora ataku adwersarialnego.
+D4.4. (Podpunkt 4) Trening, kalibracja i walidacja generatora ataku adwersarialnego. [wykonane]
 Przeprowadź właściwy trening (GPU) na zbiorze ustalonym w `D4.1`. Zmieniaj wyłącznie (decyzja użytkownika 2026-11-27) `training/adversarial_env.py` (tryb `--evaluate` oceny zapisanego checkpointu z zatrzymaniem plikiem `.stop`), `tests/test_adversarial.py`, `.gitignore`, `05_PROJECT_STRUCTURE.md` (wpis `dl_adv_generator.pt`) i `logs/dev_journal.md`; potok siatka → wybór → trening finalny → ewaluacja uruchamiaj jako wznawialny skrypt roboczy w `agents/scratchpad/` (pomija ukończone etapy, wznawia przerwany, jeden plik zatrzymania dla całości), a jego komendy zapisz w dzienniku. Budżet (decyzja użytkownika 2026-11-27): siatka 8 epok na podzbiorze 2000 obrazów (walidacja 100 obrazów po epoce), wybór na 400 obrazach walidacji przy ε = 4, trening finalny 10 epok; wagami finalnymi jest najlepsza epoka treningu finalnego wg kryterium wyboru z `D4.1` (decyzja użytkownika 2026-11-27: wahania walidacji między epokami większe od 95% CI).
 * Skalibruj λ1, λ2, λ3 i ε_train siatką ≤ 6 konfiguracji na zbiorze walidacyjnym; odrzucone konfiguracje i krzywe uczenia zapisz w `logs/dev_journal.md`.
 * Oceń generator na walidacji z kluczem `seed = 42` dla ε ∈ {2, 4, 6, 8}: BER, NCC, `attack_psnr`, `attack_ssim` każdej wtyczki. **Przewaga adwersarialna:** ΔBER = BER(`dl_adv`) − BER(`gaussian_noise` o równym `attack_psnr`) z 95% CI po obrazach – bez przewagi atak nie różni się od szumu (wynik dopuszczalny, opisany jako negatywny, jak HiDDeN-64). **Transfer:** wtyczki spoza wyroczni (LSB, DCT, `HiDDeN`), opcjonalnie jeden przebieg leave-one-out (np. bez DCT-STDM).
 * Wagi finalne zapisz w `core/checkpoints/dl_adv_generator.pt` (wyjątek w `.gitignore` przy rozmiarze ≤ 10 MB, w przeciwnym razie poza Gitem z instrukcją pobrania), a SHA-256 w dzienniku.
 Weryfikacja: powtarzalna ewaluacja zapisanego checkpointu (dwa przebiegi z identycznym wynikiem); wpis z wynikami, ΔBER z 95% CI i SHA-256 w `logs/dev_journal.md`.
 
-D4.5. (Podpunkt 5) Integracja wyuczonego ataku adwersarialnego `dl_adv` w `core/attack_mgr.py`.
+D4.5. (Podpunkt 5) Integracja wyuczonego ataku adwersarialnego `dl_adv` w `core/attack_mgr.py`. [wykonane]
 Przeczytaj `01_PROJECT_ASSUMPTIONS.md` §4.3 i `aplikacja.md` §D4. Zmieniaj wyłącznie `core/dl_attacks.py`, `core/attack_mgr.py`, `.gitignore`, `tests/test_core.py`, `01_PROJECT_ASSUMPTIONS.md` §4.3 i `05_PROJECT_STRUCTURE.md`:
 * `dl_adv(image, epsilon=4.0)` w rodzinie DL: `PARAM_RANGES["dl_adv"] = {"epsilon": (0.0, 8.0)}` (poziomy jasności, zakres treningu), `PARAM_INFO` (etykieta „Budżet perturbacji ε [poziomy jasności]”); wiersze `dl_adv` w obu tabelach `01_PROJECT_ASSUMPTIONS.md` §4.3.
 * Leniwy import, jednorazowe ładowanie (`weights_only=True`), inferencja na urządzeniu wybranym automatycznie (§10: GPU, jeśli dostępne) w `torch.no_grad()`, walidacja metadanych checkpointu (architektura, wersja, zakres ε) → `ValueError`, brak pliku → `FileNotFoundError`. Obraz RGB: δ_Y dodane do R, G i B; obraz 2-D: do Y; na końcu `clip/round/uint8`.
 * Testy w `tests/test_core.py` (pomijane bez wag): `epsilon = 0` zwraca obraz wejściowy; `max |I_a − I_w| ≤ ⌈ε⌉`; determinizm na CPU; kształty `(512, 512, 3)` i `(512, 512)` `uint8`; walidacja zakresu; 8 ataków klasycznych bez importu `torch`.
 Weryfikacja: `pytest tests/` zielony; w kopii repozytorium `python -m cli.cli_app run src/example.png --plugin dwt --attack dl_adv` kończy się kodem 0; `check_docs.py` bez błędów.
+
+---
+
+### D1. Ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym
+
+Realizuje podpunkty `1)–5)` punktu `D1` z `instrukcje.md` zgodnie ze specyfikacją `aplikacja.md` §D1 (zlecenie użytkownika 2026-11-28; projekt po przeglądzie literatury: Darbon i in. 2001 – kod powtórzeniowy i głosowanie, Fernandez i in. 2023 – test dwumianowy podpisu; uzasadnienia i odrzucone warianty: `logs/dev_journal.md`). Wtyczki, kontrakt `embed()`/`extract()` i 18 kolumn `results.csv` pozostają bez zmian; nośnik podpisu jest zwykłym ładunkiem profilu A lub B. Przed `D1.1` użytkownik zatwierdza otwarte decyzje projektu (domyślne `L = 64`, podpis jawny bez klucza HMAC, rezygnacja z dawnego Profilu C – logo szarego 32 768 bitów); zmiana decyzji trafia do `aplikacja.md` §D1 i dziennika przed kodem.
+
+D1.1. (Podpunkt 1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie i miary weryfikacji.
+Przeczytaj `aplikacja.md` §D1, `01_PROJECT_ASSUMPTIONS.md` §3 i `03_TOOLS_AND_ENV.md` §3.1. Zmieniaj wyłącznie `core/payload_mgr.py`, `core/metrics.py`, `test.py`, `tests/test_core.py`, `tests/test_metrics.py`, `01_PROJECT_ASSUMPTIONS.md` §3.2 (wiersz trybu `signature`) i `03_TOOLS_AND_ENV.md` §3.1 (definicje miar podpisu):
+* (1) **`core/payload_mgr.py`:**
+  * stałe `SIGNATURE_LENGTHS = (32, 64, 128, 256)`, `DEFAULT_SIGNATURE_BITS = 64`, `SIGNATURE_TEXT_MAX_CHARS = 1024`;
+  * `signature_bits(text, n_bits)` – NFC (`unicodedata.normalize`) → UTF-8 → `hashlib.sha3_256` → `np.unpackbits` w kolejności MSB-first → pierwsze `n_bits`; pusty tekst, same białe znaki, tekst ponad limit i `n_bits` spoza listy → `ValueError`;
+  * `signature_hex()` i `signature_from_hex()` – zapis szesnastkowy `L/4` cyfr (manifest, panel podpisu);
+  * `repeat_signature(signature, n_bits)` – kopia `k` na pozycjach `k·L … k·L + L − 1`, wymagane `n_bits % L == 0`;
+  * `decode_signature(carrier, signature_length, capacity_bits)` – głosowanie większościowe pełnych kopii w `capacity_bits`; wynik z bitami podpisu, `copies` (`r_eff`) i `ties` (remis rozstrzyga kopia pierwsza); `r_eff = 0` → `ValueError`.
+* (2) **`core/metrics.py`:**
+  * `signature_threshold(n_bits, target=FPR_TARGET)` – próg w bitach z istniejącego `binomial_threshold()`, bez nowej implementacji rozkładu;
+  * `verify_signature(reference, decoded, tau_bits)` – `hamming`, `signature_ber`, `verified` (`HD ≤ τ`) i `exact` (`HD = 0`);
+  * `repetition_error_probability(p, copies)` – Darbon i in. 2001, tab. 1, z członem remisu dla parzystej liczby kopii;
+  * `wilson_interval(successes, n, level=CONFIDENCE_LEVEL)` – 95% CI udziału (podpisy potwierdzone, odczyty dokładne, fałszywe potwierdzenia).
+* (3) **`test.py`:** usuń pomocniczy profil `C` (logo szare, 8 bitów na piksel). Po redefinicji D1 narzędzie obsługuje wyłącznie profile z `payload_mgr.PROFILES`.
+* (4) **Dokumentacja:** wiersz trybu `signature` w tabeli `01_PROJECT_ASSUMPTIONS.md` §3.2 (odesłanie do `aplikacja.md` §D1); w `03_TOOLS_AND_ENV.md` §3.1 definicje `HD`, BER podpisu, `τ_L`, `verified`, `exact`, `P_rep` i 95% CI Wilsona.
+Weryfikacja: testy w `tests/test_core.py` i `tests/test_metrics.py`:
+* wektor znany FIPS 202: `SHA3-256("abc") = 3a985da7…11431532`, pierwsze bity `00111010`;
+* ten sam podpis dla `"zażółć"` w postaci złożonej i rozłożonej (NFC);
+* round-trip `repeat_signature → decode_signature` dla każdego `L` w profilach A i B;
+* korekcja `⌊(r − 1)/2⌋` błędnych kopii bitu i błąd przy większości błędnych kopii;
+* remis przy parzystym `r` rozstrzygany kopią pierwszą i zliczany w `ties`; obcięcie do `capacity_bits`;
+* `τ_L` = 6 / 19 / 46 / 102 dla `L` = 32 / 64 / 128 / 256; `P_rep(0,1; 3) = 0,028`; `P_rep(p, 2m) = P_rep(p, 2m − 1)`;
+* przedział Wilsona dla `0/n` i `n/n` w `[0, 1]`.
+
+Ponadto `pytest tests/` zielony, `check_plugins.py --calibration` bez zmian wyników (regresja `test.py`) i `check_docs.py` bez błędów.
+
+D1.2. (Podpunkt 2) Tryb `signature` w silniku, zapis `signature_results.csv` i CLI.
+Przeczytaj `aplikacja.md` §D1 oraz `02_ARCHITECTURE.md` §2–§4. Zmieniaj wyłącznie `core/engine.py`, `core/storage_mgr.py`, `cli/cli_app.py`, `tests/test_core.py`, `02_ARCHITECTURE.md` §2–§4 (tryb `signature` w `manifest.json`, `signature_results.csv`, opcje CLI) i `05_PROJECT_STRUCTURE.md` (opisy `payload_mgr.py`, `storage_mgr.py` i `current/`):
+* (1) **Tryb ładunku (`core/engine.py`):**
+  * `PAYLOAD_SIGNATURE = "signature"`; `PayloadSpec` z polami `text`, `hash`, `signature_bits` i `digest` o wartościach domyślnych `None`, więc manifesty starszych sesji czytają się bez zmian;
+  * `label` = `signature:sha3-256:L=<L>:<8 cyfr szesnastkowych>`; `bits()` = `repeat_signature(signature_from_hex(digest), profile.n_bits)` – ten sam nośnik dla każdego obrazu;
+  * `make_payload(mode, logo, seed, text=None, signature_bits=DEFAULT_SIGNATURE_BITS)`; argumenty `text` i `signature_bits` w `embed()`, `run()`, `benchmark()` i `evaluate_fpr()`;
+  * walidacja przed przeniesieniem sesji: `L` dzieli długość profilu, a `capacity_bits // L ≥ 1` dla każdej wtyczki (inaczej `ValueError` z nazwą wtyczki).
+* (2) **`signature_results.csv` (`core/storage_mgr.py`, `core/engine.py`):**
+  * `SIGNATURE_RESULT_COLUMNS`, `signature_results_path()`, `write_signature_results(rows, marked, workspace)` (zastępuje wyłącznie wiersze o tej samej wartości `marked`) i `read_signature_results()` (brak pliku → pusta ramka, bez błędu dla starszych sesji);
+  * `evaluate()` dopisuje wiersz podpisu do każdego wiersza `results.csv` sesji `signature` (`marked = True`, `raw_ber` równe `ber` wiersza);
+  * `_fpr_stage()` dopisuje wiersze obrazów nieznakowanych (`marked = False`, `attack = none`);
+  * cykl życia jak `fpr_results.csv`: nowy `0_cover/` usuwa plik, a ponowne `attack` lub `extract` przepisuje tylko wiersze `marked = True`.
+* (3) **Plik własny:** `extract_file(…, text=None, signature_bits=DEFAULT_SIGNATURE_BITS)` – przy `text` odczyt przez głosowanie i weryfikacja (`FileExtraction.signature`: `hamming`, `tau_bits`, `verified`, `exact`, `ties`, skrót oczekiwany i odczytany). `text` i `logo` wykluczają się (`ValueError`).
+* (4) **CLI (`cli/cli_app.py`):**
+  * `--payload signature`, `--text` i `--signature-bits {32,64,128,256}` w `embed`, `run`, `benchmark` i `fpr`; brak `--text` przy `signature` → `typer.BadParameter`;
+  * `extract --file … --text "…" [--signature-bits L]` wypisuje skrót oczekiwany i odczytany, `HD/L`, `τ_L`, werdykt i odczyt dokładny;
+  * `session status` i nagłówek `report` z etykietą ładunku.
+Weryfikacja: w kopii izolowanej repozytorium (własny `cwd` i sprawdzony `WORKSPACE_DIR`):
+* `run src/example.png --plugin dwt --plugin dct_stdm --attack jpeg:quality=50 --attack cropping --payload signature --text "WATERapp 2026"` → `results.csv` (18 kolumn bez zmian) i `signature_results.csv` z wierszem na każdy wiersz wyników; wariant `none` → `exact = True`;
+* potok trzech komend `embed`, `attack`, `extract` daje identyczny `signature_results.csv`;
+* `fpr --payload signature` na `workspace/datasets/classic/` → wiersze `marked = False`;
+* `extract --file` z tekstem poprawnym i błędnym → `verified` odpowiednio `True` i `False`;
+* starsza sesja z `saved/` (bez `signature_results.csv`) czyta się bez błędu.
+
+Ponadto `pytest tests/` zielony i `check_docs.py` bez błędów.
+
+D1.3. (Podpunkt 3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF (bez obrazów znaku).
+Przeczytaj `aplikacja.md` §D1, `gui.md` §8 oraz `02_ARCHITECTURE.md` §3 (raport zbiorczy i PDF). Zmieniaj wyłącznie `core/report_mgr.py`, `cli/cli_app.py` (podsumowanie podpisu w `report`), `tests/test_report.py`, `02_ARCHITECTURE.md` §3 (raport PDF) i `gui.md` §8 (tabela scenariuszy):
+* (1) **Dane:** `is_signature_session(manifest)`; `payload_text()` dla trybu `signature` (algorytm, `L`, `r`, tekst w cudzysłowie); `signature_summary(signature_results)` – grupowanie jak w raporcie zbiorczym (`plugin, params, profile, payload, attack, attack_params`, osobno `marked`): `n`, udział `verified` i `exact` z 95% CI Wilsona oraz średnie `raw_ber`, `signature_ber`, `hamming` i `ties`.
+* (2) **Scenariusze podpisu** (wykrywane z `signature_results.csv`, ta sama lista w `Analiza` i PDF):
+  * macierz algorytm × atak udziału podpisów potwierdzonych (adnotacja `k/n`, skala barw z okna „Wykresy”) i odczytów dokładnych;
+  * zysk z głosowania: `signature_ber` względem `raw_ber` – punkty grup z 95% CI, krzywa `P_rep(p, r)` sesji, przekątna `y = x` „bez głosowania”, pozioma linia `τ_L / L` i linia odczytu losowego;
+  * rozkład `HD` obrazów podpisanych (`none` i z atakiem) oraz nieznakowanych z planu FPR, z rozkładem `Bin(L, 1/2)` i progiem `τ_L`;
+  * weryfikacja w funkcji parametru ataku (łamane punkt-do-punktu; warunek wykrycia jak „Przebieg parametru ataku”);
+  * fałszywa weryfikacja (wiersze `marked = False`): liczba fałszywych potwierdzeń z 95% CI Wilsona względem `P_fa(τ_L)`.
+* (3) **Bez obrazów znaku:** sesja podpisu nie generuje scenariusza „Znaki odzyskane” ani strony znaków w PDF. Czwarty panel strony obrazów etapów to panel tekstowy podpisu (skrót oczekiwany i odczytany, `HD/L`, werdykt) zamiast znaku odzyskanego. Pozostałe scenariusze `results.csv` (jakość, odporność kanału, kompromis, koszt czasowy) bez zmian.
+* (4) **CLI `report`:** tabela `signature_summary` pod raportem zbiorczym, gdy sesja ma `signature_results.csv` (średnie w formacie `report_mgr.format_summary`, udziały z 95% CI).
+Weryfikacja: `tests/test_report.py` z fiksturą sesji podpisu (wiersze podpisane i nieznakowane):
+* wykrycie scenariuszy podpisu i brak scenariusza znaków;
+* krzywa `P_rep` zgodna z `metrics.repetition_error_probability`; przedział Wilsona;
+* PDF bez rysowania znaku (brak obrazu logo), strona etapów z panelem tekstowym;
+* sesje `logo` i `random` z identyczną listą scenariuszy jak przed zmianą.
+
+Ponadto `report --pdf` dla sesji podpisu kończy się kodem 0, a strony sprawdza się wizualnie przez zapis `Figure` do PNG w `agents/scratchpad/`; `pytest tests/` zielony; `check_docs.py` bez błędów.
+
+D1.4. (Podpunkt 4) GUI: tryb „Podpis tekstowy (SHA3)” i widok „Weryfikacja podpisu”.
+Przeczytaj `aplikacja.md` §D1 oraz `gui.md` §5, §6, §7.2, §7.4, §7.5, §7.6, §8 i §10; przed kodem skill `developing-with-streamlit` (dokumentacja Streamlit z `.venv`). Zmieniaj wyłącznie `gui/app.py` (okno „Pomoc”), `gui/views/__init__.py`, `gui/views/embedding.py`, `gui/views/extraction.py`, `gui/views/lab.py`, `gui/views/analysis.py`, `tests/test_core.py` (pomocniki GUI bez Streamlit) i `gui.md` §6–§8 i §10:
+* (1) **Krok ładunku (`payload_step`: `Osadzanie` i kolumna 2 `Lab`):**
+  * trzeci tryb `signature` z etykietą „Podpis tekstowy (SHA3)”;
+  * kontrolki konfiguracji wspólnej `config-signature-text` (`st.text_input`, `max_chars = SIGNATURE_TEXT_MAX_CHARS`) i `config-signature-bits` (`st.segmented_control` 32 / 64 / 128 / 256), zachowywane po zmianie zakładki przez `ui.persist_configuration` i `_seed` (bez `value=` i `index=`);
+  * podgląd tekstowy w kafelku o stałej wysokości – skrót w `st.code`, chipy `L`, `r = N/L`, `τ_L`, `P_fa` – zamiast podglądu logo, więc przełączenie trybów nie zmienia wysokości kafelka;
+  * pusty tekst → `st.info` „Nie wybrano: treść podpisu” i nieaktywny przycisk akcji (W17); `st.warning` przy `r < 3` (głosowanie nie koryguje błędów).
+* (2) **`Lab`:** tryb `signature` w planach 1–5 bez zmiany kontraktów planów; „Odpowiednik CLI” z `--payload signature --text "…" --signature-bits L`; piąta kolumna siatki kombinacji to „Podpis odczytany” (panel podpisu) zamiast „Znak odzyskany”; w planie 5 tryb `signature` jest ładunkiem zrównoważonym jak `random` (bez ostrzeżenia o referencji `Bin(K, 1/2)`).
+* (3) **`Ekstrakcja`:**
+  * wyniki sesji podpisu: kafelek obraz weryfikowany | panel podpisu (skrót oczekiwany i odczytany z wyróżnieniem różniących się cyfr `:red[…]`; chipy `HD/L`, `τ_L`, „podpis potwierdzony”, „odczyt dokładny”, BER kanału, remisy);
+  * plik własny: przy wyborze „Podpis tekstowy” pola tekstu i `L` zamiast logo wzorcowego, przycisk „Zweryfikuj podpis” (`engine.extract_file(…, text=…)`), wynik w panelu podpisu bez obrazu znaku.
+* (4) **`Analiza`:** trzecia opcja „Widok” w „Konfiguracji wykresów” – „Weryfikacja podpisu” (widoczna i domyślna wyłącznie dla sesji podpisu) z kafelkami scenariuszy z `D1.3`; pasek KPI sesji podpisu z „Podpisy potwierdzone” zamiast `passed`; kafelek „Znaki odzyskane” nie występuje; zestawienie dwóch sesji bez zmian.
+* (5) **Okno „Pomoc” (`gui/app.py`):** opcje `--payload signature --text --signature-bits` oraz `extract --file … --text`.
+Weryfikacja: `AppTest` w kopii izolowanej (skrypt jednorazowy w `agents/scratchpad/`):
+* tryb podpisu w `Osadzanie` i `Lab` bez elementu obrazu w kafelku ładunku; `config-signature-*` zachowane po zmianie zakładki; blokada W17 przy pustym tekście;
+* plan 1 z podpisem → siatka `Lab` z panelem podpisu, bez obrazu znaku;
+* `Ekstrakcja` sesji oraz pliku własnego z tekstem poprawnym i błędnym;
+* `Analiza` – widok „Weryfikacja podpisu” z kafelkami `D1.3`, bez kafelka znaków; sesja `random` bez zmian;
+* brak zapisu do `workspace/` bez kliknięcia przycisku akcji;
+* komenda „Odpowiednik CLI” z `Lab` odtwarza te same `results.csv` i `signature_results.csv`.
+
+Ponadto `pytest tests/` zielony, `check_docs.py` OK, `pre-commit run --all-files` OK oraz ocena wizualna w przeglądarce.
+
+D1.5. (Podpunkt 5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku.
+Przeczytaj `aplikacja.md` §D1. Zmieniaj wyłącznie `logs/dev_journal.md`, `aplikacja.md` §D1 (status „zrealizowany” i wnioski) oraz oznaczenia `[wykonane]`. Sesje wykonuj w kopii izolowanej i zapisuj w `workspace/saved/`:
+* plan „Porównanie algorytmów” na `workspace/datasets/classic/` (5 obrazów): wszystkie wtyczki profilu A (z `HiDDeN`), 8 ataków klasycznych, ładunek `signature` z jednym tekstem dla `L = 32`, `L = 64` i `L = 256` oraz profil B z `L = 256` (bez `HiDDeN`);
+* plan FPR z ładunkiem `signature` (`L = 64`) na tym samym zbiorze.
+
+Zapisz w dzienniku:
+* udział podpisów potwierdzonych i odczytów dokładnych algorytm × atak;
+* zgodność empirycznego `signature_ber` z `P_rep(raw_ber, r)` dla ataków sygnałowych i odchylenie dla ataków geometrycznych i `cropping` (błędy skorelowane);
+* liczbę fałszywych potwierdzeń na obrazach nieznakowanych względem `P_fa(τ_L)`;
+* niewidoczność: PSNR i SSIM z ładunkiem `signature` w progach kalibracji wtyczek (40 ± 1 dB, SSIM ≥ 0,95);
+* potwierdzenie albo korektę kompromisu `L` ↔ `r` z tabeli `aplikacja.md` §D1.
+
+Włączenie sesji podpisu do benchmarku `E.3` rozstrzyga użytkownik przy `E.3` (zapis w dzienniku).
+Weryfikacja: sesje zapisane z raportami PDF (kod 0); wpis z wynikami i wnioskami w `logs/dev_journal.md`; `pytest tests/` zielony; `check_docs.py` bez błędów; oznaczenie `[wykonane]` w `audyt_poprawki.md`, `instrukcje.md` i `CLAUDE.md` §5.
 
 ---
 
@@ -228,8 +344,9 @@ Przeczytaj `02_ARCHITECTURE.md` §4 i `gui.md` §10. Etap wykonywany jest **dwuk
   * Zweryfikuj równoważność potoku `embed → attack → extract` wykonanego w GUI i w CLI na tym samym obrazie dla metod klasycznych (identyczne metryki `psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`, `passed`).
   * Po zaliczeniu oznacz przebieg 1 w `logs/dev_journal.md` (punkt `13` w `instrukcje.md` pozostaje otwarty do przebiegu 2).
 * **Przebieg 2 (po `10.3`, przed `E.3`):**
-  * Powtórz pełny test `AppTest` 7 zakładek i weryfikację równoważności GUI ↔ CLI z uwzględnieniem poprawek ergonomii, symetrii i deduplikacji z etapów `13.4`–`13.7`, nowej wtyczki z Celu `12` oraz obu ataków DL (`dl_regen` i `dl_adv` z Celu `10` / `D4`), potwierdzając brak regresji dla ataków klasycznych i bezbłędną pracę sesji z atakami DL.
+  * Powtórz pełny test `AppTest` 7 zakładek i weryfikację równoważności GUI ↔ CLI z uwzględnieniem poprawek ergonomii, symetrii i deduplikacji z etapów `13.4`–`13.7`, nowej wtyczki z Celu `12`, obu ataków DL (`dl_regen` i `dl_adv` z Celu `10` / `D4`) oraz trybu ładunku `signature` z dodatku `D1` (profil analizy podpisu bez obrazów znaku), potwierdzając brak regresji dla ataków klasycznych i trybów `logo`/`random` oraz bezbłędną pracę sesji z atakami DL i sesji podpisu.
   * Po zaliczeniu oznacz cały etap `13.3` i Cel `13` jako `[wykonane]` w `audyt_poprawki.md`, `instrukcje.md` i `CLAUDE.md` §5.
+  * **Notka – stan przebiegu 2 (2026-11-28, decyzja użytkownika):** część bez trybu `signature` wykonana przed `D1` i zaliczona: skrypt `agents/scratchpad/apptest_133b.py` w kopii `agents/scratchpad/iso_133b/` – 142 kontrole, 0 niezaliczonych (potok GUI ↔ CLI na 6 wtyczkach z DCT-STDM i 10 atakach z `dl_regen`/`dl_adv`, 5 planów `Lab` wobec „Odpowiednika CLI”, blokady Celu G, `Analiza`, zestawienie sesji, PDF, `Sesja`); `pytest tests/` 599 passed, `check_docs.py` OK, `pre-commit` Passed. Etap `13.3` i Cel `13` pozostają otwarte: po `D1.5` ten sam skrypt dogrywa część `signature` i dopiero wtedy etap otrzymuje `[wykonane]`. Rozbieżności wykryte w przebiegu poprawiono poza listą plików etapu (decyzja użytkownika 2026-11-28; zmienione `gui.md` §2, §3, §7.5, §8, §10, `plugin.md` §1.3, `plugins/classic/dwt_plugin.py`, `core/report_mgr.py`, `tests/test_report.py`): (1) dwa okna `st.dialog` powiększenia znaków w `gui/views/analysis.py` i (2) reguła `.st-key-config-plan button` z `font-size` w `gui/theme.css` (obie z decyzji 2026-11-28) dopisane do `gui.md` bez zmian w kodzie; (3) opis parametru `extraction_levels` wtyczki DWT cytuje artykuł jako „rozdz. 4 i rys. 3” zamiast `§4`, a zakaz `§` w opisach `PLUGIN_CONFIG` zapisano w `gui.md` §10 i `plugin.md` §1.3; (4) podpisy punktów strony kompromisu PDF nie nachodzą na siebie (`report_mgr._place_point_labels`, punkt przebiegu podpisany samą wartością parametru, jeden podpis wariantu przy bliskich punktach obu rodzin ataków; test `test_tradeoff_point_labels_of_close_sweep_points_do_not_overlap`).
 Weryfikacja (każdy przebieg): `pytest tests/` zielony; `check_docs.py` bez błędów; podsumowanie testów w `logs/dev_journal.md`.
 
 13.4. (Priorytet P0) Ergonomia paneli, zwijany panel `Lab` i symetria przycisków (układ 2+1 i `Session` 3+2). [wykonane]

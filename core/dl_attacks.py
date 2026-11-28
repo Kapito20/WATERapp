@@ -1,13 +1,13 @@
-"""Ataki DL (cel 10 / D4): architektury przepisane w PyTorch i inferencja w RAM.
+"""Ataki DL: architektury przepisane w PyTorch i inferencja w RAM.
 
-Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §4.3. Moduł importuje ``torch`` na poziomie modułu,
+Moduł importuje ``torch`` na poziomie modułu,
 dlatego ``core/attack_mgr.py`` importuje go wyłącznie wewnątrz funkcji ataku DL, a 8 ataków
 klasycznych działa bez ``torch``. Atak DL nie zna wtyczki ani klucza: jeden przebieg sieci w przód
 w ``torch.no_grad()``. Urządzenie wybierane jest automatycznie (GPU, jeśli dostępne, inaczej CPU),
-a model ładowany raz na urządzenie. Wagi leżą w ``core/checkpoints/`` (poza Gitem) i są sprawdzane
-sumą SHA-256 przy pierwszym ładowaniu.
+a model ładowany raz na urządzenie. Wagi leżą w ``core/checkpoints/`` (kodeki ``dl_regen`` pobierane
+poza Gitem, generator ``dl_adv`` w repozytorium) i są sprawdzane sumą SHA-256 przy pierwszym ładowaniu.
 
-Klasa ``AdversarialGenerator`` (atak ``dl_adv``, Dodatek D4) jest jedynym źródłem architektury
+Klasa ``AdversarialGenerator`` (atak ``dl_adv``) jest jedynym źródłem architektury
 generatora dla treningu (``training/adversarial_env.py``) i inferencji.
 """
 
@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 import torch
@@ -47,6 +48,11 @@ GENERATOR_KERNEL_SIZE: int = 3
 GENERATOR_INPUT_CHANNELS: int = 2
 EPSILON_MAX: float = 8.0
 """Górna granica budżetu L∞ ε w poziomach jasności (siatka WAVES 2/255–8/255); skala kanału ε/ε_max."""
+ADV_GENERATOR_FILE: str = "dl_adv_generator.pt"
+ADV_GENERATOR_SHA256: str = "901a3258d9b7425c631310684b3c25c77304b1a2a6f56885a7cec14c62d0082f"
+"""Suma SHA-256 wag finalnych generatora po treningu ``training/adversarial_env.py``."""
+ADV_EPSILON_DISCRETE: str = "discrete"
+ADV_EPSILON_CONTINUOUS: str = "continuous"
 
 
 @dataclass(frozen=True)
@@ -183,13 +189,13 @@ class FactorizedPriorCodec(nn.Module):
 
 
 class AdversarialGenerator(nn.Module):
-    """Generator ataku ``dl_adv`` (D4.1): residual U-Net na luminancji z budżetem L∞ ``ε``.
+    """Generator ataku ``dl_adv``: residual U-Net na luminancji z budżetem L∞ ``ε``.
 
     Wejście to kanał ``Y/255`` i stały kanał ``ε/ε_max``, wyjście – perturbacja
     ``δ_Y = ε·tanh(G)``, więc ``|δ_Y| ≤ ε`` wynika z konstrukcji, a nie ze straty. Poziomy mają
     ``base_channels·2^l`` kanałów (32–256), w dół max-pooling, w górę splot transponowany 2x2
     i połączenia pomijające. Ostatnia warstwa 1x1 startuje od zer (atak tożsamościowy, ``δ = 0``),
-    pozostałe sploty – od inicjalizacji He (``logs/dev_journal.md``, D4.3).
+    pozostałe sploty – od inicjalizacji He.
     Bok obrazu musi dzielić się przez ``2^(levels − 1)``.
     """
 
@@ -284,11 +290,120 @@ def regenerate(image: np.ndarray, quality: int) -> np.ndarray:
     return split_luminance(attacked)[0] if image.ndim == 2 else attacked
 
 
+def perturb_luminance(image: np.ndarray, epsilon: float) -> np.ndarray:
+    """Atak ``dl_adv``: perturbacja luminancji ``δ_Y = ε·tanh(G(Y, ε))`` wyuczonego generatora.
+
+    Generator dostaje kanał Y obrazu: obraz 2-D wprost, obraz RGB przez pomost
+    ``image_mgr.split_luminance``. Na obrazie RGB ta sama ``δ_Y`` trafia do R, G i B, więc Cb i Cr
+    nie zmieniają się (z dokładnością do zaokrąglenia), a obraz szary pozostaje szary. Wynik
+    ``clip(round(I + δ_Y))`` w float32 jest liczony jak w ocenie treningowej (``training/adversarial_env.py``),
+    stąd ``max |I_a − I| ≤ ⌈ε⌉``, a ``ε = 0`` zwraca obraz bez zmian.
+
+    Raises:
+        FileNotFoundError: Brak pliku ``core/checkpoints/dl_adv_generator.pt``.
+        ValueError: Suma SHA-256 pliku różna od ``ADV_GENERATOR_SHA256`` albo metadane checkpointu
+            (architektura, wersja, zakres ``ε``) niezgodne z generatorem z tego modułu.
+    """
+    device = inference_device()
+    generator = _adversarial_generator(device.type)
+    luminance = np.ascontiguousarray(image) if image.ndim == 2 else split_luminance(image)[0]
+    with torch.no_grad():
+        budget = torch.tensor([float(epsilon)], dtype=torch.float32, device=device)
+        delta = generator(torch.from_numpy(luminance).to(device).float().unsqueeze(0), budget)[0]
+        pixels = torch.from_numpy(np.ascontiguousarray(image)).to(device).float()
+        shift = delta if image.ndim == 2 else delta.unsqueeze(-1)
+        attacked = torch.clamp(torch.round(pixels + shift), 0.0, PIXEL_MAX).to(torch.uint8)
+    return attacked.cpu().numpy()
+
+
+def adversarial_generator_path() -> Path:
+    """Ścieżka wag generatora ``dl_adv`` w ``core/checkpoints/``."""
+    return CHECKPOINTS_DIR / ADV_GENERATOR_FILE
+
+
+def generator_signature() -> dict[str, Any]:
+    """Architektura generatora wymagana w metadanych checkpointu ``dl_adv``."""
+    return {
+        "architecture": GENERATOR_ARCHITECTURE,
+        "version": GENERATOR_VERSION,
+        "base_channels": GENERATOR_BASE_CHANNELS,
+        "levels": GENERATOR_LEVELS,
+        "epsilon_max": EPSILON_MAX,
+    }
+
+
+@functools.lru_cache(maxsize=None)
+def _adversarial_generator(device_type: str) -> AdversarialGenerator:
+    """Generator ``dl_adv`` ładowany raz na urządzenie (bufor procesu) po kontroli SHA-256 i metadanych."""
+    path = adversarial_generator_path()
+    recovery = (
+        "Plik jest częścią repozytorium (wyjątek w .gitignore): "
+        f"przywróć go poleceniem git checkout -- core/checkpoints/{ADV_GENERATOR_FILE}."
+    )
+    saved = _verified_state(path, ADV_GENERATOR_SHA256, recovery)
+    generator = AdversarialGenerator()
+    generator.load_state_dict(_generator_state(saved, path.name))
+    generator.requires_grad_(False)
+    return generator.eval().to(device_type)
+
+
+def _generator_state(saved: Mapping[str, Any], file_name: str) -> Mapping[str, torch.Tensor]:
+    """``state_dict`` generatora z checkpointu ``{"state_dict", "meta"}`` po kontroli metadanych.
+
+    Raises:
+        ValueError: Brak kluczy checkpointu, architektura, wersja, rozmiar albo ``ε_max`` inne niż
+            w ``generator_signature()`` lub zakres ``ε_train`` niesięgający ``ε_max``.
+    """
+    meta = saved.get("meta")
+    if not isinstance(meta, Mapping) or not isinstance(saved.get("state_dict"), Mapping):
+        raise ValueError(f"Plik {file_name} nie jest checkpointem generatora dl_adv (wymagane klucze state_dict i meta).")
+    expected = generator_signature()
+    found = {name: meta.get(name) for name in expected}
+    if found != expected:
+        raise ValueError(f"Metadane wag {file_name} nie pasują do generatora z core.dl_attacks: {found} ≠ {expected}.")
+    _require_training_budgets(meta.get("epsilon_train"), file_name)
+    return saved["state_dict"]
+
+
+def _require_training_budgets(epsilon_train: Any, file_name: str) -> None:
+    """Budżety ``ε_train`` checkpointu leżą w ``[0, ε_max]`` i sięgają ``ε_max``.
+
+    Parametr ``epsilon`` ataku (0–``ε_max``) nie wychodzi więc poza zakres treningu. Budżet poniżej
+    najmniejszego ``ε_train`` jest dotrzymany z konstrukcji (``δ = ε·tanh(G)``), a skuteczność
+    generatora jest tam interpolacją w stronę ataku tożsamościowego ``ε = 0``.
+
+    Raises:
+        ValueError: Nieznany tryb ``ε_train``, budżet spoza ``[0, ε_max]`` albo maksimum różne od ``ε_max``.
+    """
+    budget_key = {ADV_EPSILON_DISCRETE: "values", ADV_EPSILON_CONTINUOUS: "range"}
+    budgets = None
+    if isinstance(epsilon_train, Mapping) and epsilon_train.get("mode") in budget_key:
+        budgets = epsilon_train.get(budget_key[epsilon_train["mode"]])
+    valid = (
+        isinstance(budgets, list | tuple)
+        and len(budgets) > 0
+        and all(_is_budget(value) for value in budgets)
+        and max(budgets) == EPSILON_MAX
+    )
+    if not valid:
+        raise ValueError(
+            f"Zakres ε_train w metadanych wag {file_name} ({epsilon_train!r}) musi leżeć w [0, {EPSILON_MAX:g}] "
+            f"i sięgać {EPSILON_MAX:g} – górnej granicy parametru epsilon ataku dl_adv."
+        )
+
+
+def _is_budget(value: Any) -> bool:
+    """Liczba (nie ``bool``) z przedziału ``[0, ε_max]``."""
+    return isinstance(value, float | int) and not isinstance(value, bool) and 0.0 <= value <= EPSILON_MAX
+
+
 @functools.lru_cache(maxsize=None)
 def _regen_codec(quality: int, device_type: str) -> FactorizedPriorCodec:
     """Kodek poziomu ``quality`` ładowany raz na urządzenie (bufor procesu)."""
     checkpoint = REGEN_CHECKPOINTS[quality]
-    state = _verified_state(checkpoint.path, checkpoint.sha256, checkpoint.url)
+    state = _verified_state(
+        checkpoint.path, checkpoint.sha256, f"Pobierz {checkpoint.url} i zapisz jako {checkpoint.path}."
+    )
     codec = FactorizedPriorCodec(checkpoint.channels, checkpoint.latent_channels)
     codec.load_state_dict(_codec_state(state))
     codec.requires_grad_(False)
@@ -303,15 +418,15 @@ def _codec_state(state: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return codec_state
 
 
-def _verified_state(path: Path, sha256: str, url: str) -> dict[str, torch.Tensor]:
-    """``state_dict`` z pliku wag po sprawdzeniu pełnej sumy SHA-256.
+def _verified_state(path: Path, sha256: str, recovery: str) -> dict[str, Any]:
+    """Zawartość pliku wag (``torch.load`` z ``weights_only=True``) po sprawdzeniu pełnej sumy SHA-256.
 
     Raises:
-        FileNotFoundError: Brak pliku ``path`` (komunikat podaje adres pobrania i ścieżkę docelową).
+        FileNotFoundError: Brak pliku ``path`` (komunikat podaje ścieżkę i sposób odtworzenia ``recovery``).
         ValueError: Suma SHA-256 pliku różna od ``sha256``.
     """
     if not path.is_file():
-        raise FileNotFoundError(f"Brak pliku wag ataku DL: {path}. Pobierz {url} i zapisz jako {path}.")
+        raise FileNotFoundError(f"Brak pliku wag ataku DL: {path}. {recovery}")
     digest = file_sha256(path)
     if digest != sha256:
         raise ValueError(f"Suma SHA-256 pliku wag {path.name} to {digest}, oczekiwano {sha256}.")

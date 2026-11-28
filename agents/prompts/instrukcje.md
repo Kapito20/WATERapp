@@ -9,7 +9,7 @@ Jedyne źródło celów i zadań projektu.
 4. Po zadaniu agent oznacza je `[wykonane]` i dopisuje wpis do `logs/dev_journal.md`, także dla każdej decyzji nierozstrzygniętej przez specyfikację (format: `CLAUDE.md` §4).
 5. Ścieżki dokumentów w promptach są względne wobec `agents/project_rules/`. Sekcje `plik.md §n` czytaj przez `agents/tool/doc_section.py`, wtyczki weryfikuj zbiorczo przez `agents/tool/check_plugins.py`, a po zmianie dokumentacji uruchom `agents/tool/check_docs.py` (`CLAUDE.md` §2).
 6. `test.py` jest narzędziem deweloperskim; wyniki pracy pochodzą wyłącznie z silnika (`results.csv`).
-7. Szczegółowe etapy realizacji celów 9–14, dodatku D4 oraz celu E opisuje `agents/prompts/audyt_poprawki.md`. Wykonanie zadań oznacza się `[wykonane]` **w obu plikach**: w `audyt_poprawki.md` (każdy krótki etap) oraz w `instrukcje.md` (odpowiadający punkt główny / podpunkt D4 / E).
+7. Szczegółowe etapy realizacji celów 9–14, dodatków D1 i D4 oraz celu E opisuje `agents/prompts/audyt_poprawki.md`. Wykonanie zadań oznacza się `[wykonane]` **w obu plikach**: w `audyt_poprawki.md` (każdy krótki etap) oraz w `instrukcje.md` (odpowiadający punkt główny / podpunkt D1 / D4 / E).
 
 ## Cele (wymierne)
 
@@ -30,7 +30,7 @@ Jedyne źródło celów i zadań projektu.
 
 E. **Finalizacja, dokumentacja i benchmark 100 obrazów:** aktualny `README.md` (`E.1`), kompletna dokumentacja końcowa `docs/dokumentacja.md` ze źródłami dla każdej liczby (`E.2`) oraz przeprowadzony i zapisany pełny benchmark statystyczny na 100 obrazach dla każdego z dostępnych trybów analizy (`E.3`). Szczegóły i kolejność (`E.3 → E.1 → E.2 → 14`): `audyt_poprawki.md` §E.
 
-**Dodatki** (poza zakresem bazowym): D1 Profil C i tekst oraz D2 scrambling – wyłącznie na wyraźne polecenie użytkownika; D3 HiDDeN – zrealizowany; D4 opracowanie ataku adwersarialnego – włączone w plan realizacji przez cel 10 (`audyt_poprawki.md` §D4). Specyfikacja: `aplikacja.md` §2.
+**Dodatki** (poza zakresem bazowym): D1 podpis tekstowy SHA3 z redundancją i głosowaniem większościowym – zlecony przez użytkownika 2026-11-28 (`audyt_poprawki.md` §D1); D2 scrambling – wyłącznie na wyraźne polecenie użytkownika; D3 HiDDeN – zrealizowany; D4 opracowanie ataku adwersarialnego – włączone w plan realizacji przez cel 10 (`audyt_poprawki.md` §D4). Specyfikacja: `aplikacja.md` §2.
 
 ## Zadania
 
@@ -167,7 +167,7 @@ cel9 (realizacja poprawek krytycznych, FPR i plany analizy – szczegóły: `aud
  Przeczytaj `audyt_poprawki.md` §9 i realizuj po kolei etapy `9.1`–`9.4`: (9.1) krytyczne poprawki rdzenia silnika i walidacji wejścia; (9.2) rozwiązanie paradoksu logicznego `passed`, rewizja metryki NCC i ujednolicenie `test.py`; (9.3) dodanie opcjonalnej metryki i planu analizy FPR na obrazach nieznakowanych; (9.4) opracowanie typowych planów analizy benchmarkowej oraz poprawka ważenia i statystyki (95% CI). Każdy ukończony etap oznacz `[wykonane]` w `audyt_poprawki.md`, a po zamknięciu wszystkich czterech – również tutaj.
 
 cel10 (ataki oparte na uczeniu głębokim – szczegóły: `audyt_poprawki.md` §10 i §D4)
-10. Opracowanie ataków klasy DL: jednego ataku regeneracyjnego oraz ataku adwersarialnego (D4).
+10. Opracowanie ataków klasy DL: jednego ataku regeneracyjnego oraz ataku adwersarialnego (D4). [wykonane]
  Przeczytaj `audyt_poprawki.md` §10 i §D4 oraz `01_PROJECT_ASSUMPTIONS.md` §4.3. Realizuj po kolei: (10.1) atak regeneracyjny `dl_regen` (Regen-VAE wg taksonomii WAVES: kodek `bmshj2018-factorized` przepisany w PyTorch, parametr `quality`, inferencja na GPU, jeśli dostępne (inaczej na CPU)) z leniwą integracją i podziałem rodzin ataków w `core/attack_mgr.py`; (10.2) osobne agregaty rodzin ataków klasycznych i DL w raportach; podpunkty `1)`–`5)` punktu `D4` niżej (atak adwersarialny `dl_adv`); (10.3) zbiorczą weryfikację obu ataków DL w potoku CLI i GUI na metodach klasycznych, DCT-STDM i `HiDDeN`. Wykonanie oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md`.
 
 cel11 (dopracowanie zasad tworzenia pluginów – szczegóły: `audyt_poprawki.md` §11)
@@ -186,19 +186,25 @@ cel14 (audyt końcowy – wykonać po celach 9–13, D4 oraz celE; szczegóły: 
 14. Audyt końcowy przed oddaniem pracy promotorowi.
  Przeczytaj `audyt_poprawki.md` §14. Realizuj po kolei: (14.1) pełną weryfikację automatyczną (`pytest`, `check_plugins.py --calibration`, `check_docs.py`, `pre-commit`), kontrolę `.venv`/`requirements.txt`, czystość `agents/scratchpad/` i Git oraz przygotowanie eksportu `logs/dev_journal.md`; (14.2) końcowy przegląd zgodności z 5 wymaganiami celu pracy, kontrolę raportów PDF z `E.3` i zamknięcie statusów w obu plikach planistycznych. Wykonanie oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md`.
 
-dodatki (D1–D2 wyłącznie na wyraźne polecenie użytkownika; D3 wykonany; D4 włączony w cel 10)
-D1. Profil C i ładunek tekstowy.
- Przeczytaj aplikacja.md §2 D1 i plugin.md §4.1. Rozszerz core/payload_mgr.py oraz zadeklaruj Profile_C we wtyczkach o wystarczającej pojemności. Bez zmian w core/engine.py. Weryfikacja: test.py --profile C dla tych wtyczek.
+dodatki (D1 zlecony 2026-11-28 – wykonać po `10.3`, przed `13.3` przebieg 2; D2 wyłącznie na wyraźne polecenie użytkownika; D3 wykonany; D4 włączony w cel 10)
+D1. Ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym (szczegóły: `audyt_poprawki.md` §D1 oraz `aplikacja.md` §D1).
+ Tryb ładunku `signature`: SHA3-256 tekstu po normalizacji NFC obcięty do `L` bitów, powtórzony na nośniku profilu A lub B i dekodowany głosowaniem większościowym; wtyczki i 18 kolumn `results.csv` bez zmian. Przed `D1.1` zatwierdzenie otwartych decyzji projektu (domyślne `L`, podpis bez klucza, rezygnacja z dawnego Profilu C).
+ 1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie większościowe i miary weryfikacji (`audyt_poprawki.md` §D1 – etap `D1.1`).
+ 2) Tryb `signature` w silniku, zapis `signature_results.csv` i opcje CLI (`audyt_poprawki.md` §D1 – etap `D1.2`).
+ 3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF bez obrazów znaku (`audyt_poprawki.md` §D1 – etap `D1.3`).
+ 4) GUI: tryb „Podpis tekstowy (SHA3)” i widok „Weryfikacja podpisu” (`audyt_poprawki.md` §D1 – etap `D1.4`).
+ 5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku (`audyt_poprawki.md` §D1 – etap `D1.5`).
+ Wykonanie każdego podpunktu oznacz `[wykonane]` w `audyt_poprawki.md` oraz w `instrukcje.md`.
 D2. Scrambling ładunku.
  Przeczytaj aplikacja.md §2 D2. Dodaj do core/payload_mgr.py permutację PRNG seed=42 i jej odwrotność, flagę scramble w embed i extract (CLI i GUI) oraz pole scramble w manifest.json. Weryfikacja: test round-trip w tests/test_core.py.
 D3. HiDDeN. [wykonane]
  Przeczytaj plugin.md §4.6 i aplikacja.md §2 D3. Utwórz plugins/deep_learning/hidden_plugin.py (domyślne wagi Meta hidden_replicate.pth, wariant własny hidden64.pt) oraz minimalny training/train_hidden.py. Weryfikacja: test.py --profile A dla wtyczki z oboma checkpointami. Wyniki raportuj osobno od metod klasycznych.
-D4. Opracowanie ataku adwersarialnego (szczegóły: `audyt_poprawki.md` §D4 oraz `aplikacja.md` §D4).
+D4. Opracowanie ataku adwersarialnego (szczegóły: `audyt_poprawki.md` §D4 oraz `aplikacja.md` §D4). [wykonane]
  1) Zatwierdzenie ścieżki optymalizacji (rekomendowane różniczkowalne odpowiedniki ekstraktorów), składu wyroczni, kluczy treningowych, architektury generatora, funkcji straty oraz rozłącznego podziału zbioru danych trening vs test (`audyt_poprawki.md` §D4 – etap `D4.1`). [wykonane]
  2) Różniczkowalne odpowiedniki ekstraktorów wtyczek wyroczni z testem zgodności bitów ≥ 99% względem `plugin.extract()` (`audyt_poprawki.md` §D4 – etap `D4.2`). [wykonane]
  3) Implementacja środowiska treningowego `training/adversarial_env.py` w RAM z ewaluacją prawdziwymi wtyczkami (`audyt_poprawki.md` §D4 – etap `D4.3`). [wykonane]
- 4) Trening, kalibracja wag straty i budżetu perturbacji na zbiorze rozłącznym ze zbiorem testowym `E.3`, ocena przewagi nad szumem o równym PSNR i transferu oraz zapis wag z SHA-256 (`audyt_poprawki.md` §D4 – etap `D4.4`).
- 5) Integracja wyuczonego modelu jako ataku `dl_adv` w `core/attack_mgr.py` z leniwym importem `torch`, inferencją na GPU, jeśli dostępne (inaczej na CPU) w `torch.no_grad()` i testami (`audyt_poprawki.md` §D4 – etap `D4.5`).
+ 4) Trening, kalibracja wag straty i budżetu perturbacji na zbiorze rozłącznym ze zbiorem testowym `E.3`, ocena przewagi nad szumem o równym PSNR i transferu oraz zapis wag z SHA-256 (`audyt_poprawki.md` §D4 – etap `D4.4`). [wykonane]
+ 5) Integracja wyuczonego modelu jako ataku `dl_adv` w `core/attack_mgr.py` z leniwym importem `torch`, inferencją na GPU, jeśli dostępne (inaczej na CPU) w `torch.no_grad()` i testami (`audyt_poprawki.md` §D4 – etap `D4.5`). [wykonane]
  Wykonanie każdego podpunktu oznacz `[wykonane]` w `audyt_poprawki.md` oraz w `instrukcje.md`.
 
 celE (finalizacja, dokumentacja i pełny benchmark na 100 obrazach – zalecana kolejność: `E.3 → E.1 → E.2`, następnie cel 14; szczegóły: `audyt_poprawki.md` §E)

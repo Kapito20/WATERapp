@@ -1,10 +1,10 @@
 """Zakładka Menu: idea i założenia protokołu, kafelki wtyczek znakowania, kafelki metryk i opis testu FPR.
 
-Odpowiednik CLI: ``plugins``, ``import --plugin`` i ``plugins --remove`` (``02_ARCHITECTURE.md`` §4).
-Układ: ``agents/prompts/gui.md`` §7.1 (wzorowany na ``OverviewView.tsx``). Wszystkie wartości pochodzą
+Odpowiednik CLI: ``plugins``, ``import --plugin`` i ``plugins --remove``.
+Wszystkie wartości pochodzą
 ze stałych ``core`` i z ``engine.discover_plugins()``; stan sesji pokazuje wyłącznie zakładka Sesja.
-Przycisk „Załaduj swój algorytm” wywołuje ``engine.install_plugin`` (testy ``test_plugin.py``,
-``plugin.md`` §7), a raport testów zostaje w stanie widoku do zamknięcia.
+Przycisk „Załaduj swój algorytm” wywołuje ``engine.install_plugin`` (testy ``test_plugin.py``),
+a raport testów zostaje w stanie widoku do zamknięcia.
 """
 
 from dataclasses import dataclass
@@ -20,7 +20,7 @@ PLUGIN_REPORT_KEY: str = "home-plugin-report"
 FAILED_CHECK_SEPARATOR: str = "\n"
 USER_PLUGIN_BADGE: str = "Użytkownika"
 USER_PLUGIN_BADGE_COLOR: str = "violet"
-PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i instrukcji tworzenia wtyczek w dokumentacji projektu"
+PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i kontraktu plugins/base_plugin.py"
 LOAD_PLUGIN_HELP: str = (
     f"Plik <klucz>_plugin.py (klucz identyfikuje algorytm, bez autora i roku) przygotowany według {PLUGIN_GUIDE}. "
     "Przed przyjęciem przechodzi automatyczne testy test_plugin.py: skan Zero I/O, kontrakt dla każdego profilu "
@@ -55,7 +55,7 @@ class Assumption:
 
 @dataclass(frozen=True)
 class MetricCard:
-    """Kafelek metryki: nazwa z jednostką, wzór LaTeX (``03_TOOLS_AND_ENV.md`` §3.1), zakres wartości i progi."""
+    """Kafelek metryki: nazwa z jednostką, wzór LaTeX, zakres wartości i progi."""
 
     key: str
     title: str
@@ -138,7 +138,7 @@ def _load_user_plugin() -> None:
 
 
 def _render_plugin_report() -> None:
-    """Raport ostatniego wczytania wtyczki (``gui.md`` §7.1): przyjęcie albo niezaliczone kontrole z komunikatem."""
+    """Raport ostatniego wczytania wtyczki: przyjęcie albo niezaliczone kontrole z komunikatem."""
     report: engine.PluginInstallReport | None = st.session_state.get(PLUGIN_REPORT_KEY)
     if report is None:
         return
@@ -195,7 +195,7 @@ def _assumptions(plugin_count: int) -> list[Assumption]:
 
 
 def _render_plugins(plugins: dict[str, engine.PluginInfo]) -> None:
-    """Nagłówek sekcji z „Załaduj swój algorytm”, raport ostatniego wczytania i siatka kafelków wtyczek (``gui.md`` §7.1)."""
+    """Nagłówek sekcji z „Załaduj swój algorytm”, raport ostatniego wczytania i siatka kafelków wtyczek."""
     title_column, load_column = st.columns([3, 1], vertical_alignment="bottom")
     with title_column:
         st.subheader("Wtyczki znakowania")
@@ -215,7 +215,7 @@ def _render_plugins(plugins: dict[str, engine.PluginInfo]) -> None:
 
 
 def _plugin_card(info: engine.PluginInfo) -> None:
-    """Kafelek algorytmu (``gui.md`` §7.1): chipy nazwa · rodzina · podkategoria, zdanie o pracy, autorzy, stopka."""
+    """Kafelek algorytmu: chipy nazwa · rodzina · podkategoria, zdanie o pracy, autorzy, stopka."""
     config = info.config
     source = config["source"]
     domain = str(config["domain"])
@@ -266,7 +266,7 @@ def _render_metrics() -> None:
 
 
 def _render_fpr_card() -> None:
-    """Kafelek opisu testu FPR pod siatką metryk (``gui.md`` §7.1): wzór, progi ze stałych ``core.metrics`` i protokół."""
+    """Kafelek opisu testu FPR pod siatką metryk: wzór, progi ze stałych ``core.metrics`` i protokół."""
     with ui.tile(ui.TILE_NEUTRAL, "metric-fpr"):
         formula_column, description_column = st.columns([2, 3], vertical_alignment="center")
         with formula_column:

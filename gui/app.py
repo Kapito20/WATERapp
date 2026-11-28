@@ -1,10 +1,9 @@
 """Punkt wejścia GUI WATERapp: konfiguracja strony, arkusz ról kafelków, nawigacja 7 zakładek i pasek sesji.
 
-Uruchomienie z korzenia repozytorium: ``python -m streamlit run gui/app.py``. Układ według
-``agents/prompts/gui.md`` §5, zakładki i odpowiadające im komendy CLI według
-``02_ARCHITECTURE.md`` §4. Znacznik sesji pokazuje wyłącznie zawartość plików sesji;
+Uruchomienie z korzenia repozytorium: ``python -m streamlit run gui/app.py``. Każda zakładka
+ma odpowiednik w komendach CLI. Znacznik sesji pokazuje wyłącznie zawartość plików sesji;
 szczegółowy opis protokołu, progów i komend jest wyłącznie w oknie „Pomoc”. Przed każdym
-widokiem utrwalana jest konfiguracja wspólna zakładek (W23, ``ui.persist_configuration``).
+widokiem utrwalana jest konfiguracja wspólna zakładek (``ui.persist_configuration``).
 """
 
 from dataclasses import dataclass
@@ -137,7 +136,7 @@ SESSION_TAB_TITLE: str = "Sesja"
 
 
 def session_marker() -> str:
-    """Krótki znacznik bieżącej sesji (``gui.md`` §5) z ``storage_mgr.current_status()``."""
+    """Krótki znacznik bieżącej sesji z ``storage_mgr.current_status()``."""
     manifest = storage_mgr.current_status()["manifest"]
     if manifest is None:
         return NO_SESSION
@@ -201,14 +200,13 @@ def main() -> None:
     current_page = st.navigation(list(pages.values()), position="top")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)
 
-    marker_column, help_column = st.columns([5, 1], vertical_alignment="center")
+    marker_column, tools_column = st.columns([4, 1], vertical_alignment="center")
     marker = marker_column.empty()
-    with (
-        help_column,
-        st.container(horizontal=True, horizontal_alignment="right"),
-        st.popover("Pomoc", icon=":material/help:"),
-    ):
-        render_help(current_tab)
+    with tools_column, st.container(horizontal=True, horizontal_alignment="right"):
+        with st.popover("Wykresy", icon=":material/palette:"):
+            ui.render_chart_settings()
+        with st.popover("Pomoc", icon=":material/help:"):
+            render_help(current_tab)
 
     ui.persist_configuration(current_tab.title)
     current_page.run()

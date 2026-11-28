@@ -1,6 +1,6 @@
 """Przygotowanie obrazów nośnych: wczytanie, reguła 512x512, pomost YCbCr, zapis PNG.
 
-Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §2. Obraz nośny w aplikacji to zawsze
+Obraz nośny w aplikacji to zawsze
 macierz RGB ``uint8`` o kształcie ``(512, 512, 3)``; obraz szary jest powielany do
 trzech równych kanałów, co czyni pomost YCbCr dla niego bezstratnym. Obraz innego
 rozmiaru jest kadrowany centralnie (oba boki ≥ 512) albo najpierw powiększany tak,
@@ -55,7 +55,7 @@ class CropRegion:
 
 @dataclass(frozen=True)
 class CoverOperation:
-    """Operacja sprowadzenia obrazu ``(height, width)`` do 512x512 (``01_PROJECT_ASSUMPTIONS.md`` §2).
+    """Operacja sprowadzenia obrazu ``(height, width)`` do 512x512.
 
     Reguła działa na obszarze ``region`` (``None`` – cały obraz). ``scaled_*`` to rozmiar
     obszaru po ewentualnym powiększeniu, a ``top``/``left`` – przesunięcie środkowego kadru
@@ -264,7 +264,7 @@ def cover_operation(shape: tuple[int, ...], region: CropRegion | None = None) ->
 
 
 def to_cover(image: np.ndarray, region: CropRegion | None = None) -> np.ndarray:
-    """Sprowadza obraz szary ``(H, W)`` lub RGB ``(H, W, 3)`` do nośnika RGB 512x512 regułą z §2.
+    """Sprowadza obraz szary ``(H, W)`` lub RGB ``(H, W, 3)`` do nośnika RGB 512x512 regułą 512x512.
 
     Przy podanym ``region`` reguła działa na fragmencie ``obraz[y : y + height, x : x + width]``,
     jak fragment w ataku ``cropping``. Operację opisuje ``cover_operation``. Wejście nie jest
@@ -285,7 +285,7 @@ def to_cover(image: np.ndarray, region: CropRegion | None = None) -> np.ndarray:
 
 
 def center_region(shape: tuple[int, ...]) -> CropRegion:
-    """Obszar obrazu pierwotnego objęty kadrem środkowym reguły 512x512 bez obszaru (§2).
+    """Obszar obrazu pierwotnego objęty kadrem środkowym reguły 512x512 bez obszaru.
 
     Dla obrazu o krótszym boku ``S ≥ 512`` jest to dokładnie okno 512x512 kadru, więc
     ``to_cover(obraz, center_region(...))`` równa się ``to_cover(obraz)``. Dla ``S < 512`` kadr

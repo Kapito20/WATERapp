@@ -1,9 +1,9 @@
 """Zakładka Lab: planowanie i uruchamianie analiz – analiza pojedyncza albo badanie statystyczne folderu.
 
-Odpowiedniki CLI: ``run``, ``benchmark``, ``benchmark --fpr`` i ``fpr`` (``02_ARCHITECTURE.md`` §4),
-funkcje silnika ``engine.run()``, ``engine.benchmark()`` i ``engine.evaluate_fpr()``. Układ:
-``agents/prompts/gui.md`` §7.5. „Plan analizy” wyznacza funkcję silnika, nośnik (obraz albo folder)
-i wymagania gotowości (W17) wobec konfiguracji wspólnej z Osadzanie i Atak (W23, §6): obrazu lub
+Odpowiedniki CLI: ``run``, ``benchmark``, ``benchmark --fpr`` i ``fpr``,
+funkcje silnika ``engine.run()``, ``engine.benchmark()`` i ``engine.evaluate_fpr()``.
+„Plan analizy” wyznacza funkcję silnika, nośnik (obraz albo folder)
+i wymagania gotowości wobec konfiguracji wspólnej z Osadzanie i Atak: obrazu lub
 folderu, ładunku, listy algorytmów i listy ataków z zakresami parametrów. Wyniki badania
 statystycznego prezentuje zakładka Analiza; pod panelem Lab pokazuje macierz wizualną etapów
 bieżącej sesji.
@@ -19,19 +19,21 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core import engine, metrics, report_mgr, storage_mgr
+from core import engine, metrics, payload_mgr, report_mgr, storage_mgr
 from gui import views as ui
 
 VIEW_KEY: str = "lab"
 PANEL_KEY: str = "lab-panel"
 PREVIEW_IMAGE_KEY: str = "lab-preview-image"
 FPR_BENCHMARK_KEY: str = "lab-fpr-benchmark"
+FPR_RANDOM_SWITCH_KEY: str = "lab-fpr-switch-random"
 NO_ATTACK_PLACEHOLDER: str = f"Bez ataku (wariant {metrics.NO_ATTACK})"
 ANALYSIS_PAGE: str = "views/analysis.py"
 SESSION_QUERY: str = "session"
 PLAN_QUERY: str = "plan"
 PLAN_OPEN: str = "1"
-CONFIGURATION_COLUMNS: int = 4
+CONFIGURATION_COLUMNS: int = 3
+FPR_NON_BLIND_MIN_IMAGES: int = 2
 
 PLAN_SINGLE: str = "Analiza pojedyncza"
 PLAN_COMPARE: str = "Porównanie algorytmów"
@@ -49,9 +51,9 @@ PLAN_DESCRIPTIONS: Mapping[str, str] = {
         "listę ataków; lista startuje od 8 ataków z parametrami domyślnymi."
     ),
     PLAN_ATTACK_SWEEP: (
-        f"Algorytmy z listy i lista ataków, w której jeden parametr ataku pojedynczego (nie kroku kaskady) przyjmuje "
-        f"co najmniej {report_mgr.MIN_SWEEP_VALUES} wartości z zakresu start..stop..step („Zakres parametru ataku”): "
-        "kafelek porównawczy dla ataku i osobny kafelek przebiegu dla każdego algorytmu."
+        f"Algorytmy z listy i lista ataków, w której co najmniej jeden atak jednoetapowy (nie kaskada) ma włączony "
+        f"zakres parametru siły („Zakres parametru” w kafelku ataku, co najmniej {report_mgr.MIN_SWEEP_VALUES} "
+        "wartości start..stop..step): zakresy można ustawiać niezależnie na wielu atakach."
     ),
     PLAN_PLUGIN_SWEEP: (
         f"Co najmniej jeden algorytm z listy z włączonym zakresem parametru („Zakres parametru” w kafelku algorytmu, "
@@ -76,6 +78,70 @@ FPR_ONLY_ATTACKS_NOTE: str = (
     "dopóki przełącznik „Dołącz benchmark z listą ataków (TPR@FPR)” jest wyłączony."
 )
 COMPARE_MIN_PLUGINS: int = 2
+
+
+@dataclass(frozen=True)
+class PlanContract:
+    """Zamknięty kontrakt planu analizy w Lab."""
+
+    uses_folder: bool
+    min_plugins: int
+    allow_plugin_ranges: bool
+    allow_attack_ranges: bool
+    requires_plugin_sweep: bool = False
+    requires_attack_sweep: bool = False
+    is_fpr: bool = False
+
+
+PLAN_CONTRACTS: Mapping[str, PlanContract] = {
+    PLAN_SINGLE: PlanContract(
+        uses_folder=False,
+        min_plugins=1,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=False,
+    ),
+    PLAN_COMPARE: PlanContract(
+        uses_folder=True,
+        min_plugins=COMPARE_MIN_PLUGINS,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=False,
+    ),
+    PLAN_ATTACK_SWEEP: PlanContract(
+        uses_folder=True,
+        min_plugins=1,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=True,
+        requires_attack_sweep=True,
+    ),
+    PLAN_PLUGIN_SWEEP: PlanContract(
+        uses_folder=True,
+        min_plugins=1,
+        allow_plugin_ranges=True,
+        allow_attack_ranges=False,
+        requires_plugin_sweep=True,
+    ),
+    PLAN_FPR: PlanContract(
+        uses_folder=True,
+        min_plugins=1,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=False,
+        is_fpr=True,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class StudySize:
+    """Szacowany rozmiar badania dla podglądu przed uruchomieniem."""
+
+    images: int
+    plugin_variants: int
+    attack_variants: int
+
+    @property
+    def rows(self) -> int:
+        """Łączna liczba wierszy ``results.csv`` (``attack_variants`` obejmuje wariant ``none``)."""
+        return self.images * self.plugin_variants * self.attack_variants
 
 
 @dataclass(frozen=True)
@@ -142,16 +208,18 @@ def _has_session_results(session: Path) -> bool:
 
 
 def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisRequest | None:
-    """Plan analizy, wiersz wyboru w 4 kolumnach, siatki kafelków ataków i wpisów, przycisk akcji i odpowiednik CLI.
+    """Kreator 3-kolumnowy (Wariant 2B) z egzekwowanym kontraktem aktywnego planu.
 
-    Plan nie zmienia kontrolek konfiguracji wspólnej: wybiera nośnik (obraz albo folder) i określa
-    wymagania gotowości (W17). Plan FPR bez przełącznika nie używa listy ataków, więc jej siatka znika.
+    Pod wierszem 3 kolumn leżą rozdzielone siatki kafelków z nagłówkami i licznikami: najpierw siatka
+    algorytmów (``plugin_queue_tiles``, zakres aktywny wyłącznie w Planie 4), poniżej siatka ataków
+    (``cascade_grid``, ukryta w trybie samego FPR, zakres aktywny wyłącznie w Planie 3).
 
     Returns:
         Żądanie analizy po kliknięciu przycisku akcji (przycisk zwija panel), inaczej ``None``.
     """
     plan = ui.plan_control(PLANS, PLAN_DESCRIPTIONS, PLAN_HELP)
-    with_attacks = plan != PLAN_FPR or st.toggle(
+    contract = PLAN_CONTRACTS[plan]
+    with_attacks = not contract.is_fpr or st.toggle(
         "Dołącz benchmark z listą ataków (TPR@FPR)",
         key=FPR_BENCHMARK_KEY,
         help=(
@@ -160,30 +228,79 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
             "(engine.benchmark z fpr=True, CLI benchmark --fpr)."
         ),
     )
-    source_column, payload_column, plugin_column, attack_column = st.columns(CONFIGURATION_COLUMNS)
-    with source_column:
+    source_column, payload_column, methods_column = st.columns(CONFIGURATION_COLUMNS)
+    with source_column, ui.tile(ui.TILE_INPUT, "lab-step-source", fill_row=True):
         source = _render_source_step(plan)
-    with payload_column:
+    with payload_column, ui.tile(ui.TILE_INPUT, "lab-step-payload", fill_row=True):
         st.markdown("**Profil i ładunek**")
-        ui.payload_step(VIEW_KEY)
-    with plugin_column:
+        payload = ui.payload_step(VIEW_KEY)
+        if contract.is_fpr and payload.mode == engine.PAYLOAD_LOGO:
+            st.button(
+                f"Przełącz na random (seed={payload_mgr.DEFAULT_RANDOM_SEED})",
+                key=FPR_RANDOM_SWITCH_KEY,
+                type="secondary",
+                width="stretch",
+                help=(
+                    "Ustawia tryb ładunku random z ziarnem 42 – rekomendowany w planie FPR dla zgodności "
+                    "z teoretyczną referencją dwumianową Bin(K, 1/2)."
+                ),
+                on_click=_switch_to_fpr_random,
+            )
+    preview = _preview_source(plan, source)
+    with methods_column, ui.tile(ui.TILE_INPUT, "lab-step-methods", fill_row=True):
         st.markdown("**Algorytmy**")
-        plugin_entries = ui.plugin_steps(plugins)
-    attack_grid = st.container()
-    with attack_column:
+        plugin_entries = ui.plugin_steps(plugins, allow_ranges=contract.allow_plugin_ranges)
+        st.divider()
         st.markdown("**Ataki i kaskady**")
         if with_attacks:
-            attack_choice = ui.attack_steps(_preview_source(plan, source), grid=attack_grid)
+            attack_entries = ui.attack_list_control(ui.CONFIG_PREFIX, preview, default=ui.default_attacks())
             st.caption(ui.NONE_VARIANT_NOTE)
         else:
-            attack_choice = ui.AttackChoice([], False, None)
+            attack_entries = []
             st.caption(FPR_ONLY_ATTACKS_NOTE)
-    plugin_choice = ui.plugin_queue_tiles(plugin_entries, plugins, ui.CONFIG_PREFIX)
 
-    config = ui.shared_configuration(plugins)
+    st.markdown(f"**Algorytmy ({len(plugin_entries)})**")
+    if plugin_entries:
+        plugin_choice = ui.plugin_queue_tiles(
+            plugin_entries,
+            plugins,
+            ui.CONFIG_PREFIX,
+            allow_ranges=contract.allow_plugin_ranges,
+            min_range_values=report_mgr.MIN_SWEEP_VALUES if contract.requires_plugin_sweep else ui.RANGE_MIN_VALID_VALUES,
+            warn_dense=False,
+        )
+    else:
+        plugin_choice = ui.PluginChoice([])
+        st.caption("Dodaj algorytm w kolumnie „Algorytmy”, aby skonfigurować jego parametry.")
+
+    if with_attacks:
+        st.markdown(f"**Ataki i kaskady ({len(attack_entries)})**")
+        attack_choice = ui.cascade_grid(
+            ui.CONFIG_PREFIX,
+            attack_entries,
+            st.container(),
+            editable=preview is not None,
+            allow_ranges=contract.allow_attack_ranges,
+            min_range_values=report_mgr.MIN_SWEEP_VALUES if contract.requires_attack_sweep else ui.RANGE_MIN_VALID_VALUES,
+            warn_dense=False,
+        )
+    else:
+        attack_choice = ui.AttackChoice([])
+
+    config = ui.shared_configuration(
+        plugins,
+        allow_plugin_ranges=contract.allow_plugin_ranges,
+        allow_attack_ranges=contract.allow_attack_ranges,
+    )
     engine_source = _plan_source(plan, config)
+    if contract.allow_plugin_ranges or contract.allow_attack_ranges:
+        size = _study_size(plan, engine_source, plugin_choice, attack_choice, config, plugins, with_attacks)
+        if size is not None and size.images > 0 and size.plugin_variants > 0:
+            st.caption(_format_study_size(size))
     distinct = ui.queue_distinct(config.plugins)
     ready = ui.action_ready(_missing_choices(plan, engine_source, plugin_choice, attack_choice, config, plugins))
+    for warning in _plan_warnings(plan, plugin_choice, attack_choice, config, plugins):
+        st.warning(warning)
     clicked = st.button(
         ACTION_SINGLE if plan == PLAN_SINGLE else ACTION_STUDY,
         type="primary",
@@ -199,9 +316,18 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
     return AnalysisRequest(plan, engine_source, config, with_attacks)
 
 
+def _switch_to_fpr_random() -> None:
+    """Funkcja zwrotna przycisku FPR: ustawia tryb ładunku ``random (seed=42)`` w konfiguracji wspólnej."""
+    st.session_state[ui.CONFIG_PAYLOAD_KEY] = engine.PAYLOAD_RANDOM
+    st.session_state[ui.CONFIG_SEED_KEY] = payload_mgr.DEFAULT_RANDOM_SEED
+    registry: set[str] = st.session_state.setdefault(ui.CONFIG_REGISTRY_KEY, set())
+    registry.add(ui.CONFIG_PAYLOAD_KEY)
+    registry.add(ui.CONFIG_SEED_KEY)
+
+
 def _render_source_step(plan: str) -> Path | None:
     """Kolumna 1: obraz nośny z podglądem (analiza pojedyncza) albo folder obrazów (plany badania)."""
-    if plan == PLAN_SINGLE:
+    if not PLAN_CONTRACTS[plan].uses_folder:
         st.markdown("**Obraz nośny**")
         image = ui.image_source_step(VIEW_KEY, (ui.SOURCE_KIND_IMAGE,))
         if image is not None:
@@ -217,14 +343,17 @@ def _render_folder_summary(folder: Path | None) -> None:
     if folder is None:
         st.caption("Brak folderu obrazów.")
         return
-    st.caption(f"{ui.display_path(folder)}: {len(ui.image_files(folder))} obrazów (bez podkatalogów).")
+    images = ui.image_files(folder)
+    st.caption(f"{ui.display_path(folder)}: {_polish_count(len(images), 'obraz', 'obrazy', 'obrazów')} (bez podkatalogów).")
+    if images:
+        ui.cover_preview(images[0])
 
 
 def _preview_source(plan: str, source: Path | None) -> ui.PreviewSource | None:
     """Obraz podglądu edytora kroku ataku: obraz nośny albo pierwszy obraz folderu; bez obrazu edytor jest niedostępny."""
     if source is None:
         return None
-    if plan == PLAN_SINGLE:
+    if not PLAN_CONTRACTS[plan].uses_folder:
         return ui.PreviewSource(source, ui.ROLE_ORIGINAL)
     images = ui.image_files(source)
     return ui.PreviewSource(images[0], ui.ROLE_ORIGINAL) if images else None
@@ -232,7 +361,13 @@ def _preview_source(plan: str, source: Path | None) -> ui.PreviewSource | None:
 
 def _plan_source(plan: str, config: ui.SharedConfiguration) -> Path | None:
     """Nośnik planu z konfiguracji wspólnej: obraz analizy pojedynczej albo folder badania statystycznego."""
-    return config.image if plan == PLAN_SINGLE else config.folder
+    return config.folder if PLAN_CONTRACTS[plan].uses_folder else config.image
+
+
+def _source_image_count(plan: str, source: Path) -> int:
+    if PLAN_CONTRACTS[plan].uses_folder:
+        return len(ui.image_files(source)) if source.is_dir() else 0
+    return 1 if source.is_file() else 0
 
 
 def _missing_choices(
@@ -242,40 +377,265 @@ def _missing_choices(
     attack_choice: ui.AttackChoice,
     config: ui.SharedConfiguration,
     registry: Mapping[str, engine.PluginInfo],
+    *,
+    image_count: int | None = None,
 ) -> list[str]:
-    """Brakujące wybory planu (W17): nośnik, liczba wpisów i zakres wymagany przez plan przebiegu parametru."""
-    missing = [] if source is not None else ["obrazu nośnego" if plan == PLAN_SINGLE else "folderu obrazów"]
+    """Brakujące wybory i twarde blokady planu."""
+    contract = PLAN_CONTRACTS[plan]
+    missing: list[str] = []
+    if source is None:
+        missing.append("folderu obrazów" if contract.uses_folder else "obrazu nośnego")
+    else:
+        count = _source_image_count(plan, source) if image_count is None else image_count
+        if count == 0:
+            missing.append("folderu z co najmniej 1 obrazem" if contract.uses_folder else "istniejącego obrazu nośnego")
+        elif contract.is_fpr:
+            missing.extend(_fpr_non_blind_missing(plugin_choice.entries, count, registry))
+
     entries = len(plugin_choice.entries)
-    if plan == PLAN_COMPARE and entries < COMPARE_MIN_PLUGINS:
-        missing.append(f"co najmniej {COMPARE_MIN_PLUGINS} algorytmów („Dodaj do analizy”)")
-    if plan != PLAN_COMPARE and not entries:
-        missing.append("algorytmu („Dodaj do analizy”)")
-    if plan == PLAN_ATTACK_SWEEP:
-        missing.extend(_attack_sweep_missing(attack_choice, config.attacks))
-    if plan == PLAN_PLUGIN_SWEEP and entries:
+    if entries < contract.min_plugins:
+        if contract.min_plugins > 1:
+            missing.append(f"co najmniej {contract.min_plugins} algorytmów („Dodaj do analizy”)")
+        else:
+            missing.append("algorytmu („Dodaj do analizy”)")
+
+    missing.extend(_profile_compatibility_missing(plugin_choice.entries, config.payload.profile, registry))
+
+    if contract.requires_attack_sweep:
+        missing.extend(_attack_sweep_missing(attack_choice))
+    if contract.requires_plugin_sweep and entries:
         missing.extend(_plugin_sweep_missing(plugin_choice, config.plugins, registry))
-    return missing + ui.range_missing(attack_choice)
+    if contract.allow_plugin_ranges:
+        missing.extend(ui.plugin_range_missing(plugin_choice))
+    if contract.allow_attack_ranges:
+        missing.extend(ui.range_missing(attack_choice))
+    return list(dict.fromkeys(missing))
 
 
-def _attack_sweep_missing(attack_choice: ui.AttackChoice, attacks: Iterable[ui.AttackCascade]) -> list[str]:
-    """Wymagania planu przebiegu parametru ataku wobec zakresu parametru ataku.
+def _profile_compatibility_missing(
+    entries: Sequence[ui.QueueEntry],
+    profile_name: str,
+    registry: Mapping[str, engine.PluginInfo],
+) -> list[str]:
+    """Blokuje wtyczki, których ``supported_profiles`` nie obejmuje aktywnego profilu (np. HiDDeN w Profilu B)."""
+    profile = payload_mgr.get_profile(profile_name)
+    missing: list[str] = []
+    for number, entry in enumerate(entries, start=1):
+        info = registry.get(entry.plugin)
+        if info is None or info.supports(profile):
+            continue
+        supported = ", ".join(ui.supported_profile_names(info)) or ui.MISSING_VALUE
+        missing.append(
+            f"zgodnego profilu dla #{number} {info.display_name} "
+            f"(wybrano profil {profile.name}; wtyczka obsługuje: {supported})"
+        )
+    return missing
+
+
+def _fpr_non_blind_missing(
+    entries: Sequence[ui.QueueEntry],
+    image_count: int,
+    registry: Mapping[str, engine.PluginInfo],
+) -> list[str]:
+    """W planie FPR wtyczka nieślepa wymaga co najmniej 2 obrazów (sąsiedni nośnik jako referencja)."""
+    if image_count >= FPR_NON_BLIND_MIN_IMAGES:
+        return []
+    non_blind = list(
+        dict.fromkeys(
+            registry[entry.plugin].display_name
+            for entry in entries
+            if entry.plugin in registry and not registry[entry.plugin].is_blind
+        )
+    )
+    if not non_blind:
+        return []
+    noun = "wtyczki nieślepej" if len(non_blind) == 1 else "wtyczek nieślepych"
+    listed = ", ".join(non_blind)
+    return [
+        f"folderu z co najmniej {FPR_NON_BLIND_MIN_IMAGES} obrazami dla {noun} {listed} "
+        f"w planie FPR (obecnie: {_polish_count(image_count, 'obraz', 'obrazy', 'obrazów')})"
+    ]
+
+
+def _plan_warnings(
+    plan: str,
+    plugin_choice: ui.PluginChoice,
+    attack_choice: ui.AttackChoice,
+    config: ui.SharedConfiguration,
+    registry: Mapping[str, engine.PluginInfo],
+) -> list[str]:
+    """Nieblokujące ostrzeżenia kontraktu planu: logo w FPR, gęstość zakresu, wtyczka widoczna/stanowa."""
+    contract = PLAN_CONTRACTS[plan]
+    warnings: list[str] = []
+    if contract.is_fpr and config.payload.mode == engine.PAYLOAD_LOGO:
+        warnings.append(
+            f"Wybrano ładunek `logo` w planie FPR: niezbalansowane logo zaburza porównanie krzywej FPR(τ) "
+            f"z teoretyczną referencją dwumianową Bin(K, 1/2). Zalecany tryb: `random` "
+            f"(seed={payload_mgr.DEFAULT_RANDOM_SEED})."
+        )
+    if contract.allow_attack_ranges:
+        dense_attacks = [
+            f"{item.target.label} ({item.validation.count} wartości)"
+            for item in attack_choice.ranges
+            if item.validation.valid and item.validation.count > ui.RANGE_READABILITY_WARNING_MAX
+        ]
+        if dense_attacks:
+            warnings.append(
+                f"Nadmierna gęstość zakresu ataku (> {ui.RANGE_READABILITY_WARNING_MAX} wartości): "
+                f"{', '.join(dense_attacks)} – wykresy i czas wykonania mogą stracić czytelność."
+            )
+    if contract.allow_plugin_ranges:
+        dense_plugins = [
+            f"{item.target.label} ({item.validation.count} wartości)"
+            for item in plugin_choice.ranges
+            if item.validation.valid and item.validation.count > ui.RANGE_READABILITY_WARNING_MAX
+        ]
+        if dense_plugins:
+            warnings.append(
+                f"Nadmierna gęstość zakresu algorytmu (> {ui.RANGE_READABILITY_WARNING_MAX} wartości): "
+                f"{', '.join(dense_plugins)} – wykresy i czas wykonania mogą stracić czytelność."
+            )
+    unique_keys = list(dict.fromkeys(entry.plugin for entry in plugin_choice.entries if entry.plugin in registry))
+    selected_infos = [registry[key] for key in unique_keys]
+    visible = [info.display_name for info in selected_infos if ui.is_visible_watermark_plugin(info)]
+    invisible = [info.display_name for info in selected_infos if not ui.is_visible_watermark_plugin(info)]
+    if visible:
+        listed = ", ".join(visible)
+        if invisible:
+            warnings.append(
+                f"Mieszanie znakowania widocznego ({listed}, ~30 dB, poza zakresem kalibracji) "
+                "z niewidocznym (~40 dB): metryki PSNR i SSIM obu klas nie są bezpośrednio porównywalne."
+            )
+        else:
+            warnings.append(
+                f"Wybrano algorytm spoza klasy znakowania niewidocznego ({listed}): metoda znakowania widocznego "
+                "działa poza zakresem kalibracji 40 ± 1 dB i progami PSNR/SSIM dla znaków niewidocznych."
+            )
+    stateful = [info.display_name for info in selected_infos if ui.is_stateful_plugin(info)]
+    if stateful:
+        listed = ", ".join(stateful)
+        warnings.append(
+            f"Wybrano algorytm niezgodny z bezstanową ekstrakcją ({listed}): wymaga danych pomocniczych "
+            "z osadzania (np. kluczy U_W, V_W), więc w potoku silnika etap ekstrakcji zgłosi błąd dla tej gałęzi."
+        )
+    return warnings
+
+
+def _study_size(
+    plan: str,
+    source: Path | None,
+    plugin_choice: ui.PluginChoice,
+    attack_choice: ui.AttackChoice,
+    config: ui.SharedConfiguration,
+    registry: Mapping[str, engine.PluginInfo],
+    with_attacks: bool,
+    *,
+    image_count: int | None = None,
+) -> StudySize | None:
+    """Łączny rozmiar badania ``obrazy × warianty algorytmów × warianty ataków`` (z uwzględnieniem ``none``)."""
+    if source is None:
+        return None
+    images = _source_image_count(plan, source) if image_count is None else image_count
+    contract = PLAN_CONTRACTS[plan]
+    plugin_variants = _count_plugin_variants(config.plugins, registry, plugin_choice, contract.allow_plugin_ranges)
+    if plugin_variants is None:
+        return None
+    if not with_attacks:
+        return StudySize(images, plugin_variants, 1)
+    attack_variants = _count_attack_variants(config.attacks, attack_choice, contract.allow_attack_ranges)
+    if attack_variants is None:
+        return None
+    return StudySize(images, plugin_variants, attack_variants)
+
+
+def _count_plugin_variants(
+    requests: Sequence[ui.PluginRequest],
+    registry: Mapping[str, engine.PluginInfo],
+    plugin_choice: ui.PluginChoice,
+    allow_ranges: bool,
+) -> int | None:
+    if allow_ranges and any(not item.validation.valid for item in plugin_choice.ranges):
+        return None
+    by_number = {item.target.number: item for item in plugin_choice.ranges} if allow_ranges else {}
+    seen: set[tuple[str, str]] = set()
+    for number, (plugin_key, params) in enumerate(requests, start=1):
+        active = by_number.get(number)
+        if active is not None:
+            for value in active.validation.values:
+                seen.add((plugin_key, storage_mgr.canonical_json({**params, active.target.param: value})))
+            continue
+        info = registry.get(plugin_key)
+        if allow_ranges and info is not None:
+            ranged_param = next((name for name, val in params.items() if engine.is_range(val)), None)
+            if ranged_param is not None:
+                validation = ui.validate_plugin_range(info, ranged_param, str(params[ranged_param]))
+                if not validation.valid:
+                    return None
+                for value in validation.values:
+                    seen.add((plugin_key, storage_mgr.canonical_json({**params, ranged_param: value})))
+                continue
+        seen.add((plugin_key, storage_mgr.canonical_json(dict(params))))
+    return len(seen)
+
+
+def _count_attack_variants(
+    cascades: Sequence[ui.AttackCascade],
+    attack_choice: ui.AttackChoice,
+    allow_ranges: bool,
+) -> int | None:
+    if allow_ranges and any(not item.validation.valid for item in attack_choice.ranges):
+        return None
+    try:
+        expanded = engine.resolve_cascades(cascades)
+    except (KeyError, ValueError):
+        return None
+    return len(expanded) + 1
+
+
+def _format_study_size(size: StudySize) -> str:
+    images_text = _polish_count(size.images, "obraz", "obrazy", "obrazów")
+    plugins_text = _polish_count(size.plugin_variants, "wariant algorytmu", "warianty algorytmów", "wariantów algorytmów")
+    attacks_text = _polish_count(size.attack_variants, "wariant ataku", "warianty ataków", "wariantów ataków")
+    rows_text = _polish_count(size.rows, "wiersz", "wiersze", "wierszy")
+    return (
+        f"Rozmiar badania: {images_text} × {plugins_text} × {attacks_text} "
+        f"({size.attack_variants - 1} + {metrics.NO_ATTACK}) = {rows_text} {storage_mgr.RESULTS_NAME}."
+    )
+
+
+def _polish_count(count: int, singular: str, paucal: str, plural: str) -> str:
+    if count == 1:
+        noun = singular
+    elif 10 <= count % 100 <= 20:
+        noun = plural
+    elif count % 10 in (2, 3, 4):
+        noun = paucal
+    else:
+        noun = plural
+    return f"{ui.format_value(count)} {noun}"
+
+
+def _attack_sweep_missing(attack_choice: ui.AttackChoice) -> list[str]:
+    """Wymagania planu przebiegu parametru ataku: co najmniej jeden zakres ataku jednoetapowego ≥ ``MIN_SWEEP_VALUES``.
 
     Kafelek przebiegu (``report_mgr.detect_scenarios``) powstaje dla ataku pojedynczego, którego
     parametr ma co najmniej ``report_mgr.MIN_SWEEP_VALUES`` wartości przy stałych pozostałych
-    parametrach; zakres na kroku kaskady albo krótszy zakres dałby badanie bez kafelka przebiegu.
+    parametrach; kaskady wielokrokowe nie udostępniają przełącznika zakresu w GUI.
     """
+    if not ui.attack_range_targets(attack_choice.entries):
+        return ["ataku jednoetapowego z parametrem siły („Dodaj atak”)"]
     if not attack_choice.range_enabled:
-        return ["zakresu parametru ataku („Zakres parametru ataku” pod listą ataków)"]
-    target = attack_choice.range_target
-    if target is None:
-        return []
-    if len(attack_choice.cascades[target.cascade]) > 1:
-        return [
-            f"zakresu parametru ataku pojedynczego (pozycja {target.cascade + 1} listy ataków to kaskada – przebieg "
-            "parametru obejmuje wyłącznie ataki jednoetapowe)"
-        ]
-    values = (value for cascade in attacks for _, params in cascade for value in params.values())
-    return _sweep_count_missing("parametru ataku", values)
+        return ["zakresu parametru ataku („Zakres parametru” w kafelku ataku jednoetapowego)"]
+    missing: list[str] = []
+    for active in attack_choice.ranges:
+        if not active.validation.valid:
+            continue
+        if active.validation.count < report_mgr.MIN_SWEEP_VALUES:
+            missing.append(
+                f"zakresu {active.target.label} z co najmniej {report_mgr.MIN_SWEEP_VALUES} wartościami "
+                f"(start..stop..step; obecnie {active.validation.count}, limit {engine.MAX_RANGE_VALUES})"
+            )
+    return missing
 
 
 def _plugin_sweep_missing(
@@ -291,10 +651,17 @@ def _plugin_sweep_missing(
         return ["parametru zakresu algorytmu (lista algorytmów nie ma parametru liczbowego z granicami)"]
     if not plugin_choice.range_enabled:
         return ["zakresu parametru algorytmu („Zakres parametru” w kafelku algorytmu)"]
+    invalid_keys = {item.target.key for item in plugin_choice.ranges if not item.validation.valid}
+    by_key = {item.target.key: item for item in plugin_choice.ranges}
     missing: list[str] = []
     for target in plugin_choice.range_targets:
-        params = plugins[target.number - 1][1] if target.number <= len(plugins) else {}
-        count = ui.range_value_count(params.get(target.param))
+        if target.key in invalid_keys:
+            continue
+        if target.key in by_key:
+            count = by_key[target.key].validation.count
+        else:
+            params = plugins[target.number - 1][1] if target.number <= len(plugins) else {}
+            count = ui.range_value_count(params.get(target.param))
         if count < report_mgr.MIN_SWEEP_VALUES:
             missing.append(
                 f"zakresu {target.label} z co najmniej {report_mgr.MIN_SWEEP_VALUES} wartościami "
@@ -303,19 +670,8 @@ def _plugin_sweep_missing(
     return missing
 
 
-def _sweep_count_missing(domain: str, values: Iterable[Any]) -> list[str]:
-    """Zakres konfiguracji wspólnej (jedyna wartość ``start..stop..step``) krótszy niż ``MIN_SWEEP_VALUES``."""
-    count = max((ui.range_value_count(value) for value in values), default=0)
-    if count >= report_mgr.MIN_SWEEP_VALUES:
-        return []
-    return [
-        f"zakresu {domain} z co najmniej {report_mgr.MIN_SWEEP_VALUES} wartościami (start..stop..step; "
-        f"obecnie {count}, limit {engine.MAX_RANGE_VALUES})"
-    ]
-
-
 def _cli_command(plan: str, source: Path, config: ui.SharedConfiguration, with_attacks: bool) -> str:
-    """Komenda CLI uruchamiająca ten sam plan (``02_ARCHITECTURE.md`` §4): ``run``, ``benchmark`` (z ``--fpr``) albo ``fpr``.
+    """Komenda CLI uruchamiająca ten sam plan: ``run``, ``benchmark`` (z ``--fpr``) albo ``fpr``.
 
     Zakresy ``start..stop..step`` trafiają do opcji ``--plugin`` i ``--attack`` w tej samej składni,
     a profil i ładunek są podane jawnie, bo domyślny ładunek CLI ``benchmark`` i ``fpr`` (``random``)
@@ -356,7 +712,7 @@ def _run(request: AnalysisRequest) -> None:
 
 
 def _run_single(image: Path, config: ui.SharedConfiguration) -> None:
-    with ui.input_errors(), st.spinner("Potok embed → attack → extract…"):
+    with ui.input_errors(), st.spinner("Potok embed → attack → extract → obliczanie metryk…"):
         report = engine.run(
             image,
             config.plugins,
@@ -371,7 +727,7 @@ def _run_single(image: Path, config: ui.SharedConfiguration) -> None:
 
 
 def _run_benchmark(folder: Path, config: ui.SharedConfiguration, fpr: bool) -> None:
-    with ui.input_errors(), ui.progress_bar() as on_progress:
+    with ui.input_errors(), ui.pipeline_progress() as (on_progress, on_evaluate_progress):
         report = engine.benchmark(
             folder,
             config.plugins,
@@ -382,6 +738,7 @@ def _run_benchmark(folder: Path, config: ui.SharedConfiguration, fpr: bool) -> N
             seed=config.payload.seed,
             on_progress=on_progress,
             fpr=fpr,
+            on_evaluate_progress=on_evaluate_progress,
         )
         fpr_text = f" i {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME}" if fpr else ""
         st.success(
@@ -444,7 +801,7 @@ def _empty_grid_text() -> str:
 
 
 def _shared_scale_max(maps: Iterable[np.ndarray | None]) -> int | None:
-    """Wspólny górny kraniec skali map osadzenia w siatce (gui.md §7.5); ``None`` bez zmian w obrazie."""
+    """Wspólny górny kraniec skali map osadzenia w siatce; ``None`` bez zmian w obrazie."""
     peaks = [int(difference.max()) for difference in maps if difference is not None]
     return max(peaks, default=0) or None
 

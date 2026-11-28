@@ -1,6 +1,6 @@
 """Zamknięta lista deterministycznych ataków na obraz 512x512 (8 klasycznych i rodzina DL) oraz ich kaskada.
 
-Specyfikacja: ``01_PROJECT_ASSUMPTIONS.md`` §4.3. Każdy atak to funkcja
+Każdy atak to funkcja
 ``ndarray -> ndarray`` działająca w RAM: przyjmuje obraz ``uint8`` o kształcie
 ``(512, 512)`` lub ``(512, 512, 3)`` (RGB) i zwraca obraz o tym samym kształcie
 i typie. Ataki losowe są deterministyczne dzięki jawnemu parametrowi ``seed``.
@@ -64,7 +64,7 @@ CLASSICAL_ATTACKS: tuple[str, ...] = (
     "scaling",
     "cropping",
 )
-"""8 ataków klasycznych – domyślny zestaw startowy niewymagający ``torch`` (``01_PROJECT_ASSUMPTIONS.md`` §4.3)."""
+"""8 ataków klasycznych – domyślny zestaw startowy niewymagający ``torch``."""
 
 PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType(
     {
@@ -85,9 +85,10 @@ PARAM_RANGES: Mapping[str, Mapping[str, tuple[float, float]]] = MappingProxyType
             }
         ),
         "dl_regen": MappingProxyType({"quality": (1, 8)}),
+        "dl_adv": MappingProxyType({"epsilon": (0.0, 8.0)}),
     }
 )
-"""Domknięte zakresy ``(min, max)`` wszystkich parametrów liczbowych ataków z ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
+"""Domknięte zakresy ``(min, max)`` wszystkich parametrów liczbowych ataków."""
 
 PARAM_INFO: Mapping[str, Mapping[str, ParamInfo]] = MappingProxyType(
     {
@@ -187,9 +188,17 @@ PARAM_INFO: Mapping[str, Mapping[str, ParamInfo]] = MappingProxyType(
                 ),
             }
         ),
+        "dl_adv": MappingProxyType(
+            {
+                "epsilon": ParamInfo(
+                    "Budżet perturbacji ε [poziomy jasności]",
+                    "Największa zmiana luminancji piksela (norma L∞) wnoszona przez generator; 0 pozostawia obraz bez zmian, 8 to górna granica treningu.",
+                ),
+            }
+        ),
     }
 )
-"""Etykieta i opis każdego parametru każdego ataku – jedyne źródło: ``01_PROJECT_ASSUMPTIONS.md`` §4.3."""
+"""Etykieta i opis każdego parametru każdego ataku – jedyne źródło dla GUI, CLI i raportu PDF."""
 
 
 def _validated_attack(function: Callable[..., np.ndarray]) -> Callable[..., np.ndarray]:
@@ -323,6 +332,22 @@ def dl_regen(image: np.ndarray, quality: int = 3) -> np.ndarray:
     return dl_attacks.regenerate(image, quality)
 
 
+@_validated_attack
+def dl_adv(image: np.ndarray, epsilon: float = 4.0) -> np.ndarray:
+    """Atak adwersarialny DL: perturbacja luminancji wyuczonego generatora z budżetem L∞ ``epsilon``.
+
+    ``epsilon`` (0–8 poziomów jasności, zakres treningu) ogranicza zmianę Y każdego piksela;
+    na obrazie RGB ta sama perturbacja trafia do R, G i B (``core.dl_attacks.perturb_luminance``).
+
+    Raises:
+        FileNotFoundError: Brak wag ``core/checkpoints/dl_adv_generator.pt``.
+        ValueError: Suma SHA-256 lub metadane wag niezgodne z generatorem z ``core.dl_attacks``.
+    """
+    from core import dl_attacks
+
+    return dl_attacks.perturb_luminance(image, epsilon)
+
+
 ATTACKS: Mapping[str, AttackSpec] = MappingProxyType(
     {
         "jpeg": AttackSpec(jpeg, MappingProxyType({"quality": 75})),
@@ -339,12 +364,13 @@ ATTACKS: Mapping[str, AttackSpec] = MappingProxyType(
             ),
         ),
         "dl_regen": AttackSpec(dl_regen, MappingProxyType({"quality": 3})),
+        "dl_adv": AttackSpec(dl_adv, MappingProxyType({"epsilon": 4.0})),
     }
 )
 
 
 def attack_names() -> list[str]:
-    """Nazwy wszystkich ataków w kolejności tabeli z ``01_PROJECT_ASSUMPTIONS.md`` §4.3 (ataki DL po klasycznych)."""
+    """Nazwy wszystkich ataków: najpierw 8 klasycznych, po nich ataki DL."""
     return list(ATTACKS)
 
 

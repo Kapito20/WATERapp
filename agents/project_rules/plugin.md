@@ -2,7 +2,7 @@
 
 Dokument opisuje, jak przenieść algorytm znakowania wodnego opisany w literaturze do wtyczki WATERapp, którą silnik wykrywa i uruchamia bez żadnej zmiany w `core/`, `cli/` ani `gui/`.
 
-Zakres bazowy projektu to rodziny LSB, DCT, DWT, DWT-DCT i DWT-SVD z profilami A i B. Profil C to Dodatek D1, a rodzina DL (HiDDeN) to Dodatek D3 (`aplikacja.md` §2); reguły tych dodatków obowiązują dopiero po ich zleceniu przez użytkownika.
+Zakres bazowy projektu to rodziny LSB, DCT, DWT, DWT-DCT i DWT-SVD z profilami A i B, a rodzina DL (HiDDeN) to Dodatek D3 (`aplikacja.md` §2). Dodatek D1 (podpis tekstowy SHA3, tryb ładunku `signature`) korzysta z nośnika profilu A lub B i nie wymaga zmian we wtyczkach.
 
 * **`projekt.md`** – szablon kodu pliku wtyczki (sekcje A–C, walidacja, docstringi). Obowiązuje zawsze.
 * **`plugin.md` (ten plik)** – kontrakt plug and play, metodologia przenoszenia algorytmu z artykułu, reguły dla rodzin: **DCT, DWT, DWT-DCT, DWT-SVD, DL (HiDDeN)** oraz instrukcja autora wtyczki wczytywanej z pliku (§7).
@@ -95,7 +95,7 @@ Klucze wymagane: `name`, `summary`, `source`, `domain`, `supported_colorspaces`,
 | `source` | Słownik źródła naukowego – te same dane co linia „Źródło naukowe” docstringu modułu: `title` (tytuł pracy), `authors` (lista `"Inicjały Nazwisko"`, np. `"C.-C. Lai"`; inicjały zakończone kropką), `year` (`int`), `venue` (czasopismo lub konferencja z tomem i stronami), `identifier` (`DOI …`, `arXiv:…` albo `ISBN …`), opcjonalnie `note` (np. pochodzenie wag sieci). |
 | `domain` | Jedna z wartości: `Spatial`, `DCT`, `DWT`, `DWT-DCT`, `DWT-SVD`, `DL`. |
 | `supported_colorspaces` | Pierwszy element decyduje o pomoście: `"Grayscale"` → wtyczka dostaje kanał Y, `"RGB"` → pełny obraz. |
-| `supported_profiles` | Niepusta lista nazw z `payload_mgr.PROFILES` (`Profile_A`, `Profile_B`; `Profile_C` po Dodatku D1). Deklaruj profil tylko wtedy, gdy jego długość mieści się w `max_capacity_bits` (A = 1024, B = 4096, C = 32 768). |
+| `supported_profiles` | Niepusta lista nazw z `payload_mgr.PROFILES` (`Profile_A`, `Profile_B`). Deklaruj profil tylko wtedy, gdy jego długość mieści się w `max_capacity_bits` (A = 1024, B = 4096). |
 | `max_capacity_bits` | Pojemność przy domyślnych `params` dla obrazu 512x512, policzona według sekcji 4. |
 | `is_blind` | `False` wyłącznie, gdy reguła ekstrakcji z artykułu wymaga oryginału (sekcja 1.4). |
 | `requires_gpu` | `True` wyłącznie, gdy wtyczka nie działa na CPU; metody klasyczne `False`. |
@@ -114,7 +114,7 @@ Klucze wymagane: `name`, `summary`, `source`, `domain`, `supported_colorspaces`,
 | `choices` | `str` | Dozwolone wartości: lista; `bool` przyjmuje `True` / `False` bez dodatkowych kluczy. |
 | `tunable` | tak | `True` – parametr sterowalny: GUI generuje dla niego kontrolkę w kafelku wtyczki. `False` – parametr stały: GUI przekazuje `default` i pokazuje go jako stały. Flaga dotyczy wyłącznie GUI; silnik, CLI i `test.py --param` przyjmują nadpisanie każdego parametru (odtwarzalność zapisanych sesji). |
 | `symbol` | nie | Oznaczenie z artykułu (np. `"Q"`, `"L"`, `"α"`, `"Δ"`); etykieta kontrolki ma postać `symbol (nazwa)`, bez symbolu – sama nazwa. |
-| `description` | tak | Jedno zdanie: rola w równaniu lub rysunku artykułu i kierunek wpływu na zniekształcenie lub odporność. |
+| `description` | tak | Jedno zdanie: rola w równaniu lub rysunku artykułu i kierunek wpływu na zniekształcenie lub odporność. Tekst widać w GUI i PDF, więc bez znaku `§` – sekcję artykułu podaj jako „rozdz. n” (`gui.md` §10). |
 
 **Dobór parametrów sterowalnych (`tunable`)** zależy od algorytmu i wynika z artykułu: sterowalne są parametry, których wpływ na kompromis niewidoczność–odporność–pojemność artykuł bada lub podaje w równaniach i wykresach (siła, krok kwantyzacji, poziom dekompozycji, liczba nośników, a także wariant trybu ekstrakcji porównywany w publikacji – np. `extraction_levels` w DWT według Kundur i Hatzinakos, 1998, rys. 3). Stałe są klucz (`seed`), wybór falki/położenia siatki bazowej, zabezpieczenia numeryczne i parametry techniczne środowiska (plik wag, urządzenie). Przykład – DWT (`dwt_plugin.py`, Q, L i tryb ekstrakcji):
 
@@ -180,15 +180,15 @@ GUI pokazuje dla DWT kontrolki `L (level)`, `Q (q)` oraz `extraction_levels`, a 
 ### 4.1. Tabela pojemności (obraz 512x512, domyślne konfiguracje)
 | Rodzina | Jednostka nośna | Liczba jednostek | Bity / jednostkę | Pojemność | Profile |
 |---|---|---|---|---|---|
-| DCT | blok 8x8 kanału Y | 64 × 64 = 4096 | 1 / 8 | 4096 / 32 768 | A, B / A, B, C |
-| DWT (L1) | współczynnik lub blok 2x2 podpasma 256x256 | 65 536 / 16 384 | 1 | 65 536 / 16 384 | A, B, C / A, B |
+| DCT | blok 8x8 kanału Y | 64 × 64 = 4096 | 1 | 4096 | A, B |
+| DWT (L1) | współczynnik lub blok 2x2 podpasma 256x256 | 65 536 / 16 384 | 1 | 65 536 / 16 384 | A, B |
 | DWT (L2) | współczynnik podpasma 128x128 | 16 384 | 1 | 16 384 | A, B |
 | DWT (L3) | współczynnik podpasma 64x64 | 4096 | 1 | 4096 | A, B |
 | DWT-DCT | blok 8x8 podpasma L1 | 32 × 32 = 1024 | 1 / 4 | 1024 / 4096 | A / A, B |
 | DWT-SVD | blok 4x4 podpasma LL L1 | 64 × 64 = 4096 | 1 | 4096 | A, B |
 | DL HiDDeN-64 (Dodatek D3) | kafel 128x128 RGB | 4 × 4 = 16 | 64 | 1024 | A |
 
-Tabela podaje typowe konfiguracje. Profil C w kolumnie „Profile” dotyczy wyłącznie Dodatku D1. Wtyczka liczy własną pojemność z rzeczywistych `params` i zapisuje ją w `max_capacity_bits`.
+Tabela podaje typowe konfiguracje. Wtyczka liczy własną pojemność z rzeczywistych `params` i zapisuje ją w `max_capacity_bits`.
 
 ### 4.2. DCT (blokowe 8x8)
 * **Potok:** Y → `float64` → siatka 64 × 64 bloków 8x8 → `cv2.dct(block.astype(np.float32))` → modyfikacja współczynników → `cv2.idct` → złożenie → `clip/round/uint8`.
@@ -198,7 +198,6 @@ Tabela podaje typowe konfiguracje. Profil C w kolumnie „Profile” dotyczy wy�
   * *QIM / Dither Modulation:* `C' = Δ · round((C − d_b) / Δ) + d_b`, gdzie `d_0 = −Δ/4`, `d_1 = +Δ/4`; ekstrakcja przez najbliższą kratę. `Δ` jest parametrem siły.
   * *Rozpraszanie widma (PN):* dodanie `α · PN_b` do współczynników; ekstrakcja przez znak korelacji z sekwencją PN z `seed`.
 * **Rozróżnienie wariantów DCT (kruchy RDH vs odporny średniopasmowy – cel 12):** bazowa wtyczka `dct_plugin.py` (Chang i in., 2007) realizuje odwracalne ukrywanie danych (RDH) na parach wysokoczęstotliwościowych i z natury jest krucha wobec JPEG i szumu. Odporna metoda średniopasmowa DCT (np. porównanie par współczynników / DCT-QIM) lub lepiej dopasowany algorytm z literatury (cel 12, `audyt_poprawki.md` §12) powstaje jako niezależny plik `<rodzina>_<algorytm>_plugin.py` (np. `dct_pairs_plugin.py`, `dct_qim_plugin.py` – nazwa identyfikuje algorytm, nie autora) wyłącznie na podstawie niniejszego dokumentu i `projekt.md`.
-* **Profil C (Dodatek D1):** 8 współczynników na blok (8 bitów), co wymaga jawnej listy 8 pozycji w `params`.
 
 ### 4.3. DWT (falkowe)
 * **Potok:** `coeffs = pywt.wavedec2(Y, wavelet, level=L, mode="periodization")` → modyfikacja wybranego podpasma → `pywt.waverec2(coeffs, wavelet, mode="periodization")`.

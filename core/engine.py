@@ -1,21 +1,20 @@
 """Silnik potoku: wykrywanie wtyczek, etapy ``embed``, ``attack``, ``extract``, ``evaluate`` i funkcje na pliku własnym.
 
-Specyfikacja: ``02_ARCHITECTURE.md`` §2–3, kontrakt wtyczek: ``plugin.md`` §1.
 Każdy etap czyta cały katalog etapu poprzedniego w ``workspace/current/`` i zapisuje
 wynik do własnego katalogu; ``run()`` i ``benchmark()`` są wyłącznie złożeniem tych
 etapów, a nowa analiza zaczyna się od przeniesienia ``current/`` do ``previous/``.
 ``attack_file()`` i ``extract_file()`` przetwarzają plik własny bez zmiany sesji.
-``evaluate_fpr()`` (opcjonalny plan analizy FPR, cel 9) odczytuje znak z nieznakowanych obrazów
+``evaluate_fpr()`` (opcjonalny plan analizy FPR) odczytuje znak z nieznakowanych obrazów
 ``0_cover/`` i zapisuje ``fpr_results.csv`` obok niezmienionego ``results.csv``; ``benchmark(fpr=True)``
 wykonuje ten plan na nośnikach benchmarku, co daje zestawienie ``TPR@FPR``.
 Wtyczki użytkownika z ``workspace/plugins/`` są wykrywane obok wtyczek bazowych z ``plugins/``;
-``install_plugin()`` przyjmuje plik dopiero po zaliczeniu ``test_plugin.py`` (``plugin.md`` §7).
+``install_plugin()`` przyjmuje plik dopiero po zaliczeniu ``test_plugin.py``.
 Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
 ``workspace/logs/app_errors.jsonl``, a etap przechodzi do następnej kombinacji.
 Błędne dane wejściowe (nieznana wtyczka, parametr, atak, profil) zgłaszają wyjątek
 przed rozpoczęciem pracy.
 
-Poza układem z §3 manifest przechowuje klucz ``timings`` z czasami ``embed()``
+Poza układem sesji manifest przechowuje klucz ``timings`` z czasami ``embed()``
 i ``extract()`` każdej kombinacji, bo etapy są osobnymi wywołaniami (osobnymi
 komendami CLI), a kolumny czasów wypełnia dopiero ``evaluate()``.
 """
@@ -127,9 +126,9 @@ PathLike = str | Path
 class PluginInfo:
     """Wykryta wtyczka: klucz (nazwa pliku bez ``_plugin.py``), ścieżka, ``PLUGIN_CONFIG`` i klasa.
 
-    ``user`` – wtyczka użytkownika z ``workspace/plugins/`` (``plugin.md`` §7), a nie bazowa z ``plugins/``.
+    ``user`` – wtyczka użytkownika z ``workspace/plugins/``, a nie bazowa z ``plugins/``.
     ``display_name`` – etykieta do wyświetlenia w GUI, CLI i raportach: ``PLUGIN_CONFIG["name"]``,
-    a przy kolizji nazwy u wtyczki użytkownika rozróżniona kluczem ``<name> (<klucz>)`` (``plugin.md`` §1.3, §7).
+    a przy kolizji nazwy u wtyczki użytkownika rozróżniona kluczem ``<name> (<klucz>)``.
     """
 
     key: str
@@ -145,7 +144,7 @@ class PluginInfo:
 
     @property
     def description(self) -> str:
-        """Fraza opisu działania ``PLUGIN_CONFIG["summary"]`` (``plugin.md`` §1.3)."""
+        """Fraza opisu działania ``PLUGIN_CONFIG["summary"]``."""
         return str(self.config["summary"])
 
     @property
@@ -165,7 +164,7 @@ class PluginInfo:
 
     @property
     def tunable_params(self) -> tuple[str, ...]:
-        """Nazwy parametrów sterowalnych w GUI (``"tunable": True``) w kolejności deklaracji (``plugin.md`` §1.3).
+        """Nazwy parametrów sterowalnych w GUI (``"tunable": True``) w kolejności deklaracji.
 
         Flaga dotyczy wyłącznie kontrolek GUI: ``resolve_plugin_params`` przyjmuje nadpisanie każdego parametru.
         """
@@ -235,7 +234,7 @@ class PluginInstallReport:
 
 @dataclass(frozen=True)
 class PayloadSpec:
-    """Źródło bitów ładunku (``01_PROJECT_ASSUMPTIONS.md`` §3.2)."""
+    """Źródło bitów ładunku."""
 
     mode: str
     seed: int | None = None
@@ -386,7 +385,7 @@ def discover_plugins(workspace: Path = WORKSPACE_DIR) -> dict[str, PluginInfo]:
     """Wykrywa wtyczki bazowe ``plugins/<podkatalog>/*_plugin.py`` i wtyczki użytkownika ``workspace/plugins/*_plugin.py``.
 
     Wtyczka, której nie da się zaimportować lub której ``PLUGIN_CONFIG`` jest niekompletny,
-    jest pomijana, a błąd trafia do ``app_errors.jsonl`` (``plugin.md`` §1.1). Powtórzony klucz
+    jest pomijana, a błąd trafia do ``app_errors.jsonl``. Powtórzony klucz
     też: zostaje pierwszy plik w kolejności rejestru (wtyczki bazowe przed wtyczkami użytkownika).
 
     Returns:
@@ -434,12 +433,12 @@ def builtin_plugin_keys() -> list[str]:
 
 
 def format_disambiguated_name(name: str, key: str) -> str:
-    """Etykieta wtyczki o powtórzonej nazwie ``PLUGIN_CONFIG["name"]`` (``plugin.md`` §1.3, §7)."""
+    """Etykieta wtyczki o powtórzonej nazwie ``PLUGIN_CONFIG["name"]``."""
     return f"{name} ({key})"
 
 
 def resolve_install_key(key: str, workspace: Path = WORKSPACE_DIR) -> str:
-    """Docelowy klucz wtyczki użytkownika w ``workspace/plugins/`` (``plugin.md`` §7).
+    """Docelowy klucz wtyczki użytkownika w ``workspace/plugins/``.
 
     Klucz wolny lub należący już do wtyczki użytkownika pozostaje bez zmian (nowa wtyczka albo
     aktualizacja). Konflikt z kluczem wtyczki bazowej jest rozwiązywany pierwszym wolnym sufiksem
@@ -459,7 +458,7 @@ def _resolve_display_names(discovered: Mapping[str, PluginInfo]) -> dict[str, Pl
 
     Wtyczki bazowe zachowują czystą nazwę z konfiguracji; wtyczki użytkownika dzielące nazwę
     z inną wtyczką rejestru dostają rozróżnik `` (<klucz>)``, gwarantujący unikalność etykiet
-    w GUI, CLI i raportach (``plugin.md`` §1.3, §7).
+    w GUI, CLI i raportach.
     """
     counts: dict[str, int] = {}
     for info in discovered.values():
@@ -479,7 +478,7 @@ def _resolve_display_names(discovered: Mapping[str, PluginInfo]) -> dict[str, Pl
 
 
 def is_builtin_plugin(path: PathLike) -> bool:
-    """Czy plik leży bezpośrednio w ``plugins/<podkatalog>/`` (wtyczka bazowa, ``plugin.md`` §1.1)."""
+    """Czy plik leży bezpośrednio w ``plugins/<podkatalog>/`` (wtyczka bazowa)."""
     return Path(path).resolve().parent.parent == PLUGINS_DIR.resolve()
 
 
@@ -512,8 +511,7 @@ def install_plugin(source: PathLike, workspace: Path = WORKSPACE_DIR) -> PluginI
     Testy biegną w osobnym procesie z limitem ``PLUGIN_TEST_TIMEOUT_S``, więc zawieszona lub
     przerwana wtyczka nie blokuje GUI ani CLI. Plik o kluczu wtyczki użytkownika już wczytanej
     zastępuje ją (aktualizacja); konflikt z kluczem wtyczki bazowej jest rozwiązywany przy imporcie
-    sufiksem ``_2``, ``_3``, … bez zmiany pliku źródłowego; wtyczka niezaliczona nie jest zapisywana
-    (``plugin.md`` §7).
+    sufiksem ``_2``, ``_3``, … bez zmiany pliku źródłowego; wtyczka niezaliczona nie jest zapisywana.
 
     Raises:
         FileNotFoundError: Plik nie istnieje.
@@ -602,7 +600,7 @@ def resolve_plugins(
 
 
 def parse_attack_spec(text: str) -> list[attack_mgr.AttackStep]:
-    """Parsuje składnię ``jpeg:quality=50+gaussian_noise:sigma=5`` (``02_ARCHITECTURE.md`` §2).
+    """Parsuje składnię ``jpeg:quality=50+gaussian_noise:sigma=5``.
 
     Kolejne parametry kroku oddziela przecinek (``rotation:angle=10,oracle_resync=true``).
     ``none`` oznacza brak ataku i daje pustą kaskadę.
@@ -616,7 +614,7 @@ def parse_attack_spec(text: str) -> list[attack_mgr.AttackStep]:
 
 
 def parse_plugin_spec(text: str) -> tuple[str, dict[str, str]]:
-    """Parsuje składnię ``--plugin`` (``02_ARCHITECTURE.md`` §2): ``dct`` albo ``dct:quant_scale=1.0,seed=7``.
+    """Parsuje składnię ``--plugin``: ``dct`` albo ``dct:quant_scale=1.0,seed=7``.
 
     Separatorem jest ostatni dwukropek, po którym występuje ``=``, więc ścieżka z literą dysku
     (``D:/…/dct_plugin.py``) nie jest mylona z listą parametrów. Wartości pozostają tekstem
@@ -681,7 +679,7 @@ def resolve_cascades(attacks: Sequence[AttackRequest]) -> list[attack_mgr.Cascad
 
 
 def range_values(text: str, value_type: type[int] | type[float]) -> list[int] | list[float]:
-    """Rozwija zakres ``start..stop..step`` (``02_ARCHITECTURE.md`` §2) do listy wartości.
+    """Rozwija zakres ``start..stop..step`` do listy wartości.
 
     Wartości ``start + k·step`` nie przekraczają ``stop`` (``stop`` włącznie, gdy osiągalny).
     Dla ``int`` wszystkie trzy liczby muszą być całkowite; dla ``float`` wartości mają
@@ -765,7 +763,7 @@ def embed(
 ) -> StageReport:
     """Etap ``embed``: nowa analiza, ``0_cover/``, ``1_embedded/`` i nowy ``manifest.json``.
 
-    Przenosi bieżącą sesję do ``previous/`` (``02_ARCHITECTURE.md`` §3, reguła 1), sprowadza
+    Przenosi bieżącą sesję do ``previous/``, sprowadza
     każdy obraz do nośnika RGB 512x512 i osadza ładunek każdą wtyczką z listy algorytmów jako
     niezależną gałąź tego samego nośnika (wtyczki ``"Grayscale"`` dostają kanał Y).
 
@@ -915,12 +913,21 @@ def attack_file(
     return report
 
 
-def extract(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | None = None) -> StageReport:
+def extract(
+    workspace: Path = WORKSPACE_DIR,
+    on_progress: ProgressCallback | None = None,
+    on_evaluate_progress: ProgressCallback | None = None,
+) -> StageReport:
     """Etap ``extract``: wszystkie pliki ``1_embedded/`` (jako ``none``) i ``2_attacked/`` → ``3_extracted/``.
 
     Wtyczkę, ``params`` i profil bierze z ``manifest.json``, obraz referencyjny wtyczek
     nieślepych z ``0_cover/``. Odzyskane bity zapisuje jako logo PNG, a na końcu wywołuje
     ``evaluate()``. Ekstrakcję ze wskazanego pliku spoza sesji wykonuje ``extract_file()``.
+
+    Args:
+        workspace: Katalog ``workspace/``.
+        on_progress: Funkcja ``(done, total)`` wywoływana po każdej ekstrakcji.
+        on_evaluate_progress: Opcjonalna funkcja ``(done, total)`` dla etapu ``evaluate()`` (obliczanie metryk).
 
     Raises:
         FileNotFoundError: Brak manifestu sesji.
@@ -964,13 +971,13 @@ def extract(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | Non
     _mark_stage_done(manifest, STAGE_EXTRACT)
     storage_mgr.write_manifest(manifest, workspace)
 
-    evaluation = evaluate(workspace)
+    evaluation = evaluate(workspace, on_progress=on_evaluate_progress)
     report.errors.extend(evaluation.errors)
     report.results = evaluation.results
     return report
 
 
-def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
+def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | None = None) -> StageReport:
     """Etap ``evaluate``: wiersze ``results.csv`` dla każdego pliku ``3_extracted/`` z manifestu.
 
     Nadpisuje ``results.csv``. PSNR i SSIM porównują ``0_cover/`` z ``1_embedded/`` (RGB),
@@ -978,7 +985,11 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
     końcowy, dla ``none`` ``NaN``), BER i NCC – ładunek odniesienia z bitami odzyskanego logo
     na ``capacity_bits`` bitach (długość profilu ograniczona ``effective_capacity_bits()`` instancji wtyczki).
     ``passed`` wiersza z atakiem wymaga zaliczenia wiersza ``none`` tej samej gałęzi obraz × wtyczka
-    × ``params`` (``03_TOOLS_AND_ENV.md`` §3.2); gałąź bez wiersza ``none`` nie zalicza żadnego ataku.
+    × ``params``; gałąź bez wiersza ``none`` nie zalicza żadnego ataku.
+
+    Args:
+        workspace: Katalog ``workspace/``.
+        on_progress: Opcjonalna funkcja ``(done, total)`` wywoływana na starcie ``(0, total)`` i po każdym wierszu.
 
     Raises:
         FileNotFoundError: Brak manifestu sesji.
@@ -997,10 +1008,15 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
     baseline_passed: dict[str, bool] = {}
     pool = _PluginPool()
     extracted_dir = storage_mgr.stage_dir(EXTRACTED_STAGE, workspace)
-    for combination in _session_combinations(manifest, workspace):
-        extracted_path = extracted_dir / f"{combination.extracted_stem}{storage_mgr.IMAGE_SUFFIX}"
-        if not extracted_path.is_file():
-            continue
+    pending = [
+        (combination, extracted_dir / f"{combination.extracted_stem}{storage_mgr.IMAGE_SUFFIX}")
+        for combination in _session_combinations(manifest, workspace)
+        if (extracted_dir / f"{combination.extracted_stem}{storage_mgr.IMAGE_SUFFIX}").is_file()
+    ]
+    progress = _Progress(len(pending), on_progress)
+    if on_progress is not None:
+        on_progress(0, len(pending))
+    for combination, extracted_path in pending:
         try:
             if combination.embedded_stem not in quality:
                 quality[combination.embedded_stem] = _embedding_quality(combination, workspace)
@@ -1024,6 +1040,7 @@ def evaluate(workspace: Path = WORKSPACE_DIR) -> StageReport:
             rows_written += 1
         except Exception as error:
             _record_error(report, error, combination.context(STAGE_EVALUATE), workspace)
+        progress.step()
 
     _mark_stage_done(manifest, STAGE_EVALUATE)
     storage_mgr.write_manifest(manifest, workspace)
@@ -1068,6 +1085,7 @@ def benchmark(
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
     fpr: bool = False,
+    on_evaluate_progress: ProgressCallback | None = None,
 ) -> PipelineReport:
     """Analiza statystyczna: folder obrazów × lista algorytmów × lista ataków.
 
@@ -1081,6 +1099,7 @@ def benchmark(
             osadzenia, ataki i ekstrakcje wszystkich kombinacji (gałęzie po rozwinięciu zakresów)
             oraz ekstrakcje planu FPR.
         fpr: Czy po ocenie wykonać plan analizy FPR.
+        on_evaluate_progress: Opcjonalna funkcja ``(done, total)`` dla etapu ``evaluate()`` (obliczanie metryk).
     """
     cascade_count = len(resolve_cascades(attacks))
     branch_count = len(resolve_plugins(plugins, payload_mgr.get_profile(profile), workspace))
@@ -1111,6 +1130,7 @@ def benchmark(
         extract(
             workspace=workspace,
             on_progress=_progress_span(on_progress, embed_units + attack_units, extract_units, total),
+            on_evaluate_progress=on_evaluate_progress,
         )
     )
     if fpr:
@@ -1129,9 +1149,9 @@ def evaluate_fpr(
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
 ) -> StageReport:
-    """Plan analizy FPR: nowa analiza na nieznakowanych obrazach (``03_TOOLS_AND_ENV.md`` §3.1).
+    """Plan analizy FPR: nowa analiza na nieznakowanych obrazach.
 
-    Przenosi bieżącą sesję do ``previous/`` (``02_ARCHITECTURE.md`` §3, reguła 1), zapisuje nośniki
+    Przenosi bieżącą sesję do ``previous/``, zapisuje nośniki
     512x512 w ``0_cover/`` i manifest w trybie ``fpr`` (bez osadzania i ataków), a następnie odczytuje
     ładunek każdą wtyczką z listy algorytmów z każdego czystego nośnika i zapisuje ``fpr_results.csv``
     (``results.csv`` nie powstaje). Wtyczka nieślepa dostaje jako obraz referencyjny sąsiedni nośnik

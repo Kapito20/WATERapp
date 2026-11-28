@@ -1,10 +1,10 @@
 """Wspólne komponenty widoków GUI: kafelki, nagłówek, okna Eksploratora, kontrolki, tabele i podglądy.
 
-Wygląd i dobór kontrolek: ``agents/prompts/gui.md`` §3–§6. Moduł zawiera wyłącznie
+Moduł zawiera wyłącznie
 prezentację oraz odczyt plików sesji; obliczenia na obrazach (mapa różnic, binaryzacja
 logo, sprowadzenie do 512x512) i metrykach wykonuje ``core``.
 
-Konfiguracja wspólna (W23, ``gui.md`` §6): Osadzanie, Atak i Lab rysują te same kontrolki
+Konfiguracja wspólna: Osadzanie, Atak i Lab rysują te same kontrolki
 z kluczami ``config-*``. Wartość początkowa trafia do ``st.session_state`` przed
 utworzeniem kontrolki (``_seed``), a ``persist_configuration`` w ``gui/app.py`` utrwala
 zarejestrowane klucze przed każdym przebiegiem strony, bo Streamlit usuwa stan kontrolek,
@@ -31,6 +31,7 @@ import tkinter as tk
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tkinter import filedialog
 from typing import Any
@@ -59,6 +60,8 @@ FOLDER_PREVIEW_IMAGES: int = 4
 FOLDER_PREVIEW_COLUMNS: int = 2
 
 SLIDER_INT_SPAN_MAX: int = 1000
+SLIDER_FLOAT_STEPS_MAX: int = 10_000
+FLOAT_BASE_DIVISOR_EXP: int = 2
 QUEUE_GRID_COLUMNS: int = 3
 ATTACK_GRID_COLUMNS: int = 4
 RANGE_BADGE_COLOR: str = "orange"
@@ -67,6 +70,10 @@ FLOAT_DECIMALS: int = 3
 FLOAT_STEP: float = 10.0**-FLOAT_DECIMALS
 FLOAT_FORMAT: str = f"%.{FLOAT_DECIMALS}f"
 KERNEL_STEP: int = 2
+RANGE_DEFAULT_POINTS: int = 10
+RANGE_PREVIEW_MAX: int = 8
+RANGE_READABILITY_WARNING_MAX: int = 15
+RANGE_MIN_VALID_VALUES: int = 2
 
 LOGO_PREVIEW_SIZE: int = 128
 MARK_DISPLAY_SIZE: int = image_mgr.COVER_SIZE
@@ -74,6 +81,7 @@ DIFFERENCE_COLOR_SCALE: str = "inferno"
 DIFFERENCE_SCALE_TITLE: str = "|Δ| [poziomy jasności]"
 DIFFERENCE_LEVELS: int = 256
 DIFFERENCE_SCALE_BAR_HEIGHT: int = 12
+HEATMAP_COLORSCALE_KEY: str = "view-heatmap-colorscale"
 GRID_COLUMNS: int = 4
 IMAGE_ROW_MAX: int = 6
 
@@ -156,26 +164,34 @@ SOURCE_KIND_HELP: str = "Jeden obraz – nośnik analizy pojedynczej (Lab); fold
 ATTACK_EDITOR_KEY: str = "attack-step-editor"
 ATTACK_EDITOR_GENERATION_KEY: str = "attack-step-editor-generation"
 ATTACK_LIST_SUFFIX: str = "attack-list"
+ATTACK_LIST_NEXT_ID_SUFFIX: str = "attack-list-next-id"
 SHARED_ATTACK_LIST_KEY: str = f"{CONFIG_PREFIX}-{ATTACK_LIST_SUFFIX}"
 DEFAULT_EDITOR_ATTACK: str = attack_mgr.attack_names()[0]
 SEED_PARAM: str = "seed"
-FINE_FLOAT_SPAN_MAX: float = 1.0
-FINE_FLOAT_DECIMALS: int = 2
-COARSE_FLOAT_DECIMALS: int = 1
 CROP_ATTACK: str = "cropping"
 CROP_RESYNC_PARAM: str = "oracle_resync"
 CROP_FRACTION_PARAM: str = "fraction"
+CROP_REGION_MIN_SIZE: int = 1
 CROP_MODE_REGION: str = "Fragment zaznaczony myszą"
 CROP_MODE_FRACTION: str = "Bez obszaru (wariant fraction)"
 CROP_MODES: tuple[str, ...] = (CROP_MODE_REGION, CROP_MODE_FRACTION)
 FULL_REGION: tuple[int, int, int, int] = (0, 0, image_mgr.COVER_SIZE, image_mgr.COVER_SIZE)
 EMPTY_REGION: tuple[int, int, int, int] = (0, 0, 0, 0)
 ATTACK_PREVIEW_CACHE_ENTRIES: int = 64
-RANGE_DEFAULT_INTERVALS: int = 4
 RANGE_BOUNDS: tuple[str, ...] = ("start", "stop", "step")
 RANGE_ENABLED: str = "enabled"
 RANGE_TARGET: str = "target"
 KEY_SEPARATOR: str = "-"
+PROFILE_PREFIX: str = "Profile_"
+VISIBLE_WATERMARK_PATTERN: re.Pattern[str] = re.compile(
+    r"\b(?:widoczn\w*\s+znakowani\w*|znakowani\w*\s+widoczn\w*|visible\s+watermark\w*)",
+    re.IGNORECASE,
+)
+STATEFUL_PLUGIN_PATTERN: re.Pattern[str] = re.compile(
+    r"\b(?:klucz\w*\s+u_w|u_w\s*,\s*v_w|extraction\s+keys?|stanow\w*\s+ekstrakcj\w*)",
+    re.IGNORECASE,
+)
+STATEFUL_PLUGIN_ATTRS: tuple[str, ...] = ("set_extraction_keys", "get_extraction_keys")
 
 YES: str = "tak"
 NO: str = "nie"
@@ -246,7 +262,7 @@ class QueueEntry:
 
 @dataclass(frozen=True)
 class ImageCell:
-    """Komórka wiersza obrazów (``gui.md`` §6): rola kafelka (§2), nazwa roli obrazu (§4) i obraz.
+    """Komórka wiersza obrazów: rola kafelka, nazwa roli obrazu i obraz.
 
     ``image`` to plik, tablica ``uint8`` 512x512 albo ``None`` (brak pliku). ``source`` – treść
     dymku podpisu (dla pliku domyślnie jego ścieżka). ``scale_max`` – górna granica paska
@@ -278,46 +294,92 @@ class ImageCell:
 
 @dataclass(frozen=True)
 class PreviewSource:
-    """Plik, na którym edytor kroku ataku liczy podgląd, i nazwa jego roli (``gui.md`` §4)."""
+    """Plik, na którym edytor kroku ataku liczy podgląd, i nazwa jego roli."""
 
     path: Path
     role: str
 
 
 @dataclass(frozen=True)
+class FloatControlSpec:
+    """Adaptacyjny krok, precyzja i typ kontrolki parametru ``float``."""
+
+    step: float
+    decimals: int
+    use_slider: bool
+
+    @property
+    def format(self) -> str:
+        """Format liczbowy ``st.slider`` / ``st.number_input`` bez artefaktów zmiennoprzecinkowych."""
+        return f"%.{self.decimals}f"
+
+
+@dataclass(frozen=True)
+class AttackEntry:
+    """Pozycja listy ataków i kaskad: stały identyfikator (część kluczy kontrolek, nie pozycja) i lista kroków."""
+
+    cascade_id: int
+    steps: AttackCascade
+
+
+@dataclass(frozen=True)
+class RangeValidation:
+    """Wynik walidacji na żywo zakresu ``start..stop..step``."""
+
+    text: str
+    values: tuple[int | float, ...]
+    error: str | None = None
+
+    @property
+    def valid(self) -> bool:
+        """Czy zakres jest poprawny i gotowy do przekazania silnikowi."""
+        return self.error is None
+
+    @property
+    def count(self) -> int:
+        """Liczba wyliczonych wartości zakresu."""
+        return len(self.values)
+
+
+@dataclass(frozen=True)
 class StepEditorTarget:
-    """Otwarty edytor kroku: lista ataków, pozycja listy (``None`` – nowy atak) i krok (``None`` – nowy krok).
+    """Otwarty edytor kroku: lista ataków, stały identyfikator pozycji (``None`` – nowy atak) i krok (``None`` – nowy krok).
 
     ``generation`` tworzy nowe klucze kontrolek przy każdym otwarciu, więc edytor startuje od wartości kroku.
     """
 
     prefix: str
-    cascade: int | None
+    cascade_id: int | None
     step: int | None
     generation: int
 
 
 @dataclass(frozen=True)
 class RangeTarget:
-    """Parametr liczbowy kroku z listy ataków wybrany do zakresu ``start..stop..step`` (``gui.md`` §6)."""
+    """Parametr siły ataku jednoetapowego wybrany do zakresu ``start..stop..step``.
 
-    cascade: int
-    step: int
+    ``cascade_id`` to stały identyfikator pozycji listy ataków (nie przesuwa się po usunięciu innej pozycji),
+    ``number`` to bieżący numer pozycji na liście (od 1), a ``default`` – bieżąca wartość parametru w kroku.
+    """
+
+    cascade_id: int
+    number: int
     attack: str
     param: str
     low: float
     high: float
     is_int: bool
+    default: int | float | None = None
 
     @property
     def label(self) -> str:
-        """Etykieta pozycji wyboru: pozycja listy, krok kaskady i parametr w składni ``atak.parametr``."""
-        return f"{self.cascade + 1}.{self.step + 1} · {self.attack}.{self.param}"
+        """Etykieta pozycji wyboru: ``#<numer> · <atak>.<parametr>``."""
+        return f"#{self.number} · {self.attack}.{self.param}"
 
     @property
     def key(self) -> str:
-        """Fragment kluczy kontrolek zakresu: nowy wybór parametru daje nowe pola z wartościami domyślnymi."""
-        return f"{self.cascade}-{self.step}-{self.attack}-{self.param}"
+        """Fragment kluczy kontrolek zakresu: stały dla pozycji ``cascade_id`` i parametru."""
+        return f"{self.cascade_id}-{self.attack}-{self.param}"
 
 
 @dataclass(frozen=True)
@@ -332,15 +394,16 @@ class StageLink:
 
 @dataclass(frozen=True)
 class AttackRange:
-    """Zakres parametru ataku ustawiony do analizy: wybrany parametr kroku i tekst ``start..stop..step``."""
+    """Zakres parametru ataku jednoetapowego ustawiony w kafelku: cel, tekst ``start..stop..step`` i wynik walidacji."""
 
     target: RangeTarget
     text: str
+    validation: RangeValidation
 
 
 @dataclass(frozen=True)
 class PluginRangeTarget:
-    """Parametr wpisu listy algorytmów wybrany do zakresu ``start..stop..step`` (``gui.md`` §6).
+    """Parametr wpisu listy algorytmów wybrany do zakresu ``start..stop..step``.
 
     ``number`` to bieżąca pozycja wpisu (``#n``); ``entry_id`` – stały identyfikator wpisu.
     """
@@ -363,11 +426,21 @@ class PluginRangeTarget:
 
 
 @dataclass(frozen=True)
+class PluginRange:
+    """Aktywny zakres parametru wpisu listy algorytmów: cel, tekst ``start..stop..step`` i wynik walidacji."""
+
+    target: PluginRangeTarget
+    text: str
+    validation: RangeValidation
+
+
+@dataclass(frozen=True)
 class PluginChoice:
     """Lista algorytmów konfiguracji wspólnej i aktywne zakresy parametrów w kafelkach wpisów."""
 
     entries: list[QueueEntry]
     range_targets: tuple[PluginRangeTarget, ...] = ()
+    ranges: tuple[PluginRange, ...] = ()
 
     @property
     def range_enabled(self) -> bool:
@@ -377,11 +450,25 @@ class PluginChoice:
 
 @dataclass(frozen=True)
 class AttackChoice:
-    """Lista kaskad konfiguracji wspólnej i opcjonalny zakres parametru ataku."""
+    """Lista kaskad konfiguracji wspólnej i aktywne niezależne zakresy na kafelkach ataków jednoetapowych."""
 
-    cascades: list[AttackCascade]
-    range_enabled: bool
-    range_target: RangeTarget | None
+    entries: list[AttackEntry]
+    ranges: tuple[AttackRange, ...] = ()
+
+    @property
+    def cascades(self) -> list[AttackCascade]:
+        """Kaskady jako listy kroków w kolejności listy ataków."""
+        return [list(entry.steps) for entry in self.entries]
+
+    @property
+    def range_targets(self) -> tuple[RangeTarget, ...]:
+        """Cele wszystkich aktywnych zakresów parametrów ataków."""
+        return tuple(item.target for item in self.ranges)
+
+    @property
+    def range_enabled(self) -> bool:
+        """Czy co najmniej jeden atak jednoetapowy ma włączony zakres parametru."""
+        return bool(self.ranges)
 
 
 @dataclass(frozen=True)
@@ -396,7 +483,7 @@ class PluginSummaryItem:
 
 @dataclass(frozen=True)
 class SharedConfiguration:
-    """Konfiguracja wspólna zakładek (W23) odczytana ze ``st.session_state``: argumenty silnika.
+    """Konfiguracja wspólna zakładek odczytana ze ``st.session_state``: argumenty silnika.
 
     ``plugins`` i ``attacks`` zawierają tekst zakresu ``start..stop..step`` w miejscu wartości
     parametru objętego zakresem (rozwinięcie wykonuje ``core``).
@@ -417,7 +504,7 @@ class SharedConfiguration:
 
 
 def page_header(title: str, description: str) -> DeltaGenerator:
-    """Nagłówek widoku (``gui.md`` §5): tytuł i jedno zdanie roli widoku | rząd przycisków.
+    """Nagłówek widoku: tytuł i jedno zdanie roli widoku | rząd przycisków.
 
     Returns:
         Poziomy kontener prawej kolumny na przyciski nawigacji i eksportu widoku.
@@ -431,11 +518,11 @@ def page_header(title: str, description: str) -> DeltaGenerator:
 
 
 def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
-    """Kafelek ``st.container(border=True)`` z kluczem ``tile-<rola>-<identyfikator>`` (rola z ``gui.md`` §2).
+    """Kafelek ``st.container(border=True)`` z kluczem ``tile-<rola>-<identyfikator>`` (rola z ``gui/theme.css``).
 
     Identyfikator jest sprowadzany do znaków ``[a-z0-9-]``, bo klucz staje się klasą CSS ``st-key-*``.
     ``fill_row`` – kafelek w kolumnie siatki dorównuje wysokością najwyższemu kafelkowi wiersza
-    (``height="stretch"``, ``gui.md`` §6).
+    (``height="stretch"``).
 
     Raises:
         ValueError: Nieznana rola kafelka.
@@ -448,12 +535,12 @@ def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
 
 
 def danger_key(key: str) -> str:
-    """Klucz przycisku usuwania: prefiks ``danger-`` nadaje mu czerwony styl z ``gui/theme.css`` (``gui.md`` §2)."""
+    """Klucz przycisku usuwania: prefiks ``danger-`` nadaje mu czerwony styl z ``gui/theme.css``."""
     return f"{DANGER_KEY_PREFIX}{key}"
 
 
 def panel(label: str, key: str, expanded: bool) -> DeltaGenerator:
-    """Panel zwijany konfiguracji widoku (``gui.md`` §6) ze stanem w ``st.session_state[key]``.
+    """Panel zwijany konfiguracji widoku ze stanem w ``st.session_state[key]``.
 
     ``expanded`` ustawia stan początkowy przy pierwszym wyświetleniu widoku (gdy ``key`` nie ma
     jeszcze w ``st.session_state``). Do ``st.expander`` trafia stałe ``expanded=False``, aby zmiana
@@ -472,24 +559,24 @@ def collapse_panel(key: str) -> None:
 
 
 def source_control(key: str) -> str:
-    """Wybór źródła (``gui.md`` §6): „Bieżąca sesja” (domyślnie) albo „Plik własny” – funkcja bez zmiany sesji."""
+    """Wybór źródła: „Bieżąca sesja” (domyślnie) albo „Plik własny” – funkcja bez zmiany sesji."""
     return st.segmented_control("Źródło", SOURCES, default=SOURCE_SESSION, required=True, key=key)
 
 
 def badge_row(badges: Sequence[Badge]) -> None:
-    """Rząd chipów ``st.badge`` (tekst, kolor, opcjonalny dymek ``help``) w jednej linii (``gui.md`` §4, §6)."""
+    """Rząd chipów ``st.badge`` (tekst, kolor, opcjonalny dymek ``help``) w jednej linii."""
     with st.container(horizontal=True):
         for label, color, *help_text in badges:
             st.badge(label, color=color, help=help_text[0] if help_text else None)
 
 
 def plugin_label(key: str) -> str:
-    """Nazwa algorytmu w widokach (``gui.md`` §4): ``report_mgr.plugin_name`` – ta sama co w raporcie PDF."""
+    """Nazwa algorytmu w widokach: ``report_mgr.plugin_name`` – ta sama co w raporcie PDF."""
     return report_mgr.plugin_name(key)
 
 
 def short_citation(source: Mapping[str, Any]) -> str:
-    """Cytat skrócony ``source`` (``gui.md`` §6): „Singh, 2017”, „Kundur i Hatzinakos, 1998”, „Chang i in., 2007”."""
+    """Cytat skrócony ``source``: „Singh, 2017”, „Kundur i Hatzinakos, 1998”, „Chang i in., 2007”."""
     surnames = [_surname(str(author)) for author in source["authors"]]
     if len(surnames) == 1:
         authors = surnames[0]
@@ -501,7 +588,7 @@ def short_citation(source: Mapping[str, Any]) -> str:
 
 
 def plugin_chip(key: str) -> Badge:
-    """Chip algorytmu (``blue``) z dymkiem „<cytat skrócony>: <summary>.” (``gui.md`` §6)."""
+    """Chip algorytmu (``blue``) z dymkiem „<cytat skrócony>: <summary>.”."""
     info = _plugin_registry().get(key)
     if info is None:
         return plugin_label(key), "blue"
@@ -509,7 +596,7 @@ def plugin_chip(key: str) -> Badge:
 
 
 def plugin_badges(key: str, params: Mapping[str, Any]) -> list[Badge]:
-    """Chip algorytmu i chip parametrów ``nazwa=wartość, …`` z opisem każdego parametru w dymku (``gui.md`` §4)."""
+    """Chip algorytmu i chip parametrów ``nazwa=wartość, …`` z opisem każdego parametru w dymku."""
     badges = [plugin_chip(key)]
     if params:
         badges.append((format_plugin_params(key, params), "gray", plugin_params_help(key, params)))
@@ -550,7 +637,7 @@ def attack_params_help(name: str, params: Mapping[str, Any]) -> str:
 
 
 def params_help(rows: Sequence[ParamHelpRow]) -> str:
-    """Treść dymku parametrów (``gui.md`` §4): lista Markdown z wierszem ``etykieta = wartość – opis`` na parametr."""
+    """Treść dymku parametrów: lista Markdown z wierszem ``etykieta = wartość – opis`` na parametr."""
     return "\n".join(
         f"- {label} = {format_value(value)}" + (f" – {description}" if description else "")
         for label, value, description in rows
@@ -575,13 +662,13 @@ def attack_chip(cascade: AttackCascade) -> Badge:
 
 
 def details(lines: Sequence[str]) -> None:
-    """Zwinięty panel „Szczegóły” kafelka: nazwy ról → ścieżki plików i parametry operacji (``gui.md`` §4)."""
+    """Zwinięty panel „Szczegóły” kafelka: nazwy ról → ścieżki plików i parametry operacji."""
     with st.expander("Szczegóły"):
         st.markdown("\n".join(f"- {line}" for line in lines))
 
 
 def image_row(cells: Sequence[ImageCell], key: str, columns: int | None = None) -> None:
-    """Wiersz obrazów równej wielkości (``gui.md`` §6): kafelek z rolą na komórkę i podpis nazwą roli.
+    """Wiersz obrazów równej wielkości: kafelek z rolą na komórkę i podpis nazwą roli.
 
     Każdy obraz ma 512x512 px i szerokość kolumny, więc wszystkie wyświetlają się w tej samej
     wielkości. ``columns`` – liczba kolumn wiersza (domyślnie liczba komórek, najwyżej
@@ -610,7 +697,7 @@ def difference_cell(reference: Path, compared: Path, role: str, zmax: int | None
 
 
 def difference_scale(zmax: int) -> None:
-    """Pasek skali mapy różnic: gradient tablicy barw i zakres ``0 … zmax`` (``gui.md`` §6)."""
+    """Pasek skali mapy różnic: gradient tablicy barw i zakres ``0 … zmax``."""
     st.image(_difference_scale_bar(), width="stretch")
     st.caption(f"`0 … {zmax}`  {DIFFERENCE_SCALE_TITLE}")
 
@@ -618,15 +705,17 @@ def difference_scale(zmax: int) -> None:
 def embedding_quality(cover: Path, embedded: Path) -> tuple[float, float] | None:
     """PSNR i SSIM pary nośnik → obraz ze znakiem (``metrics.psnr``, ``metrics.ssim`` jak w ``evaluate()``).
 
-    Podgląd w RAM (``gui.md`` §3) buforowany po (ścieżka, czas modyfikacji); ``None`` bez pary plików.
+    Podgląd w RAM buforowany po (ścieżka, czas modyfikacji); ``None`` bez pary plików.
     """
     if not (cover.is_file() and embedded.is_file()):
         return None
     return _embedding_quality(str(cover), cover.stat().st_mtime_ns, str(embedded), embedded.stat().st_mtime_ns)
 
 
-def reference_mark(manifest: Mapping[str, Any], image_name: str) -> tuple[np.ndarray, str]:
-    """Znak wzorcowy obrazu sesji (``gui.md`` §7.4) powiększony do 512x512 px i opis jego źródła.
+def reference_mark(
+    manifest: Mapping[str, Any], image_name: str, size: int | None = MARK_DISPLAY_SIZE
+) -> tuple[np.ndarray, str]:
+    """Znak wzorcowy obrazu sesji w rozmiarze ``size`` px (``None`` – rozmiar rzeczywisty) i jego źródło.
 
     Wzorzec liczy ``report_mgr.reference_logo`` (ten sam co w raporcie PDF): tryb ``logo`` – logo
     z manifestu po binaryzacji profilu; tryb ``random`` – bity dla nazwy obrazu i ziarna jako obraz.
@@ -634,14 +723,46 @@ def reference_mark(manifest: Mapping[str, Any], image_name: str) -> tuple[np.nda
     payload = manifest["payload"]
     profile = str(manifest["profile"])
     if payload["mode"] == engine.PAYLOAD_RANDOM:
-        mark = _reference_mark(storage_mgr.canonical_json(dict(payload)), profile, image_name, 0)
+        mark = _reference_mark(storage_mgr.canonical_json(dict(payload)), profile, image_name, 0, size)
         return mark, f"{engine.PAYLOAD_RANDOM}:seed={payload['seed']} · {image_name}"
     logo = project_path(payload["logo"])
-    mark = _reference_mark(storage_mgr.canonical_json(dict(payload)), profile, image_name, logo.stat().st_mtime_ns)
+    mark = _reference_mark(storage_mgr.canonical_json(dict(payload)), profile, image_name, logo.stat().st_mtime_ns, size)
     return mark, display_path(logo)
 
 
-def export_pdf_report(session: Path, initial_name: str) -> None:
+def heatmap_colorscale() -> str:
+    """Wybrana percepcyjna skala barw map ciepła z okna „Wykresy” (domyślnie ``inferno``)."""
+    value = st.session_state.get(HEATMAP_COLORSCALE_KEY, report_mgr.DEFAULT_HEATMAP_COLORSCALE)
+    if value in report_mgr.HEATMAP_COLORSCALES:
+        return str(value)
+    return report_mgr.DEFAULT_HEATMAP_COLORSCALE
+
+
+def render_chart_settings() -> str:
+    """Panel ustawień prezentacji wykresów w oknie ``st.popover("Wykresy")`` obok „Pomocy”."""
+    selected = st.segmented_control(
+        "Skala barw map ciepła",
+        report_mgr.HEATMAP_COLORSCALES,
+        default=report_mgr.DEFAULT_HEATMAP_COLORSCALE,
+        required=True,
+        key=HEATMAP_COLORSCALE_KEY,
+        help="Percepcyjnie jednorodna skala barw (bez czerwono-zielonej RdYlGn_r), rozróżnialna przy deuteranopii i protanopii.",
+    )
+    resolved = selected if selected in report_mgr.HEATMAP_COLORSCALES else report_mgr.DEFAULT_HEATMAP_COLORSCALE
+    st.image(
+        colorscale_bar(resolved),
+        width="stretch",
+        alt=f"Pasek gradientu skali barw {resolved} od 0 do {metrics.RANDOM_GUESS_BER} BER",
+    )
+    st.caption(f"`0 … {metrics.RANDOM_GUESS_BER}` (BER)")
+    st.caption(
+        "Skala dotyczy macierzy średniego BER i macierzy TPR@0.1%FPR w Analiza oraz raportu PDF; "
+        f"mapy różnic zachowują stałą skalę `{DIFFERENCE_COLOR_SCALE}`."
+    )
+    return resolved
+
+
+def export_pdf_report(session: Path, initial_name: str, compare_session: Path | None = None) -> None:
     """Okno „Zapisz jako”, a po wyborze pliku zapis bajtów ``report_mgr.export_pdf`` sesji (jak CLI ``report --pdf``).
 
     Wywoływana wyłącznie w gałęzi przycisku akcji; anulowanie okna nie zmienia niczego.
@@ -650,12 +771,18 @@ def export_pdf_report(session: Path, initial_name: str) -> None:
     if target is None:
         return
     with input_errors(), st.spinner("Generowanie raportu PDF"):
-        target.write_bytes(report_mgr.export_pdf(session))
+        target.write_bytes(
+            report_mgr.export_pdf(
+                session,
+                heatmap_colorscale=heatmap_colorscale(),
+                compare_session=compare_session,
+            )
+        )
         st.success(f"Zapisano raport PDF: `{target}`")
 
 
 def cover_source_choices(include_folders: bool = True) -> dict[str, Path]:
-    """Obrazy nośne do wyboru (``gui.md`` §7.2): etykieta (ścieżka względna, folder z ``/``) → ścieżka.
+    """Obrazy nośne do wyboru: etykieta (ścieżka względna, folder z ``/``) → ścieżka.
 
     Kolejność: ``src/example.png``, foldery i obrazy ``workspace/datasets/``, foldery i obrazy
     ``workspace/uploads/<nazwa>/``, obrazy ``workspace/uploads/``. Obrazy folderu liczącego ponad
@@ -721,7 +848,7 @@ def explorer_open_images(title: str, multiple: bool = True) -> list[Path]:
 
 
 def explorer_open_plugin(title: str) -> Path | None:
-    """Okno Eksploratora „Otwórz” z filtrem ``*.py`` (wtyczka użytkownika, ``plugin.md`` §7); anulowanie → ``None``."""
+    """Okno Eksploratora „Otwórz” z filtrem ``*.py`` (wtyczka użytkownika); anulowanie → ``None``."""
     with _explorer_root() as root:
         if root is None:
             return None
@@ -761,7 +888,7 @@ def folder_choice_control(key: str, title: str) -> Path | None:
 
 
 def image_import_control(key: str, logo: bool = False, label: str = "Wczytaj z dysku…") -> list[Path]:
-    """Wczytanie plików z dysku przez okno Eksploratora z podglądem przed zatwierdzeniem (``gui.md`` §6).
+    """Wczytanie plików z dysku przez okno Eksploratora z podglądem przed zatwierdzeniem.
 
     „Wczytaj z dysku…” zapamiętuje wybrane pliki. Obraz: na podglądzie obrazu oryginalnego
     zaznacza się myszą obszar (pola ``x``, ``y``, szerokość, wysokość są widoczne i edytowalne),
@@ -777,7 +904,7 @@ def image_import_control(key: str, logo: bool = False, label: str = "Wczytaj z d
 
 
 def folder_import_control(key: str) -> Path | None:
-    """„Wczytaj folder…” z podglądem przed zatwierdzeniem – jedyny przycisk wczytania w trybie „Folder” (``gui.md`` §6).
+    """„Wczytaj folder…” z podglądem przed zatwierdzeniem – jedyny przycisk wczytania w trybie „Folder”.
 
     Podgląd podaje folder docelowy ``workspace/uploads/<nazwa>/``, liczbę obrazów, pozycje pominięte
     (podfoldery, pliki innego typu) i pierwsze obrazy po regule 512x512 (cały obraz, bez obszaru);
@@ -791,7 +918,7 @@ def folder_import_control(key: str) -> Path | None:
 
 
 def confirm_cancel_buttons(key: str, confirm_label: str, ready: bool) -> tuple[bool, bool]:
-    """Para „<confirm_label>” | „Anuluj” w jednym wierszu bez zawijania, oba o równej szerokości (``gui.md`` §6).
+    """Para „<confirm_label>” | „Anuluj” w jednym wierszu bez zawijania, oba o równej szerokości.
 
     Returns:
         Kliknięcie przycisku zatwierdzenia i kliknięcie „Anuluj” w tym przebiegu skryptu.
@@ -873,7 +1000,7 @@ def _folder_import_pending(key: str) -> Path | None:
 
 
 def stage_links(links: Sequence[StageLink]) -> None:
-    """Przejścia do kolejnych zakładek (``gui.md`` §6) jako przyciski pomocnicze w jednym wierszu równej szerokości.
+    """Przejścia do kolejnych zakładek jako przyciski pomocnicze w jednym wierszu równej szerokości.
 
     Przycisk zmienia wyłącznie stronę (``st.switch_page`` z ``query_params``); dane przekazuje sesja plikowa.
     """
@@ -887,12 +1014,12 @@ def stage_links(links: Sequence[StageLink]) -> None:
 
 
 def role_caption(role: str, path: Path | str) -> None:
-    """Podpis obrazu nazwą roli (``gui.md`` §4) z pełną ścieżką pliku w dymku ikony ``?``."""
+    """Podpis obrazu nazwą roli z pełną ścieżką pliku w dymku ikony ``?``."""
     st.caption(role, help=display_path(path))
 
 
 def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Path | None:
-    """Krok „Obraz własny” funkcji na pliku własnym (Atak, Ekstrakcja; ``gui.md`` §6).
+    """Krok „Obraz własny” funkcji na pliku własnym (Atak, Ekstrakcja).
 
     „Wczytaj z dysku…” zapisuje plik w ``workspace/uploads/`` i ustawia go jako wybraną pozycję listy
     wczytanych plików; pod listą podgląd obrazu z rolą „Obraz własny”. ``hint`` – podpis bez wczytanego pliku.
@@ -1064,7 +1191,7 @@ def attack_label(row: Mapping[str, Any]) -> str:
 
 
 def cascade_label(cascade: AttackCascade) -> str:
-    """Kaskada do wyświetlenia (``gui.md`` §4): ``jpeg(quality=50) + median(kernel=3)``; pusta – pusty napis."""
+    """Kaskada do wyświetlenia: ``jpeg(quality=50) + median(kernel=3)``; pusta – pusty napis."""
     return CASCADE_DISPLAY_SEPARATOR.join(step_chip(name, params) for name, params in cascade)
 
 
@@ -1088,12 +1215,12 @@ def find_result_row(
 
 
 def format_params(params: Mapping[str, Any]) -> str:
-    """Parametry do wyświetlenia (``gui.md`` §4): ``nazwa=wartość, nazwa=wartość``."""
+    """Parametry do wyświetlenia: ``nazwa=wartość, nazwa=wartość``."""
     return PARAMS_DISPLAY_SEPARATOR.join(f"{name}={format_value(value)}" for name, value in params.items())
 
 
 def format_value(value: Any) -> str:
-    """Wartość do wyświetlenia: liczba całkowita ≥ 10 000 z odstępem tysięcy (``gui.md`` §4), pozostałe bez zmian."""
+    """Wartość do wyświetlenia: liczba całkowita ≥ 10 000 z odstępem tysięcy, pozostałe bez zmian."""
     if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= THOUSANDS_MIN:
         return f"{value:,}".replace(",", THOUSANDS_SEPARATOR)
     return str(value)
@@ -1127,6 +1254,28 @@ def yes_no(value: Any) -> str:
 def extraction_kind(info: engine.PluginInfo) -> str:
     """Rodzaj ekstrakcji wtyczki: ``ślepa`` albo ``nieślepa`` (wymaga obrazu oryginalnego)."""
     return BLIND_EXTRACTION if info.is_blind else NON_BLIND_EXTRACTION
+
+
+def supported_profile_names(info: engine.PluginInfo) -> tuple[str, ...]:
+    """Krótkie nazwy obsługiwanych profili ładunku wtyczki (np. ``("A",)`` lub ``("A", "B")``)."""
+    return tuple(str(profile).removeprefix(PROFILE_PREFIX) for profile in info.config["supported_profiles"])
+
+
+def is_visible_watermark_plugin(info: engine.PluginInfo) -> bool:
+    """Czy wtyczka należy do klasy znakowania widocznego (np. COCOA, poza zakresem kalibracji ~40 dB)."""
+    if info.config.get("is_visible") is True or str(info.config.get("visibility", "")).lower() == "visible":
+        return True
+    title = str(info.config.get("source", {}).get("title", ""))
+    return bool(VISIBLE_WATERMARK_PATTERN.search(info.description) or VISIBLE_WATERMARK_PATTERN.search(title))
+
+
+def is_stateful_plugin(info: engine.PluginInfo) -> bool:
+    """Czy wtyczka wymaga danych pomocniczych/kluczy z osadzania (niezgodna z bezstanową ekstrakcją)."""
+    if info.config.get("stateless") is False or bool(info.config.get("requires_extraction_keys")):
+        return True
+    if any(hasattr(info.plugin_class, attr) for attr in STATEFUL_PLUGIN_ATTRS):
+        return True
+    return bool(STATEFUL_PLUGIN_PATTERN.search(info.description))
 
 
 def profile_label(name: str) -> str:
@@ -1182,7 +1331,7 @@ def persist_configuration(page: str) -> None:
 
 
 def image_source_step(view: str, kinds: Sequence[str]) -> Path | None:
-    """Krok obrazu nośnego konfiguracji wspólnej (``gui.md`` §6): obraz (``config-image``) lub folder (``config-folder``).
+    """Krok obrazu nośnego konfiguracji wspólnej: obraz (``config-image``) lub folder (``config-folder``).
 
     Przy dwóch rodzajach (Osadzanie) wybór rodzaju to ``config-source-kind``; Lab używa obrazu
     w analizie pojedynczej, a folderu w planach badania statystycznego. Przyciski wczytania z dysku mają klucze
@@ -1250,41 +1399,145 @@ def default_attacks() -> list[AttackCascade]:
 
 
 def attack_count_label() -> str:
-    """Liczba ataków z podziałem rodzin (``01_PROJECT_ASSUMPTIONS.md`` §4.3), np. „8 klasycznych + 1 DL”."""
+    """Liczba ataków z podziałem rodzin, np. „8 klasycznych + 1 DL”."""
     return f"{len(attack_mgr.classical_attack_names())} klasycznych + {len(attack_mgr.dl_attack_names())} DL"
 
 
-def plugin_steps(plugins: Mapping[str, engine.PluginInfo]) -> list[QueueEntry]:
-    """Lista algorytmów konfiguracji wspólnej (``plugin_queue_editor``); zakres parametru ma każdy kafelek wpisu."""
+def plugin_steps(plugins: Mapping[str, engine.PluginInfo], *, allow_ranges: bool = True) -> list[QueueEntry]:
+    """Lista algorytmów konfiguracji wspólnej (``plugin_queue_editor``); zakres parametru w kafelku przy ``allow_ranges``."""
     entries = plugin_queue_editor(plugins, CONFIG_PREFIX)
     if entries:
-        st.caption(
-            "Zakres parametru ustawisz niezależnie w kafelku każdego algorytmu; ten sam algorytm możesz dodać "
-            "ponownie, aby zbadać drugi parametr."
-        )
+        if allow_ranges:
+            st.caption(
+                "Zakres parametru ustawisz niezależnie w kafelku każdego algorytmu; ten sam algorytm możesz dodać "
+                "ponownie, aby zbadać drugi parametr."
+            )
+        else:
+            st.caption(
+                "W tym planie algorytmy działają ze stałymi parametrami; ten sam algorytm możesz dodać "
+                "ponownie z innymi parametrami."
+            )
     return entries
 
 
-def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator) -> AttackChoice:
-    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków klasycznych) i kontrolka zakresu parametru ataku.
+def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator, *, allow_ranges: bool = True) -> AttackChoice:
+    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków klasycznych) i siatka kafelków w ``grid``.
 
-    Kafelki listy trafiają do ``grid`` – siatki pod wierszem wyboru widoku – i powstają po kontrolce
-    zakresu, więc pozycja objęta zakresem pokazuje zakres ustawiony do analizy (``cascade_grid``).
+    Kafelki listy trafiają do ``grid`` – siatki pod wierszem wyboru widoku; każdy kafelek ataku
+    jednoetapowego ma własny, niezależny przełącznik „Zakres parametru” (gdy ``allow_ranges=True``).
     """
-    cascades = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks())
-    enabled, target = attack_range_target_control(cascades)
-    attack_range = None
-    if target is not None:
-        attack_range = AttackRange(target, attack_range_bounds_control(target))
-    cascade_grid(CONFIG_PREFIX, cascades, grid, editable=preview is not None, attack_range=attack_range)
-    return AttackChoice(cascades, enabled, target)
+    entries = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks())
+    return cascade_grid(CONFIG_PREFIX, entries, grid, editable=preview is not None, allow_ranges=allow_ranges)
 
 
 def range_missing(attack_choice: AttackChoice | None) -> list[str]:
-    """Brakujące wybory zakresów ataku (W17): włączony zakres bez parametru liczbowego."""
-    if attack_choice is not None and attack_choice.range_enabled and attack_choice.range_target is None:
-        return ["parametru zakresu ataku (lista ataków nie ma parametru liczbowego)"]
-    return []
+    """Brakujące lub błędne zakresy parametrów ataków blokujące uruchomienie akcji."""
+    if attack_choice is None:
+        return []
+    return [
+        f"poprawnego zakresu {item.target.label} ({item.validation.error})"
+        for item in attack_choice.ranges
+        if not item.validation.valid
+    ]
+
+
+def plugin_range_missing(plugin_choice: PluginChoice | None) -> list[str]:
+    """Błędne zakresy parametrów wtyczek blokujące uruchomienie akcji."""
+    if plugin_choice is None:
+        return []
+    return [
+        f"poprawnego zakresu {item.target.label} ({item.validation.error})"
+        for item in plugin_choice.ranges
+        if not item.validation.valid
+    ]
+
+
+def adaptive_float_spec(low: float, high: float, default: float | None = None) -> FloatControlSpec:
+    """Adaptacyjny krok, precyzja i typ kontrolki liczby ``float``.
+
+    Krok bazowy ``10^(floor(log10(max − min)) − 2)`` daje 100–1000 podziałek; gdy ``default``
+    nie jest wielokrotnością kroku bazowego (od ``low``), dobiera ``10^(−d)`` dla precyzji ``default``
+    do limitu ``SLIDER_FLOAT_STEPS_MAX`` podziałek, a powyżej przełącza na ``st.number_input``.
+    """
+    span = float(high) - float(low)
+    if span <= 0.0:
+        return FloatControlSpec(1.0, 0, False)
+    base_exp = math.floor(math.log10(span)) - FLOAT_BASE_DIVISOR_EXP
+    base_step = Decimal(10) ** base_exp
+    base_decimals = max(0, -base_exp)
+    if default is not None:
+        dec_low = Decimal(str(low))
+        dec_high = Decimal(str(high))
+        dec_default = Decimal(str(default))
+        if (dec_default - dec_low) % base_step != 0:
+            fine_decimals = max(_decimal_places(dec_default), _decimal_places(dec_low))
+            fine_step = Decimal(10) ** (-fine_decimals)
+            if (dec_high - dec_low) / fine_step <= SLIDER_FLOAT_STEPS_MAX:
+                return FloatControlSpec(float(fine_step), fine_decimals, True)
+            return FloatControlSpec(float(base_step), max(base_decimals, fine_decimals), False)
+    return FloatControlSpec(float(base_step), base_decimals, True)
+
+
+def validate_range(
+    text: str,
+    *,
+    is_int: bool,
+    low: float,
+    high: float,
+    odd_only: bool = False,
+    min_values: int = RANGE_MIN_VALID_VALUES,
+) -> RangeValidation:
+    """Walidacja na żywo zakresu ``start..stop..step`` z wyliczeniem wartości przez ``engine.range_values``."""
+    parts = text.split(engine.RANGE_SEPARATOR)
+    if len(parts) != len(RANGE_BOUNDS):
+        return RangeValidation(text, (), "Zakres musi mieć postać start..stop..step.")
+    try:
+        start_d, stop_d, step_d = (Decimal(part.strip()) for part in parts)
+    except InvalidOperation:
+        return RangeValidation(text, (), "Wartości start, stop i step muszą być liczbami.")
+    if step_d <= 0:
+        return RangeValidation(text, (), "Krok (step) musi być większy od 0.")
+    if start_d >= stop_d:
+        return RangeValidation(text, (), "Wartość start musi być mniejsza od stop.")
+    if odd_only:
+        if start_d != start_d.to_integral_value() or stop_d != stop_d.to_integral_value() or step_d != step_d.to_integral_value():
+            return RangeValidation(text, (), "Parametr wymaga liczb całkowitych.")
+        if int(step_d) % KERNEL_STEP != 0:
+            return RangeValidation(text, (), "Parametr wymaga parzystego kroku (step), aby wartości były nieparzyste.")
+        if int(start_d) % 2 == 0:
+            return RangeValidation(text, (), "Wartość start musi być nieparzysta (np. 1, 3, 5).")
+    try:
+        values = engine.range_values(text, int if is_int else float)
+    except ValueError as error:
+        return RangeValidation(text, (), str(error))
+    if any(float(value) < float(low) - 1e-12 or float(value) > float(high) + 1e-12 for value in values):
+        return RangeValidation(text, (), f"Wartości wykraczają poza dziedzinę {format_value(low)} … {format_value(high)}.")
+    if odd_only and any(int(value) % 2 == 0 for value in values):
+        return RangeValidation(text, (), "Parametr wymaga wyłącznie nieparzystych wartości.")
+    if len(values) < min_values:
+        word = "wartość" if len(values) == 1 else "wartości"
+        return RangeValidation(
+            text,
+            tuple(values),
+            f"Zakres daje tylko {len(values)} {word} (wymagane co najmniej {min_values}) – zmniejsz step lub rozszerz przedział.",
+        )
+    return RangeValidation(text, tuple(values), None)
+
+
+def validate_plugin_range(
+    info: engine.PluginInfo, param: str, text: str, *, min_values: int = RANGE_MIN_VALID_VALUES
+) -> RangeValidation:
+    """Walidacja zakresu parametru wtyczki na podstawie schematu ``PLUGIN_CONFIG["params"]``."""
+    spec = info.config["params"][param]
+    return validate_range(text, is_int=spec["type"] == "int", low=spec["min"], high=spec["max"], min_values=min_values)
+
+
+def format_range_values(values: Sequence[int | float]) -> str:
+    """Skrócony podgląd wartości zakresu: wszystkie dla ≤ 8, inaczej trzy pierwsze, ``…`` i ostatnia."""
+    if len(values) <= RANGE_PREVIEW_MAX:
+        return ", ".join(format_value(value) for value in values)
+    head = ", ".join(format_value(value) for value in values[:3])
+    return f"{head}, …, {format_value(values[-1])}"
 
 
 def range_value_count(value: Any) -> int:
@@ -1304,22 +1557,37 @@ def range_value_count(value: Any) -> int:
 
 
 def plan_control(plans: Sequence[str], descriptions: Mapping[str, str], help_text: str) -> str:
-    """Wybór „Plan analizy” w Lab (``gui.md`` §7.5) z opisem wybranego planu pod kontrolką.
+    """Wybór „Plan analizy” w Lab z opisem wybranego planu pod kontrolką.
 
     Klucz ``config-plan`` należy do konfiguracji wspólnej: wybór przetrwa zmianę zakładki,
     a „Wyczyść bieżącą sesję” przywraca pierwszy plan z ``plans``.
     """
     _seed(CONFIG_PLAN_KEY, plans[0])
-    plan = st.segmented_control("Plan analizy", plans, required=True, key=CONFIG_PLAN_KEY, help=help_text)
+    plan = st.segmented_control(
+        "Plan analizy",
+        plans,
+        required=True,
+        key=CONFIG_PLAN_KEY,
+        help=help_text,
+        width="stretch",
+        wrap=True,
+    )
     st.caption(descriptions[plan])
     return plan
 
 
-def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConfiguration:
-    """Konfiguracja wspólna zbudowana wyłącznie ze ``st.session_state`` (W23).
+def shared_configuration(
+    plugins: Mapping[str, engine.PluginInfo],
+    *,
+    allow_plugin_ranges: bool = True,
+    allow_attack_ranges: bool = True,
+) -> SharedConfiguration:
+    """Konfiguracja wspólna zbudowana wyłącznie ze ``st.session_state``.
 
     Widoki przekazują ją silnikowi, więc akcja ma te same wartości co kontrolki. Wartości
-    jeszcze nieustawione przyjmują wartości domyślne kontrolek.
+    jeszcze nieustawione przyjmują wartości domyślne kontrolek. Flagi ``allow_plugin_ranges``
+    i ``allow_attack_ranges`` pozwalają ściśle wyizolować zakresy aktywnego planu w Lab
+    (wyłączone zakresy z innych planów nie trafiają do konfiguracji ani do CLI).
     """
     images = cover_source_choices(include_folders=False)
     folders = {display_path(folder): folder for folder in dataset_folders()}
@@ -1335,13 +1603,13 @@ def shared_configuration(plugins: Mapping[str, engine.PluginInfo]) -> SharedConf
         folder=folders.get(_stored(CONFIG_FOLDER_KEY, ""), next(iter(folders.values()), None)),
         payload=payload,
         logo=logos.get(_stored(CONFIG_LOGO_KEY, ""), engine.DEFAULT_LOGO),
-        plugins=_state_plugin_requests(plugins),
-        attacks=_state_attacks(),
+        plugins=_state_plugin_requests(plugins, include_ranges=allow_plugin_ranges),
+        attacks=_state_attacks(include_ranges=allow_attack_ranges),
     )
 
 
 def session_configuration(session: Path) -> None:
-    """Konfiguracja sesji ``session`` z ``manifest.json`` w kafelku „Źródło wyników” (``gui.md`` §7.6).
+    """Konfiguracja sesji ``session`` z ``manifest.json`` w kafelku „Źródło wyników”.
 
     Podpis: faktyczne pliki wyników (``results.csv`` / ``fpr_results.csv``), data utworzenia i tryb analizy;
     pod nim obrazy, ładunek, zwinięte grupy algorytmów oraz ataków (dla samego planu FPR – informacja o braku
@@ -1479,8 +1747,9 @@ def plugin_param_title(key: str, name: str) -> str:
 def plugin_param_control(name: str, spec: Mapping[str, Any], key: str) -> Any:
     """Kontrolka hiperparametru wtyczki; typ i zakres wyłącznie z ``PLUGIN_CONFIG["params"]``.
 
-    ``int`` o zakresie ≤ 1000 i ``float`` → suwak, ``int`` o szerszym zakresie (``seed``) → pole
-    liczbowe, ``choices`` → lista wyboru.
+    ``int`` o zakresie ≤ 1000 → suwak, ``float`` → suwak z krokiem adaptacyjnym (``adaptive_float_spec``;
+    pole liczbowe powyżej ``SLIDER_FLOAT_STEPS_MAX`` podziałek), ``int`` o szerszym zakresie (``seed``)
+    → pole liczbowe, ``choices`` → lista wyboru.
     """
     label = plugin_param_label(name, spec)
     default = spec["default"]
@@ -1494,10 +1763,28 @@ def plugin_param_control(name: str, spec: Mapping[str, Any], key: str) -> Any:
         return st.checkbox(label, help=description, key=key)
     low, high = spec.get("min"), spec.get("max")
     if _is_float_slider(spec):
+        float_spec = adaptive_float_spec(float(low), float(high), float(default))
         _seed(key, float(default))
-        value = st.slider(
-            label, min_value=float(low), max_value=float(high), step=FLOAT_STEP, format=FLOAT_FORMAT, help=description, key=key
-        )
+        if float_spec.use_slider:
+            value = st.slider(
+                label,
+                min_value=float(low),
+                max_value=float(high),
+                step=float_spec.step,
+                format=float_spec.format,
+                help=description,
+                key=key,
+            )
+        else:
+            value = st.number_input(
+                label,
+                min_value=float(low),
+                max_value=float(high),
+                step=float_spec.step,
+                format=float_spec.format,
+                help=description,
+                key=key,
+            )
         return _param_value(spec, value)
     if declared_type == "int" and low is not None and high is not None and high - low <= SLIDER_INT_SPAN_MAX:
         _seed(key, int(default))
@@ -1521,7 +1808,7 @@ def plugin_param_control(name: str, spec: Mapping[str, Any], key: str) -> Any:
 def plugin_params_controls(
     info: engine.PluginInfo, key_prefix: str, ranged: Mapping[str, str] | None = None
 ) -> dict[str, Any]:
-    """Parametry wtyczki: kontrolki sterowalnych, chipy stałych (``plugin.md`` §1.3).
+    """Parametry wtyczki: kontrolki sterowalnych, chipy stałych.
 
     Klucz kontrolki to ``<key_prefix>-<nazwa parametru>``. Parametr stały przyjmuje ``default``,
     więc wynik zawiera komplet ``params`` w kolejności deklaracji. ``ranged`` – parametry
@@ -1547,28 +1834,33 @@ def plugin_range_params(info: engine.PluginInfo) -> list[str]:
     ]
 
 
-def plugin_range_bounds_control(info: engine.PluginInfo, param: str, entry_id: int) -> str:
+def plugin_range_bounds_control(
+    info: engine.PluginInfo,
+    param: str,
+    entry_id: int,
+    *,
+    min_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
+) -> tuple[str, RangeValidation]:
     """Kontrolka zakresu parametru wpisu ``entry_id`` listy algorytmów: pola ``start``, ``stop``, ``step``.
 
     Granice pól pochodzą z ``PLUGIN_CONFIG["params"]``; klucze pól buduje ``_range_key`` tak samo jak odczyt
     stanu w ``_state_plugin_requests``.
 
     Returns:
-        Tekst ``start..stop..step`` przekazywany silnikowi (rozwinięcie i walidację wykonuje ``core``).
+        Para ``(tekst start..stop..step, wynik walidacji na żywo)``.
     """
     spec: Mapping[str, Any] = info.config["params"][param]
-    is_int, decimals, defaults = _plugin_range_domain(spec)
+    is_int, step_unit, decimals, defaults = _plugin_range_domain(spec)
     low, high = spec["min"], spec["max"]
     domain = f"{plugin_label(info.key)} {plugin_param_label(param, spec)}"
     bounds_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, info.key, param)
-    text = _range_bounds_inputs(domain, low, high, is_int, decimals, defaults, bounds_key)
-    count = range_value_count(text)
-    count_text = f"{count} wariantów, " if count else ""
-    st.caption(
-        f"`{info.key}{engine.ATTACK_NAME_SEPARATOR}{param}={text}` (składnia `--plugin` CLI) – "
-        f"{count_text}wartości włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
+    text = _range_bounds_inputs(domain, low, high, is_int, step_unit, decimals, defaults, bounds_key)
+    validation = validate_plugin_range(info, param, text, min_values=min_values)
+    _render_range_feedback(
+        f"{info.key}{engine.ATTACK_NAME_SEPARATOR}{param}", text, validation, cli_hint="`--plugin`", warn_dense=warn_dense
     )
-    return text
+    return text, validation
 
 
 def fixed_params_badges(info: engine.PluginInfo) -> None:
@@ -1588,7 +1880,7 @@ def queue_entries(key_prefix: str) -> list[QueueEntry]:
 
 
 def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: str) -> list[QueueEntry]:
-    """Lista algorytmów analizy (``gui.md`` §6): wybór wtyczki z „Dodaj do analizy” i podpis przy pustej liście.
+    """Lista algorytmów analizy: wybór wtyczki z „Dodaj do analizy” i podpis przy pustej liście.
 
     Ta sama wtyczka może wystąpić kilka razy – każdy wpis to osobna gałąź z własnymi ``params``.
     Wpisy z przyciskiem „Usuń” pokazuje wyłącznie siatka ``plugin_queue_tiles``, więc kolumna wyboru
@@ -1622,28 +1914,54 @@ def plugin_queue_tiles(
     entries: Sequence[QueueEntry],
     plugins: Mapping[str, engine.PluginInfo],
     key_prefix: str,
+    *,
+    allow_ranges: bool = True,
+    min_range_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
 ) -> PluginChoice:
-    """Siatka kafelków wpisów listy algorytmów (``gui.md`` §6) z niezależnym zakresem parametru na kafelek.
+    """Siatka kafelków wpisów listy algorytmów z niezależnym zakresem parametru na kafelek.
 
-    Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, przełącznik „Zakres parametru” (dla
-    wtyczek z parametrem liczbowym z granicami) z wyborem parametru i polami ``start``, ``stop``,
-    ``step`` w miejscu suwaka tego parametru, kontrolki pozostałych parametrów sterowalnych z kluczem
-    ``<key_prefix>-<id wpisu>-<parametr>``, chipy parametrów stałych i czerwony przycisk „Usuń” –
-    jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek pozostałych
-    wpisów się nie przesuwają).
+    Kafelek wpisu: nagłówek ``#n · <name> · <cytat skrócony>``, przełącznik „Zakres parametru” (gdy
+    ``allow_ranges=True`` i wtyczka ma parametr liczbowy z granicami) z wyborem parametru i polami
+    ``start``, ``stop``, ``step`` w miejscu suwaka tego parametru, kontrolki pozostałych parametrów
+    sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>``, chipy parametrów stałych i czerwony
+    przycisk „Usuń” – jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek
+    pozostałych wpisów się nie przesuwają).
     """
     numbered = list(enumerate(entries, start=1))
     range_targets: list[PluginRangeTarget] = []
+    active_ranges: list[PluginRange] = []
     for start in range(0, len(numbered), QUEUE_GRID_COLUMNS):
         row = numbered[start : start + QUEUE_GRID_COLUMNS]
         for column, (number, entry) in zip(st.columns(QUEUE_GRID_COLUMNS), row):
             info = plugins[entry.plugin]
             with column, tile(TILE_INPUT, f"{key_prefix}-entry-{entry.entry_id}", fill_row=True):
-                st.markdown(f"**#{number} · {plugin_title(info)}**")
+                range_params = plugin_range_params(info) if allow_ranges else ()
+                enabled = False
+                if range_params:
+                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                        st.markdown(f"**#{number} · {plugin_title(info)}**")
+                        enabled_key = _entry_range_enabled_key(entry.entry_id)
+                        _seed(enabled_key, False)
+                        enabled = st.checkbox(
+                            "Zakres parametru",
+                            key=enabled_key,
+                            help=(
+                                "Jeden parametr tego wpisu zastąpiony zakresem start..stop..step; silnik tworzy gałąź "
+                                "na każdą wartość. Możesz włączyć zakresy niezależnie na kilku kafelkach."
+                            ),
+                        )
+                else:
+                    st.markdown(f"**#{number} · {plugin_title(info)}**")
                 st.caption(plugin_footer(info))
-                ranged, target = _entry_range_controls(entry, number, info)
-                if target is not None:
-                    range_targets.append(target)
+                ranged: dict[str, str] = {}
+                if enabled:
+                    ranged, active = _entry_range_fields(
+                        entry, number, info, range_params, min_values=min_range_values, warn_dense=warn_dense
+                    )
+                    if active is not None:
+                        range_targets.append(active.target)
+                        active_ranges.append(active)
                 plugin_params_controls(info, _entry_key_prefix(key_prefix, entry.entry_id), ranged=ranged)
                 st.button(
                     "Usuń",
@@ -1653,7 +1971,7 @@ def plugin_queue_tiles(
                     on_click=_remove_queue_entry,
                     args=(key_prefix, entry.entry_id),
                 )
-    return PluginChoice(list(entries), tuple(range_targets))
+    return PluginChoice(list(entries), tuple(range_targets), tuple(active_ranges))
 
 
 def plugin_title(info: engine.PluginInfo) -> str:
@@ -1669,7 +1987,7 @@ def plugin_footer(info: engine.PluginInfo) -> str:
 
 
 def queue_distinct(requests: Sequence[PluginRequest]) -> bool:
-    """Gotowość listy algorytmów (W17): wpisy tej samej wtyczki z identycznymi ``params`` jako ``st.info`` z numerami.
+    """Gotowość listy algorytmów: wpisy tej samej wtyczki z identycznymi ``params`` jako ``st.info`` z numerami.
 
     ``core`` scaliłby takie wpisy po cichu w jedną gałąź. Kontrolki konfiguracji wspólnej leżą
     poza ``st.form``, więc wynik ``False`` wyłącza przycisk akcji w tym samym przebiegu.
@@ -1686,12 +2004,12 @@ def queue_distinct(requests: Sequence[PluginRequest]) -> bool:
 
 
 def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
-    """Kontrolka parametru ataku (``gui.md`` §6): granice wyłącznie z ``attack_mgr.PARAM_RANGES``.
+    """Kontrolka parametru ataku: granice wyłącznie z ``attack_mgr.PARAM_RANGES``.
 
     ``int`` → suwak o kroku 1, ``kernel`` → suwak o kroku 2 (wartości nieparzyste), ``float`` → suwak
-    o kroku 0.01 dla zakresu o długości ≤ 1 i 0.1 dla pozostałych, ``seed`` → pole liczbowe,
-    ``bool`` → pole wyboru. Wartość ``float`` jest zaokrąglana do kroku suwaka. Etykieta
-    ``<etykieta> (nazwa)`` i opis w dymku pochodzą z ``attack_mgr.PARAM_INFO`` (``gui.md`` §6).
+    z krokiem adaptacyjnym (``adaptive_float_spec``), ``seed`` → pole liczbowe, ``bool`` → pole wyboru.
+    Wartość ``float`` jest zaokrąglana do precyzji kroku. Etykieta ``<etykieta> (nazwa)`` i opis w dymku
+    pochodzą z ``attack_mgr.PARAM_INFO``.
     """
     label, description = attack_param_texts(attack, name)
     if isinstance(default, bool):
@@ -1706,18 +2024,29 @@ def attack_param_control(attack: str, name: str, default: Any, key: str) -> Any:
         _seed(key, default)
         step = KERNEL_STEP if name in attack_mgr.ODD_PARAMS else 1
         return st.slider(label, min_value=int(low), max_value=int(high), step=step, help=range_help, key=key)
-    decimals = attack_float_decimals(low, high)
+    float_spec = adaptive_float_spec(float(low), float(high), float(default))
     _seed(key, float(default))
-    value = st.slider(
-        label,
-        min_value=float(low),
-        max_value=float(high),
-        step=10.0**-decimals,
-        format=f"%.{decimals}f",
-        help=range_help,
-        key=key,
-    )
-    return round(value, decimals)
+    if float_spec.use_slider:
+        value = st.slider(
+            label,
+            min_value=float(low),
+            max_value=float(high),
+            step=float_spec.step,
+            format=float_spec.format,
+            help=range_help,
+            key=key,
+        )
+    else:
+        value = st.number_input(
+            label,
+            min_value=float(low),
+            max_value=float(high),
+            step=float_spec.step,
+            format=float_spec.format,
+            help=range_help,
+            key=key,
+        )
+    return round(float(value), float_spec.decimals)
 
 
 def attack_param_texts(attack: str, name: str) -> tuple[str, str]:
@@ -1728,18 +2057,18 @@ def attack_param_texts(attack: str, name: str) -> tuple[str, str]:
     return f"{info.label} ({name})", info.description
 
 
-def attack_float_decimals(low: float, high: float) -> int:
-    """Liczba miejsc po przecinku kroku kontrolki ``float`` ataku: 0.01 dla zakresu o długości ≤ 1, inaczej 0.1."""
-    return FINE_FLOAT_DECIMALS if high - low <= FINE_FLOAT_SPAN_MAX else COARSE_FLOAT_DECIMALS
+def attack_float_decimals(low: float, high: float, default: float | None = None) -> int:
+    """Liczba miejsc po przecinku kroku kontrolki ``float`` ataku z reguły adaptacyjnej (``adaptive_float_spec``)."""
+    return adaptive_float_spec(low, high, default).decimals
 
 
 def step_role(position: int, name: str) -> str:
-    """Nazwa roli obrazu po kroku kaskady (``gui.md`` §4): „Krok k: <atak>”."""
+    """Nazwa roli obrazu po kroku kaskady: „Krok k: <atak>”."""
     return f"Krok {position}: {name}"
 
 
 def step_chip(name: str, params: Mapping[str, Any]) -> str:
-    """Chip kroku na liście kaskad: ``nazwa(param=wartość, …)`` (``gui.md`` §6)."""
+    """Chip kroku na liście kaskad: ``nazwa(param=wartość, …)``."""
     return f"{name}({format_params(params)})"
 
 
@@ -1747,27 +2076,20 @@ def attack_list_control(
     key_prefix: str,
     preview: PreviewSource | None,
     default: Sequence[AttackCascade] = (),
-) -> list[AttackCascade]:
-    """Lista kaskad z edytorem kroku ataku (``gui.md`` §6); z ``key_prefix = CONFIG_PREFIX`` – lista konfiguracji wspólnej.
+) -> list[AttackEntry]:
+    """Lista pozycji ataków ze stałymi identyfikatorami ``cascade_id`` i edytorem kroku ataku.
 
-    Każda pozycja listy (pojedynczy atak to kaskada z jednym krokiem) pokazuje kroki jako chipy
-    z przyciskami „Edytuj” i „Usuń”; „Dodaj krok” dopisuje krok do kaskady, „Dodaj atak” tworzy
-    nową pozycję. Edytor otwiera się w ``st.dialog`` z podglądem kroku na pliku ``preview``
-    (bez pliku edytor jest niedostępny). Stan otwarcia edytora leży w ``st.session_state``, więc
-    pełny przebieg skryptu (także w ``AppTest``) nie zamyka okna; zamyka je zatwierdzenie,
-    „Anuluj” albo kliknięcie poza oknem. Lista to definicja widoku, nie wynik analizy;
-    ``default`` wypełnia ją przy pierwszym wyświetleniu (pozycje można usunąć).
-
-    Kafelki pozycji rysuje ``cascade_grid`` w siatce pod wierszem wyboru widoku; w kolumnie wyboru
+    Każda pozycja listy (pojedynczy atak to kaskada z jednym krokiem) ma stały identyfikator
+    ``cascade_id``, więc usunięcie wcześniejszego ataku nie przesuwa zakresów ani kluczy sąsiednich
+    kafelków. Kafelki pozycji rysuje ``cascade_grid`` pod wierszem wyboru widoku; w kolumnie wyboru
     zostaje przycisk „Dodaj atak”, więc lista nie rozciąga sąsiednich kafelków wiersza.
 
     Returns:
-        Kaskady jako listy kroków ``(nazwa, parametry)`` z kompletem parametrów (``attack_mgr.resolve_params``).
+        Pozycje ``AttackEntry`` z kompletem parametrów (``attack_mgr.resolve_params``).
     """
-    st.session_state.setdefault(f"{key_prefix}-{ATTACK_LIST_SUFFIX}", [list(cascade) for cascade in default])
-    cascades = _attack_list(key_prefix)
+    entries = _attack_entries(key_prefix, default=default)
     editable = preview is not None
-    if not cascades:
+    if not entries:
         st.caption("Lista ataków jest pusta: „Dodaj atak” otwiera edytor kroku.")
     st.button(
         "Dodaj atak",
@@ -1786,79 +2108,95 @@ def attack_list_control(
             _close_step_editor()
         else:
             _step_editor(target, preview)
-    return [list(cascade) for cascade in cascades]
+    return entries
 
 
 def cascade_chain(path: Path, cascade: AttackCascade) -> list[np.ndarray]:
     """Obraz źródłowy (reguła 512x512) i obraz po każdym kroku kaskady (``attack_mgr.cascade_steps``).
 
-    Podgląd w RAM (``gui.md`` §3) buforowany po (ścieżka, czas modyfikacji, kaskada).
+    Podgląd w RAM buforowany po (ścieżka, czas modyfikacji, kaskada).
     """
     return _cascade_chain(str(path), path.stat().st_mtime_ns, storage_mgr.canonical_json(cascade))
 
 
-def attack_range_targets(cascades: Sequence[AttackCascade]) -> list[RangeTarget]:
-    """Parametry liczbowe kroków listy ataków z granicami z ``attack_mgr.PARAM_RANGES`` (bez parametrów logicznych)."""
+def step_range_targets(
+    name: str,
+    params: Mapping[str, Any],
+    *,
+    cascade_id: int = 0,
+    number: int = 1,
+) -> list[RangeTarget]:
+    """Parametry siły kroku ataku jednoetapowego dostępne dla zakresu ``start..stop..step``.
+
+    Wyklucza parametry logiczne (``oracle_resync``), ziarna losowe (``seed``) oraz nieaktywne pola
+    ``cropping`` (``x, y, width, height`` w trybie ``fraction``; ``fraction`` w trybie zaznaczonego obszaru).
+    """
+    ranges = attack_mgr.PARAM_RANGES[name]
+    crop_region = name == CROP_ATTACK and _cropping_uses_region(params)
     targets: list[RangeTarget] = []
-    for cascade_index, cascade in enumerate(cascades):
-        for step_index, (name, params) in enumerate(cascade):
-            ranges = attack_mgr.PARAM_RANGES[name]
-            for param, value in params.items():
-                if isinstance(value, bool) or param not in ranges:
-                    continue
-                low, high = ranges[param]
-                targets.append(RangeTarget(cascade_index, step_index, name, param, low, high, isinstance(value, int)))
+    for param, value in params.items():
+        if isinstance(value, bool) or param == SEED_PARAM or param not in ranges:
+            continue
+        if name == CROP_ATTACK:
+            if crop_region and param == CROP_FRACTION_PARAM:
+                continue
+            if not crop_region and param in REGION_FIELDS:
+                continue
+        low, high = ranges[param]
+        if crop_region and param in ("width", "height"):
+            low = max(int(low), CROP_REGION_MIN_SIZE)
+        targets.append(RangeTarget(cascade_id, number, name, param, low, high, isinstance(value, int), value))
     return targets
 
 
-def attack_range_target_control(cascades: Sequence[AttackCascade]) -> tuple[bool, RangeTarget | None]:
-    """Kontrolka zakresu parametru ataku (``gui.md`` §6): „Zakres parametru ataku” i wybór parametru kroku.
-
-    Returns:
-        Czy zakres jest włączony oraz wybrany parametr (``None`` przy wyłączonym zakresie albo braku parametrów).
-    """
-    enabled_key = _range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_ENABLED)
-    _seed(enabled_key, False)
-    enabled = st.checkbox(
-        "Zakres parametru ataku",
-        key=enabled_key,
-        help="Jeden parametr ataku zastąpiony zakresem start..stop..step; silnik rozwija go do listy ataków.",
-    )
-    if not enabled:
-        return False, None
-    targets = {target.label: target for target in attack_range_targets(cascades)}
-    if not targets:
-        st.caption("Lista ataków nie ma parametru liczbowego – dodaj atak.")
-        return True, None
-    label = _target_choice("Parametr zakresu ataku", targets, _range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_TARGET), str)
-    return True, targets[label]
+def attack_range_targets(cascades: Sequence[AttackEntry | AttackCascade]) -> list[RangeTarget]:
+    """Parametry siły wszystkich ataków jednoetapowych listy (kaskady wielokrokowe bez zakresów GUI)."""
+    targets: list[RangeTarget] = []
+    for number, item in enumerate(cascades, start=1):
+        if isinstance(item, AttackEntry):
+            cascade_id, steps = item.cascade_id, item.steps
+        else:
+            cascade_id, steps = number, item
+        if len(steps) != 1:
+            continue
+        name, params = steps[0]
+        targets.extend(step_range_targets(name, params, cascade_id=cascade_id, number=number))
+    return targets
 
 
-def attack_range_bounds_control(target: RangeTarget) -> str:
+def attack_range_bounds_control(
+    target: RangeTarget,
+    *,
+    min_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
+) -> tuple[str, RangeValidation]:
     """Kontrolka zakresu parametru ataku: pola ``start``, ``stop``, ``step`` z granicami ``PARAM_RANGES``.
 
     Klucze pól buduje ``_range_key`` tak samo jak odczyt stanu w ``_state_attacks``.
 
     Returns:
-        Tekst ``start..stop..step`` przekazywany silnikowi (rozwinięcie i walidację wykonuje ``core``).
+        Para ``(tekst start..stop..step, wynik walidacji na żywo)``.
     """
-    decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
+    step_unit, decimals, defaults = _attack_range_domain(target)
     domain = f"{target.attack}.{target.param}"
-    defaults = _range_defaults(target)
+    odd_only = target.param in attack_mgr.ODD_PARAMS
+    bounds_key = _range_key(CONFIG_ATTACK_RANGE_KEY, target.key)
     text = _range_bounds_inputs(
-        domain, target.low, target.high, target.is_int, decimals, defaults, _range_key(CONFIG_ATTACK_RANGE_KEY, target.key)
+        domain, target.low, target.high, target.is_int, step_unit, decimals, defaults, bounds_key, odd_only=odd_only
     )
-    st.caption(
-        f"`{target.attack}.{target.param}={text}` – wartości włącznie ze stop, limit {engine.MAX_RANGE_VALUES} wartości."
+    validation = validate_range(
+        text, is_int=target.is_int, low=target.low, high=target.high, odd_only=odd_only, min_values=min_values
     )
-    return text
+    _render_range_feedback(f"{target.attack}.{target.param}", text, validation, warn_dense=warn_dense)
+    return text, validation
 
 
 def with_attack_range(cascades: Sequence[AttackCascade], target: RangeTarget, text: str) -> list[AttackCascade]:
-    """Lista ataków z wybranym parametrem zastąpionym tekstem zakresu (``02_ARCHITECTURE.md`` §2)."""
+    """Lista ataków z parametrem pozycji ``target.number`` zastąpionym tekstem zakresu."""
     ranged = [list(cascade) for cascade in cascades]
-    name, params = ranged[target.cascade][target.step]
-    ranged[target.cascade][target.step] = (name, {**params, target.param: text})
+    index = target.number - 1
+    name, params = ranged[index][0]
+    ranged[index][0] = (name, {**params, target.param: text})
     return ranged
 
 
@@ -1873,7 +2211,7 @@ def input_errors() -> Iterator[None]:
 
 
 def action_ready(missing: Sequence[str]) -> bool:
-    """Gotowość przycisku akcji (``gui.md`` §6): brakujące wybory jako ``st.info``, bez wywołania ``core``.
+    """Gotowość przycisku akcji: brakujące wybory jako ``st.info``, bez wywołania ``core``.
 
     Wynik ``False`` wyłącza przycisk główny, więc pusty wybór nie uruchamia etapu, nie zwija
     panelu i nie kończy się komunikatem błędu silnika.
@@ -1883,12 +2221,39 @@ def action_ready(missing: Sequence[str]) -> bool:
     return not missing
 
 
+def session_plugins_caption(manifest: Mapping[str, Any]) -> str:
+    """Dynamiczny opis algorytmów sesji bez powtarzania nazwy wtyczki dla wariantów zakresu parametrów."""
+    requests = manifest_plugins(manifest)
+    if not requests:
+        return "algorytmy: brak"
+    unique_plugins = list(dict.fromkeys(key for key, _ in requests))
+    items, _ = summarize_plugin_requests(requests)
+    if len(unique_plugins) == 1:
+        parts = [
+            f"{plugin_label(item.plugin)} ({item.params_text})" if item.params_text else plugin_label(item.plugin)
+            for item in items
+        ]
+        return f"algorytm: {', '.join(parts)}"
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item.plugin] = counts.get(item.plugin, 0) + 1
+    parts = [
+        f"{plugin_label(item.plugin)} ({item.params_text})"
+        if (item.count > 1 or counts[item.plugin] > 1) and item.params_text
+        else plugin_label(item.plugin)
+        for item in items
+    ]
+    return f"algorytmy: {', '.join(parts)}"
+
+
 def session_caption(manifest: Mapping[str, Any]) -> None:
     """Podpis sekcji wyników: którą sesję prezentuje widok (utworzenie, obrazy, wtyczki z ``manifest.json``)."""
     created = str(manifest.get("created", "")).replace("T", " ")
     images = manifest_image_names(manifest)
-    plugins = ", ".join(plugin_label(manifest_plugin_key(plugin)) for plugin in manifest["plugins"])
-    st.caption(f"Bieżąca sesja z {created} · obrazy ({len(images)}): {_image_names_text(images)} · algorytmy: {plugins or 'brak'}")
+    st.caption(
+        f"Bieżąca sesja z {created} · obrazy ({len(images)}): {_image_names_text(images)} · "
+        f"{session_plugins_caption(manifest)}"
+    )
 
 
 def manifest_plugin_key(plugin: Mapping[str, Any]) -> str:
@@ -1914,6 +2279,37 @@ def progress_bar() -> Iterator[engine.ProgressCallback]:
         yield on_progress
     finally:
         bar.empty()
+
+
+@contextmanager
+def pipeline_progress() -> Iterator[tuple[engine.ProgressCallback, engine.ProgressCallback]]:
+    """Pasek postępu operacji oraz status z postępem obliczania metryk (``evaluate``), usuwane po zakończeniu."""
+    bar = st.progress(0.0, text="Przygotowanie etapu")
+    metrics_slot = st.empty()
+    metrics_status: Any = None
+    metrics_bar: DeltaGenerator | None = None
+
+    def on_progress(done: int, total: int) -> None:
+        fraction = min(done / total, 1.0) if total else 1.0
+        bar.progress(fraction, text=f"Wykonano {done} / {total}")
+
+    def on_evaluate_progress(done: int, total: int) -> None:
+        nonlocal metrics_status, metrics_bar
+        fraction = min(done / total, 1.0) if total else 1.0
+        text = f"Obliczanie metryk (PSNR, SSIM, BER, NCC): {done} / {total}"
+        if metrics_status is None:
+            metrics_status = metrics_slot.status("Obliczanie metryk (PSNR, SSIM, BER, NCC)…", expanded=True)
+            metrics_bar = metrics_status.progress(fraction, text=text)
+        elif metrics_bar is not None:
+            metrics_bar.progress(fraction, text=text)
+        if total == 0 or done >= total:
+            metrics_status.update(label=f"Obliczono metryki ({done} / {total})", state="complete", expanded=False)
+
+    try:
+        yield on_progress, on_evaluate_progress
+    finally:
+        bar.empty()
+        metrics_slot.empty()
 
 
 def stage_errors(errors: Sequence[str]) -> None:
@@ -1958,8 +2354,8 @@ def payload_logo(path: Path, profile_name: str) -> np.ndarray:
     return _payload_logo(str(path), path.stat().st_mtime_ns, profile_name)
 
 
-def session_logo(path: Path, size: int = MARK_DISPLAY_SIZE) -> np.ndarray:
-    """Logo z ``3_extracted/`` powiększone do ``size`` px (domyślnie ``512x512``), buforowane po czasie modyfikacji."""
+def session_logo(path: Path, size: int | None = MARK_DISPLAY_SIZE) -> np.ndarray:
+    """Logo z ``3_extracted/`` w rozmiarze ``size`` px (domyślnie ``512x512``, ``None`` – rozmiar rzeczywisty), buforowane po mtime."""
     return _session_logo(str(path), path.stat().st_mtime_ns, size)
 
 
@@ -2074,7 +2470,7 @@ def region_selector(
     reset_label: str = "Kadr środkowy",
     field_texts: Mapping[str, tuple[str, str]] = IMPORT_REGION_TEXTS,
 ) -> RegionValues:
-    """Zaznaczenie obszaru myszą na obrazie i pola ``x``, ``y``, szerokość, wysokość (``gui.md`` §6).
+    """Zaznaczenie obszaru myszą na obrazie i pola ``x``, ``y``, szerokość, wysokość.
 
     Prostokąt narysowany na ``st.plotly_chart(on_select=…, selection_mode="box")`` przelicza
     ``attack_mgr.region_from_box`` (granice obrazu ``shape``) i wpisuje w pola, które pozostają
@@ -2118,8 +2514,8 @@ def region_selector(
 def _region_chart(
     preview: image_mgr.Thumbnail, shape: tuple[int, int], field_prefix: str, values: RegionValues
 ) -> None:
-    # Edycja uchwytami przywróconego po przeładowaniu zaznaczenia nie zawsze trafia do Streamlit
-    # (sondy zadania 8.5a), dlatego uchwyty są wyłączone, a po każdym zaznaczeniu wykres powstaje
+    # Edycja uchwytami przywróconego po przeładowaniu zaznaczenia nie zawsze trafia do Streamlit,
+    # dlatego uchwyty są wyłączone, a po każdym zaznaczeniu wykres powstaje
     # od nowa (nowy klucz) – kolejne zaznaczenie jest zawsze nowym zdarzeniem.
     chart_round = st.session_state.setdefault(f"{field_prefix}-chart-round", 0)
     chart_key = f"{field_prefix}-chart-{chart_round}"
@@ -2160,14 +2556,26 @@ def _render_image_cell(cell: ImageCell) -> None:
 
 
 @functools.cache
-def _difference_palette() -> np.ndarray:
-    colors = plotly.colors.sample_colorscale(DIFFERENCE_COLOR_SCALE, DIFFERENCE_LEVELS)
+@functools.cache
+def colorscale_palette(colorscale: str) -> np.ndarray:
+    """Tablica 256 barw RGB ``uint8`` percepcyjnej skali ``colorscale`` (Plotly)."""
+    colors = plotly.colors.sample_colorscale(colorscale, DIFFERENCE_LEVELS)
     return np.array([plotly.colors.unlabel_rgb(color) for color in colors]).round().astype(np.uint8)
 
 
 @functools.cache
+def colorscale_bar(colorscale: str) -> np.ndarray:
+    """Poziomy pasek gradientu skali ``colorscale`` (``DIFFERENCE_SCALE_BAR_HEIGHT × 256 × 3`` ``uint8``)."""
+    return np.repeat(colorscale_palette(colorscale)[np.newaxis], DIFFERENCE_SCALE_BAR_HEIGHT, axis=0)
+
+
+def _difference_palette() -> np.ndarray:
+    return colorscale_palette(DIFFERENCE_COLOR_SCALE)
+
+
+@functools.cache
 def _difference_scale_bar() -> np.ndarray:
-    return np.repeat(_difference_palette()[np.newaxis], DIFFERENCE_SCALE_BAR_HEIGHT, axis=0)
+    return colorscale_bar(DIFFERENCE_COLOR_SCALE)
 
 
 def _colorize_difference(difference: np.ndarray, zmax: int) -> np.ndarray:
@@ -2295,10 +2703,13 @@ def _embedding_quality(cover: str, cover_mtime_ns: int, embedded: str, embedded_
 
 
 @st.cache_data(show_spinner=False)
-def _reference_mark(payload_json: str, profile_name: str, image_name: str, logo_mtime_ns: int) -> np.ndarray:
-    """Znak wzorcowy buforowany po ładunku manifestu, profilu, obrazie i czasie modyfikacji logo (0 – tryb ``random``)."""
+def _reference_mark(
+    payload_json: str, profile_name: str, image_name: str, logo_mtime_ns: int, size: int | None = MARK_DISPLAY_SIZE
+) -> np.ndarray:
+    """Znak wzorcowy buforowany po ładunku manifestu, profilu, obrazie, mtime logo i rozmiarze (``None`` – rzeczywisty)."""
     manifest = {"payload": json.loads(payload_json), "profile": profile_name}
-    return enlarge_logo(report_mgr.reference_logo(manifest, image_name))
+    raw = report_mgr.reference_logo(manifest, image_name)
+    return raw if size is None else enlarge_logo(raw, size)
 
 
 @st.cache_data(show_spinner=False)
@@ -2309,8 +2720,9 @@ def _payload_logo(path: str, mtime_ns: int, profile_name: str) -> np.ndarray:
 
 
 @st.cache_data(show_spinner=False)
-def _session_logo(path: str, mtime_ns: int, size: int) -> np.ndarray:
-    return enlarge_logo(payload_mgr.load_logo(path), size)
+def _session_logo(path: str, mtime_ns: int, size: int | None) -> np.ndarray:
+    raw = payload_mgr.load_logo(path)
+    return raw if size is None else enlarge_logo(raw, size)
 
 
 @st.cache_data(show_spinner=False)
@@ -2335,82 +2747,119 @@ def _session_summary(session: str, mtime_ns: int) -> pd.DataFrame:
 
 def cascade_grid(
     key_prefix: str,
-    cascades: Sequence[AttackCascade],
+    entries: Sequence[AttackEntry],
     grid: DeltaGenerator,
     editable: bool,
-    attack_range: AttackRange | None = None,
-) -> None:
-    """Siatka kafelków listy kaskad (``gui.md`` §6): ``ATTACK_GRID_COLUMNS`` kolumn w ``grid``, od lewej do prawej.
+    *,
+    allow_ranges: bool = True,
+    min_range_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
+) -> AttackChoice:
+    """Siatka kafelków listy kaskad: ``ATTACK_GRID_COLUMNS`` kolumn w ``grid``, od lewej do prawej.
 
-    Pozycja objęta zakresem ``attack_range`` pokazuje w chipie kroku tekst ``start..stop..step``
-    w miejscu wartości parametru i tag zakresu z liczbą wariantów, które silnik wykona.
+    Każdy kafelek ataku jednoetapowego może mieć własny, niezależny zakres parametru (gdy ``allow_ranges=True``);
+    chip kroku i tag zakresu aktualizują się w tym samym przebiegu co pola ``start``, ``stop``, ``step``.
     """
+    active_ranges: list[AttackRange] = []
+    numbered = list(enumerate(entries, start=1))
     with grid:
-        for start in range(0, len(cascades), ATTACK_GRID_COLUMNS):
-            row = list(enumerate(cascades))[start : start + ATTACK_GRID_COLUMNS]
-            for column, (index, cascade) in zip(st.columns(ATTACK_GRID_COLUMNS), row):
-                ranged = attack_range if attack_range is not None and attack_range.target.cascade == index else None
+        for start in range(0, len(numbered), ATTACK_GRID_COLUMNS):
+            row = numbered[start : start + ATTACK_GRID_COLUMNS]
+            for column, (number, entry) in zip(st.columns(ATTACK_GRID_COLUMNS), row):
                 with column:
-                    _render_cascade_entry(key_prefix, index, cascade, editable, ranged)
+                    active = _render_cascade_entry(
+                        key_prefix,
+                        number,
+                        entry,
+                        editable,
+                        allow_ranges=allow_ranges,
+                        min_range_values=min_range_values,
+                        warn_dense=warn_dense,
+                    )
+                    if active is not None:
+                        active_ranges.append(active)
+    return AttackChoice(list(entries), tuple(active_ranges))
 
 
 def range_badge(attack_range: AttackRange) -> Badge:
-    """Tag pozycji objętej zakresem: liczba wariantów z ``engine.range_values`` i wartości w dymku (``gui.md`` §4, §6)."""
+    """Tag pozycji objętej zakresem: liczba wariantów z walidacji i wartości w dymku."""
     target = attack_range.target
     domain = f"{target.attack}.{target.param}"
-    try:
-        values = engine.range_values(attack_range.text, int if target.is_int else float)
-    except ValueError as error:
-        return (f"Zakres {domain} · błędny", RANGE_BADGE_ERROR_COLOR, plain_text(str(error)))
-    listed = ", ".join(format_value(value) for value in values)
+    validation = attack_range.validation
+    if not validation.valid:
+        return (f"Zakres {domain} · błędny", RANGE_BADGE_ERROR_COLOR, plain_text(validation.error or ""))
+    listed = ", ".join(format_value(value) for value in validation.values)
     return (
-        f"Zakres {domain} · {len(values)} wariantów",
+        f"Zakres {domain} · {validation.count} wariantów",
         RANGE_BADGE_COLOR,
-        f"Silnik wykona tę pozycję jako {len(values)} osobnych ataków: {target.param} = {listed}. "
+        f"Silnik wykona tę pozycję jako {validation.count} osobnych ataków: {target.param} = {listed}. "
         "W statystyce równego ważenia warianty tworzą jedną kategorię ataku.",
     )
 
 
 def _render_cascade_entry(
-    key_prefix: str, index: int, cascade: AttackCascade, editable: bool, attack_range: AttackRange | None
-) -> None:
-    """Kafelek pozycji listy kaskad w symetrii 2+1: chip kroku, „Edytuj” | „Usuń”, pod nimi „Dodaj krok” (``gui.md`` §6)."""
+    key_prefix: str,
+    number: int,
+    entry: AttackEntry,
+    editable: bool,
+    *,
+    allow_ranges: bool,
+    min_range_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
+) -> AttackRange | None:
+    """Kafelek pozycji listy kaskad: symetria 2+1 i opcjonalny niezależny zakres na ataku jednoetapowym."""
+    cascade = entry.steps
     kind = "atak" if len(cascade) == 1 else f"kaskada, {len(cascade)} kroki wykonywane po kolei"
-    with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{index}", fill_row=True):
-        st.markdown(f"**{index + 1}.** {kind}")
-        if attack_range is not None:
-            badge_row([range_badge(attack_range)])
-        for position, (name, params) in enumerate(cascade):
-            if attack_range is not None and attack_range.target.step == position:
-                params = {**params, attack_range.target.param: attack_range.text}
-            st.badge(f"{position + 1}. {step_chip(name, params)}", color="gray", help=attack_params_help(name, params))
-            with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
-                st.button(
-                    "Edytuj",
-                    key=f"{key_prefix}-edit-{index}-{position}",
-                    type="secondary",
-                    width="stretch",
-                    disabled=not editable,
-                    on_click=_open_step_editor,
-                    args=(key_prefix, index, position),
-                )
-                st.button(
-                    "Usuń",
-                    key=danger_key(f"{key_prefix}-remove-{index}-{position}"),
-                    type="secondary",
-                    width="stretch",
-                    on_click=_remove_step,
-                    args=(key_prefix, index, position),
-                )
-        st.button(
-            "Dodaj krok",
-            key=f"{key_prefix}-add-step-{index}",
-            type="secondary",
-            width="stretch",
-            disabled=not editable,
-            on_click=_open_step_editor,
-            args=(key_prefix, index, None),
+    with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{entry.cascade_id}", fill_row=True):
+        st.markdown(f"**{number}.** {kind}")
+        header_slot = st.container()
+        active_range = (
+            _attack_entry_range_controls(entry, number, min_values=min_range_values, warn_dense=warn_dense)
+            if allow_ranges and len(cascade) == 1
+            else None
         )
+        with header_slot:
+            if active_range is not None:
+                badge_row([range_badge(active_range)])
+            for position, (name, params) in enumerate(cascade):
+                display_params = (
+                    {**params, active_range.target.param: active_range.text}
+                    if active_range is not None and position == 0
+                    else params
+                )
+                st.badge(
+                    f"{position + 1}. {step_chip(name, display_params)}",
+                    color="gray",
+                    help=attack_params_help(name, display_params),
+                )
+                with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
+                    st.button(
+                        "Edytuj",
+                        key=f"{key_prefix}-edit-{entry.cascade_id}-{position}",
+                        type="secondary",
+                        width="stretch",
+                        disabled=not editable,
+                        on_click=_open_step_editor,
+                        args=(key_prefix, entry.cascade_id, position),
+                    )
+                    st.button(
+                        "Usuń",
+                        key=danger_key(f"{key_prefix}-remove-{entry.cascade_id}-{position}"),
+                        type="secondary",
+                        width="stretch",
+                        on_click=_remove_step,
+                        args=(key_prefix, entry.cascade_id, position),
+                    )
+            st.button(
+                "Dodaj krok",
+                key=f"{key_prefix}-add-step-{entry.cascade_id}",
+                type="secondary",
+                width="stretch",
+                disabled=not editable,
+                on_click=_open_step_editor,
+                args=(key_prefix, entry.cascade_id, None),
+            )
+    return active_range
 
 
 def _close_step_editor() -> None:
@@ -2420,18 +2869,26 @@ def _close_step_editor() -> None:
 
 @st.dialog("Krok ataku", width="large", on_dismiss=_close_step_editor)
 def _step_editor(target: StepEditorTarget, preview: PreviewSource) -> None:
-    """Edytor kroku ataku (``gui.md`` §6): wybór ataku, kontrolki parametrów i podgląd kroku w RAM.
+    """Edytor kroku ataku: wybór ataku, kontrolki parametrów i podgląd kroku w RAM.
 
     Obrazem źródłowym kroku jest plik ``preview`` po krokach poprzedzających edytowany krok
-    (``attack_mgr.cascade_steps``). Kontrolki leżą poza ``st.form`` (wyjątek ``gui.md`` §3):
+    (``attack_mgr.cascade_steps``). Kontrolki leżą poza ``st.form`` (wyjątek od formularzy akcji):
     zmieniają wyłącznie podgląd, a edytor nie wywołuje silnika i nie zapisuje plików.
     """
-    cascade = _attack_list(target.prefix)[target.cascade] if target.cascade is not None else []
+    entries = _attack_entries(target.prefix)
+    entry_index = _attack_entry_index(entries, target.cascade_id) if target.cascade_id is not None else None
+    if target.cascade_id is not None and entry_index is None:
+        _close_step_editor()
+        return
+    cascade = entries[entry_index].steps if entry_index is not None else []
     position = len(cascade) if target.step is None else target.step
     prior = cascade[:position]
     initial_name, initial_params = cascade[target.step] if target.step is not None else (DEFAULT_EDITOR_ATTACK, {})
     key = f"{ATTACK_EDITOR_KEY}-{target.generation}"
-    st.caption(f"{_editor_title(target, position)} · podgląd liczony w RAM (attack_mgr.apply_attack), bez zapisu do sesji.")
+    st.caption(
+        f"{_editor_title(target, position, (entry_index or 0) + 1)} · "
+        "podgląd liczony w RAM (attack_mgr.apply_attack), bez zapisu do sesji."
+    )
     names = attack_mgr.attack_names()
     name = st.selectbox("Atak", names, index=names.index(initial_name), key=f"{key}-attack")
     values = attack_mgr.resolve_params(name, initial_params if name == initial_name else None)
@@ -2468,11 +2925,11 @@ def _step_editor(target: StepEditorTarget, preview: PreviewSource) -> None:
         st.rerun()
 
 
-def _editor_title(target: StepEditorTarget, position: int) -> str:
-    if target.cascade is None:
+def _editor_title(target: StepEditorTarget, position: int, number: int) -> str:
+    if target.cascade_id is None:
         return "Nowy atak"
     action = "edycja kroku" if target.step is not None else "nowy krok"
-    return f"Pozycja {target.cascade + 1} listy, {action} {position + 1}"
+    return f"Pozycja {number} listy, {action} {position + 1}"
 
 
 def _step_param_controls(
@@ -2489,7 +2946,7 @@ def _cropping_controls(
     """Parametry ``cropping``: fragment zaznaczony myszą (``region_selector``) albo wariant ``fraction``.
 
     Zaznaczenie przelicza ``attack_mgr.region_from_box`` na siatce 512x512; „Bez obszaru” daje
-    ``width = height = 0``, czyli wariant ``fraction`` z ``01_PROJECT_ASSUMPTIONS.md`` §4.3.
+    ``width = height = 0``, czyli wariant ``fraction`` ataku ``cropping``.
     """
     current = tuple(int(values[field]) for field in REGION_FIELDS)
     has_region = current != EMPTY_REGION
@@ -2525,50 +2982,163 @@ def _cropping_controls(
     }
 
 
-def _attack_list(key_prefix: str) -> list[AttackCascade]:
-    return st.session_state.setdefault(f"{key_prefix}-{ATTACK_LIST_SUFFIX}", [])
+def _cropping_uses_region(params: Mapping[str, Any]) -> bool:
+    """Czy krok ``cropping`` pracuje w trybie zaznaczonego obszaru (``width > 0`` i ``height > 0``)."""
+    return int(params.get("width", 0)) > 0 and int(params.get("height", 0)) > 0
 
 
-def _open_step_editor(key_prefix: str, cascade: int | None, step: int | None) -> None:
+def _attack_list_key(key_prefix: str) -> str:
+    return f"{key_prefix}-{ATTACK_LIST_SUFFIX}"
+
+
+def _attack_next_id_key(key_prefix: str) -> str:
+    return f"{key_prefix}-{ATTACK_LIST_NEXT_ID_SUFFIX}"
+
+
+def _attack_entries(key_prefix: str, default: Sequence[AttackCascade] = ()) -> list[AttackEntry]:
+    """Pozycje listy ataków ze stałymi identyfikatorami ``cascade_id`` (migruje ewentualną surową listę kaskad)."""
+    list_key = _attack_list_key(key_prefix)
+    next_key = _attack_next_id_key(key_prefix)
+    if list_key not in st.session_state:
+        entries = [
+            AttackEntry(cascade_id, [(name, dict(params)) for name, params in cascade])
+            for cascade_id, cascade in enumerate(default, start=1)
+        ]
+        st.session_state[list_key] = entries
+        st.session_state[next_key] = len(entries) + 1
+        return list(entries)
+    raw = st.session_state[list_key]
+    if raw and not isinstance(raw[0], AttackEntry):
+        migrated = [
+            AttackEntry(cascade_id, [(name, dict(params)) for name, params in cascade])
+            for cascade_id, cascade in enumerate(raw, start=1)
+        ]
+        st.session_state[list_key] = migrated
+        st.session_state[next_key] = max(int(st.session_state.get(next_key, 1)), len(migrated) + 1)
+        return list(migrated)
+    st.session_state.setdefault(next_key, max((entry.cascade_id for entry in raw), default=0) + 1)
+    return list(raw)
+
+
+def _attack_entry_index(entries: Sequence[AttackEntry], cascade_id: int) -> int | None:
+    return next((index for index, entry in enumerate(entries) if entry.cascade_id == cascade_id), None)
+
+
+def _forget_attack_range_keys(cascade_id: int) -> None:
+    _forget_keys((f"{_range_key(CONFIG_ATTACK_RANGE_KEY, cascade_id)}{KEY_SEPARATOR}",))
+
+
+def _open_step_editor(key_prefix: str, cascade_id: int | None, step: int | None) -> None:
     generation = st.session_state.get(ATTACK_EDITOR_GENERATION_KEY, 0) + 1
     st.session_state[ATTACK_EDITOR_GENERATION_KEY] = generation
-    st.session_state[ATTACK_EDITOR_KEY] = StepEditorTarget(key_prefix, cascade, step, generation)
+    st.session_state[ATTACK_EDITOR_KEY] = StepEditorTarget(key_prefix, cascade_id, step, generation)
 
 
 def _store_step(target: StepEditorTarget, step: tuple[str, dict[str, Any]]) -> None:
-    cascades = [list(cascade) for cascade in _attack_list(target.prefix)]
-    if target.cascade is None:
-        cascades.append([step])
-    elif target.step is None:
-        cascades[target.cascade].append(step)
+    entries = _attack_entries(target.prefix)
+    list_key = _attack_list_key(target.prefix)
+    next_key = _attack_next_id_key(target.prefix)
+    if target.cascade_id is None:
+        cascade_id = int(st.session_state.get(next_key, max((e.cascade_id for e in entries), default=0) + 1))
+        entries.append(AttackEntry(cascade_id, [step]))
+        st.session_state[next_key] = cascade_id + 1
     else:
-        cascades[target.cascade][target.step] = step
-    st.session_state[f"{target.prefix}-{ATTACK_LIST_SUFFIX}"] = cascades
+        index = _attack_entry_index(entries, target.cascade_id)
+        if index is None:
+            return
+        entry = entries[index]
+        steps = list(entry.steps)
+        if target.step is None:
+            steps.append(step)
+            # Kaskady wielokrokowe nie obsługują przełącznika zakresu GUI.
+            _forget_attack_range_keys(entry.cascade_id)
+        else:
+            old_name = steps[target.step][0]
+            steps[target.step] = step
+            if len(steps) == 1 and old_name != step[0]:
+                _forget_attack_range_keys(entry.cascade_id)
+        entries[index] = AttackEntry(entry.cascade_id, steps)
+    st.session_state[list_key] = entries
 
 
-def _remove_step(key_prefix: str, cascade: int, step: int) -> None:
-    cascades = [list(entry) for entry in _attack_list(key_prefix)]
-    del cascades[cascade][step]
-    st.session_state[f"{key_prefix}-{ATTACK_LIST_SUFFIX}"] = [entry for entry in cascades if entry]
+def _remove_step(key_prefix: str, cascade_id: int, step: int) -> None:
+    entries = _attack_entries(key_prefix)
+    index = _attack_entry_index(entries, cascade_id)
+    if index is None:
+        return
+    entry = entries[index]
+    steps = list(entry.steps)
+    del steps[step]
+    if steps:
+        entries[index] = AttackEntry(entry.cascade_id, steps)
+    else:
+        del entries[index]
+        _forget_attack_range_keys(cascade_id)
+    st.session_state[_attack_list_key(key_prefix)] = entries
 
 
-def _range_defaults(target: RangeTarget) -> tuple[int | float, int | float, int | float]:
-    """Domyślny zakres parametru ataku: ``_default_range``; ``kernel`` – krok parzysty (wartości nieparzyste)."""
-    decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
-    low, high, step = _default_range(target.low, target.high, target.is_int, decimals)
-    if target.param in attack_mgr.ODD_PARAMS:
-        step = max(KERNEL_STEP, int(step) // KERNEL_STEP * KERNEL_STEP)
-    return low, high, step
+def _decimal_places(value: Decimal) -> int:
+    normalized = value.normalize()
+    exponent = normalized.as_tuple().exponent
+    return max(0, -int(exponent)) if isinstance(exponent, int) else 0
 
 
 def _default_range(
-    low: float, high: float, is_int: bool, decimals: int
+    low: float,
+    high: float,
+    is_int: bool,
+    step_unit: float,
+    decimals: int,
+    default: int | float | None = None,
+    *,
+    odd_only: bool = False,
 ) -> tuple[int | float, int | float, int | float]:
-    """Domyślny zakres: cała dziedzina parametru w ``RANGE_DEFAULT_INTERVALS`` krokach."""
-    if not is_int:
-        step = max(round((high - low) / RANGE_DEFAULT_INTERVALS, decimals), 10.0**-decimals)
-        return float(low), float(high), step
-    return int(low), int(high), max(1, (int(high) - int(low)) // RANGE_DEFAULT_INTERVALS)
+    """Domyślny zakres ``min..max`` z krokiem dającym ``RANGE_DEFAULT_POINTS`` (10) równomiernie rozłożonych punktów."""
+    del default
+    start_d = Decimal(str(low))
+    stop_d = Decimal(str(high))
+    if odd_only:
+        if int(start_d) % 2 == 0:
+            start_d += 1
+        if int(stop_d) % 2 == 0:
+            stop_d -= 1
+    span_d = stop_d - start_d
+    unit_d = Decimal(KERNEL_STEP if odd_only else (1 if is_int else str(step_unit)))
+    if span_d <= unit_d:
+        step_d = unit_d
+    else:
+        raw_step = span_d / Decimal(RANGE_DEFAULT_POINTS - 1)
+        lower_units = max(1, int(raw_step // unit_d))
+        candidates = [lower_units * unit_d]
+        upper_step = (lower_units + 1) * unit_d
+        if upper_step <= span_d:
+            candidates.append(upper_step)
+        step_d = min(
+            candidates,
+            key=lambda step: (
+                abs((int(span_d // step) + 1) - RANGE_DEFAULT_POINTS),
+                int(span_d // step) + 1 > RANGE_DEFAULT_POINTS,
+            ),
+        )
+    if is_int:
+        return int(start_d), int(stop_d), int(step_d)
+    return round(float(start_d), decimals), round(float(stop_d), decimals), round(float(step_d), decimals)
+
+
+def _attack_range_domain(target: RangeTarget) -> tuple[float, int, tuple[int | float, int | float, int | float]]:
+    """Krok kontrolki, precyzja i domyślny zakres ``min..max`` (10 punktów) parametru ataku."""
+    odd_only = target.param in attack_mgr.ODD_PARAMS
+    if target.is_int:
+        step_unit = float(KERNEL_STEP if odd_only else 1)
+        decimals = 0
+    else:
+        float_spec = adaptive_float_spec(target.low, target.high, float(target.default) if target.default is not None else None)
+        step_unit = float_spec.step
+        decimals = float_spec.decimals
+    defaults = _default_range(
+        target.low, target.high, target.is_int, step_unit, decimals, target.default, odd_only=odd_only
+    )
+    return step_unit, decimals, defaults
 
 
 def _range_bounds_inputs(
@@ -2576,40 +3146,76 @@ def _range_bounds_inputs(
     low: float,
     high: float,
     is_int: bool,
+    step_unit: float,
     decimals: int,
     defaults: tuple[int | float, int | float, int | float],
     key_prefix: str,
+    *,
+    odd_only: bool = False,
 ) -> str:
-    """Pola ``start``, ``stop``, ``step`` w granicach dziedziny i tekst ``start..stop..step``."""
+    """Pola ``start``, ``stop`` (wiersz 1, 2 kolumny) i ``step`` (wiersz 2, pełna szerokość kafelka)."""
     cast = int if is_int else float
-    unit = cast(10.0**-decimals) if decimals else 1
+    unit = cast(KERNEL_STEP if odd_only else (1 if is_int else step_unit))
+    step_min = cast(KERNEL_STEP if odd_only else unit)
     bounds = {
         "start": (cast(low), cast(high)),
         "stop": (cast(low), cast(high)),
-        "step": (unit, max(cast(high - low), unit)),
+        "step": (step_min, max(cast(high - low), step_min)),
     }
     domain_help = f"Dziedzina {domain}: {format_value(cast(low))} … {format_value(cast(high))}."
-    values: list[int | float] = []
-    for column, name, default in zip(st.columns(len(RANGE_BOUNDS)), RANGE_BOUNDS, defaults, strict=True):
+    fmt = None if is_int else f"%.{decimals}f"
+
+    def render_field(name: str, default: int | float) -> int | float:
         minimum, maximum = bounds[name]
         key = _param_key(key_prefix, name)
         _seed(key, cast(default))
-        with column:
-            value = st.number_input(
-                name,
-                min_value=minimum,
-                max_value=maximum,
-                step=unit,
-                format=None if is_int else f"%.{decimals}f",
-                help=f"{RANGE_BOUND_HELP[name]} {domain_help}",
-                key=key,
+        return st.number_input(
+            name,
+            min_value=minimum,
+            max_value=maximum,
+            step=unit,
+            format=fmt,
+            help=f"{RANGE_BOUND_HELP[name]} {domain_help}",
+            key=key,
+        )
+
+    start_col, stop_col = st.columns(2)
+    with start_col:
+        start_val = render_field("start", defaults[0])
+    with stop_col:
+        stop_val = render_field("stop", defaults[1])
+    step_val = render_field("step", defaults[2])
+    return _range_text((start_val, stop_val, step_val), is_int, decimals)
+
+
+def _render_range_feedback(
+    param_label: str,
+    text: str,
+    validation: RangeValidation,
+    *,
+    cli_hint: str | None = None,
+    warn_dense: bool = True,
+) -> None:
+    """Walidacja na żywo pod polami ``start``, ``stop``, ``step``: lista wartości albo komunikat błędu."""
+    if not validation.valid:
+        badge_row([("Zakres błędny", RANGE_BADGE_ERROR_COLOR, validation.error)])
+        st.caption(f":red[{validation.error}]")
+        return
+    preview = format_range_values(validation.values)
+    hint = f" · {cli_hint}" if cli_hint else ""
+    st.caption(f"`{param_label}={text}` · `{validation.count}` wartości: `{preview}`{hint}")
+    if validation.count > RANGE_READABILITY_WARNING_MAX:
+        if warn_dense:
+            st.warning(
+                f"Zakres ma {validation.count} wartości (> {RANGE_READABILITY_WARNING_MAX}) – "
+                "wykresy mogą stracić czytelność."
             )
-        values.append(value)
-    return _range_text(values, is_int, decimals)
+        else:
+            st.caption(f":orange[Gęsty zakres (> {RANGE_READABILITY_WARNING_MAX} wartości) – szczegóły nad przyciskiem uruchomienia.]")
 
 
 def _range_text(values: Sequence[int | float], is_int: bool, decimals: int) -> str:
-    """Tekst zakresu ``start..stop..step`` w składni ``02_ARCHITECTURE.md`` §2 (``float`` z ``decimals`` miejscami)."""
+    """Tekst zakresu ``start..stop..step`` w składni opcji CLI (``float`` z ``decimals`` miejscami)."""
     if is_int:
         return engine.RANGE_SEPARATOR.join(str(int(value)) for value in values)
     return engine.RANGE_SEPARATOR.join(f"{round(float(value), decimals):.{decimals}f}" for value in values)
@@ -2653,10 +3259,13 @@ def _is_float_slider(spec: Mapping[str, Any]) -> bool:
 def _param_value(spec: Mapping[str, Any], value: Any) -> Any:
     """Wartość kontrolki tak, jak trafia do ``params``.
 
-    Suwak ``float`` jest zaokrąglany do swojego kroku, aby w ``params`` nie trafiał błąd
-    reprezentacji binarnej (np. 0.30000000000000004).
+    Suwak/pole ``float`` jest zaokrąglane do precyzji kroku adaptacyjnego, aby w ``params``
+    nie trafiał błąd reprezentacji binarnej (np. 0.30000000000000004).
     """
-    return round(float(value), FLOAT_DECIMALS) if _is_float_slider(spec) else value
+    if _is_float_slider(spec):
+        decimals = adaptive_float_spec(float(spec["min"]), float(spec["max"]), float(spec["default"])).decimals
+        return round(float(value), decimals)
+    return value
 
 
 def _state_params(info: engine.PluginInfo, key_prefix: str) -> dict[str, Any]:
@@ -2681,9 +3290,9 @@ def _param_key(key_prefix: str, name: str) -> str:
 def _range_key(base: str, *parts: object) -> str:
     """Klucz kontrolki zakresu ``<base>-<część>-…`` – drugi z pary pomocników kluczy stanu.
 
-    Dla zakresu ataku: ``_range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_ENABLED)`` i ``RANGE_TARGET`` oraz
-    ``_range_key(CONFIG_ATTACK_RANGE_KEY, RangeTarget.key)``. Dla zakresu wpisu algorytmu:
-    ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, RANGE_ENABLED)``, ``RANGE_TARGET`` oraz
+    Dla zakresu pozycji ataku: ``_range_key(CONFIG_ATTACK_RANGE_KEY, cascade_id, RANGE_ENABLED)``,
+    ``RANGE_TARGET`` oraz ``_range_key(CONFIG_ATTACK_RANGE_KEY, RangeTarget.key)``. Dla zakresu wpisu
+    algorytmu: ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, RANGE_ENABLED)``, ``RANGE_TARGET`` oraz
     ``_range_key(CONFIG_PLUGIN_RANGE_KEY, id wpisu, wtyczka, parametr)`` (prefiks pól ``start``, ``stop``,
     ``step`` w ``_param_key``). Te same wywołania mają kontrolki zakresu i ``_state_plugin_requests`` /
     ``_state_attacks``.
@@ -2730,11 +3339,20 @@ def _target_choice(
     return st.selectbox(label, list(targets), format_func=format_func, help=help_text, key=key)
 
 
-def _plugin_range_domain(spec: Mapping[str, Any]) -> tuple[bool, int, tuple[int | float, int | float, int | float]]:
-    """Typ, liczba miejsc po przecinku i domyślny zakres (cała dziedzina) parametru wtyczki."""
+def _plugin_range_domain(
+    spec: Mapping[str, Any],
+) -> tuple[bool, float, int, tuple[int | float, int | float, int | float]]:
+    """Typ, krok kontrolki, precyzja i domyślny zakres ``min..max`` (10 punktów) parametru wtyczki."""
     is_int = spec["type"] == "int"
-    decimals = 0 if is_int else FLOAT_DECIMALS
-    return is_int, decimals, _default_range(spec["min"], spec["max"], is_int, decimals)
+    if is_int:
+        step_unit = 1.0
+        decimals = 0
+    else:
+        float_spec = adaptive_float_spec(float(spec["min"]), float(spec["max"]), float(spec["default"]))
+        step_unit = float_spec.step
+        decimals = float_spec.decimals
+    defaults = _default_range(spec["min"], spec["max"], is_int, step_unit, decimals, spec["default"])
+    return is_int, step_unit, decimals, defaults
 
 
 def _entry_range_enabled_key(entry_id: int) -> str:
@@ -2745,24 +3363,64 @@ def _entry_range_target_key(entry_id: int) -> str:
     return _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, RANGE_TARGET)
 
 
-def _entry_range_controls(
-    entry: QueueEntry, number: int, info: engine.PluginInfo
-) -> tuple[dict[str, str], PluginRangeTarget | None]:
-    range_params = plugin_range_params(info)
-    if not range_params:
-        return {}, None
-    enabled_key = _entry_range_enabled_key(entry.entry_id)
+def _attack_range_enabled_key(cascade_id: int) -> str:
+    return _range_key(CONFIG_ATTACK_RANGE_KEY, cascade_id, RANGE_ENABLED)
+
+
+def _attack_range_target_key(cascade_id: int) -> str:
+    return _range_key(CONFIG_ATTACK_RANGE_KEY, cascade_id, RANGE_TARGET)
+
+
+def _attack_entry_range_controls(
+    entry: AttackEntry,
+    number: int,
+    *,
+    min_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
+) -> AttackRange | None:
+    """Niezależny przełącznik „Zakres parametru” w kafelku ataku jednoetapowego."""
+    name, params = entry.steps[0]
+    targets = step_range_targets(name, params, cascade_id=entry.cascade_id, number=number)
+    if not targets:
+        return None
+    enabled_key = _attack_range_enabled_key(entry.cascade_id)
     _seed(enabled_key, False)
     enabled = st.checkbox(
         "Zakres parametru",
         key=enabled_key,
         help=(
-            "Jeden parametr tego wpisu zastąpiony zakresem start..stop..step; silnik tworzy gałąź na każdą "
-            "wartość. Możesz włączyć zakresy niezależnie na kilku kafelkach."
+            "Zastępuje parametr siły tego ataku zakresem start..stop..step; silnik wykona pozycję "
+            "jako serię wariantów. Zakresy możesz włączać niezależnie na wielu atakach jednoetapowych."
         ),
     )
     if not enabled:
-        return {}, None
+        return None
+    by_param = {target.param: target for target in targets}
+    if len(targets) > 1:
+        chosen = _target_choice(
+            "Parametr zakresu",
+            by_param,
+            _attack_range_target_key(entry.cascade_id),
+            lambda param: attack_param_texts(name, param)[0],
+        )
+        target = by_param[chosen]
+    else:
+        target = targets[0]
+        st.caption(f"Zakres: {attack_param_texts(name, target.param)[0]}")
+    text, validation = attack_range_bounds_control(target, min_values=min_values, warn_dense=warn_dense)
+    return AttackRange(target, text, validation)
+
+
+def _entry_range_fields(
+    entry: QueueEntry,
+    number: int,
+    info: engine.PluginInfo,
+    range_params: Sequence[str],
+    *,
+    min_values: int = RANGE_MIN_VALID_VALUES,
+    warn_dense: bool = True,
+) -> tuple[dict[str, str], PluginRange | None]:
+    """Wybór parametru oraz pola ``start``/``stop``/``step`` zakresu aktywnego wpisu algorytmu."""
     schema: Mapping[str, Mapping[str, Any]] = info.config["params"]
     if len(range_params) > 1:
         param = _target_choice(
@@ -2774,8 +3432,11 @@ def _entry_range_controls(
     else:
         param = range_params[0]
         st.caption(f"Zakres: {plugin_param_label(param, schema[param])}")
-    text = plugin_range_bounds_control(info, param, entry.entry_id)
-    return {param: text}, PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
+    text, validation = plugin_range_bounds_control(
+        info, param, entry.entry_id, min_values=min_values, warn_dense=warn_dense
+    )
+    target = PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
+    return {param: text}, PluginRange(target, text, validation)
 
 
 def _state_entry_range_target(entry: QueueEntry, number: int, info: engine.PluginInfo) -> PluginRangeTarget | None:
@@ -2789,35 +3450,55 @@ def _state_entry_range_target(entry: QueueEntry, number: int, info: engine.Plugi
     return PluginRangeTarget(entry.entry_id, number, entry.plugin, param)
 
 
-def _state_plugin_requests(plugins: Mapping[str, engine.PluginInfo]) -> list[PluginRequest]:
-    """Żądania wtyczek konfiguracji wspólnej ze stanu, z tekstem zakresu dla każdego wpisu z włączonym zakresem."""
+def _state_attack_range(entry: AttackEntry, number: int) -> AttackRange | None:
+    if len(entry.steps) != 1 or not _stored(_attack_range_enabled_key(entry.cascade_id), False):
+        return None
+    name, params = entry.steps[0]
+    targets = step_range_targets(name, params, cascade_id=entry.cascade_id, number=number)
+    if not targets:
+        return None
+    by_param = {target.param: target for target in targets}
+    chosen = _stored(_attack_range_target_key(entry.cascade_id), targets[0].param)
+    target = by_param.get(chosen, targets[0])
+    _, decimals, defaults = _attack_range_domain(target)
+    bounds_key = _range_key(CONFIG_ATTACK_RANGE_KEY, target.key)
+    text = _stored_range_text(bounds_key, target.is_int, decimals, defaults)
+    validation = validate_range(
+        text, is_int=target.is_int, low=target.low, high=target.high, odd_only=target.param in attack_mgr.ODD_PARAMS
+    )
+    return AttackRange(target, text, validation)
+
+
+def _state_plugin_requests(
+    plugins: Mapping[str, engine.PluginInfo], *, include_ranges: bool = True
+) -> list[PluginRequest]:
+    """Żądania wtyczek konfiguracji wspólnej ze stanu; przy ``include_ranges=False`` wyłącznie parametry stałe."""
     entries = [entry for entry in queue_entries(CONFIG_PREFIX) if entry.plugin in plugins]
     requests: list[PluginRequest] = []
     for number, entry in enumerate(entries, start=1):
         info = plugins[entry.plugin]
         params = _state_params(info, _entry_key_prefix(CONFIG_PREFIX, entry.entry_id))
-        target = _state_entry_range_target(entry, number, info)
+        target = _state_entry_range_target(entry, number, info) if include_ranges else None
         if target is not None:
-            is_int, decimals, defaults = _plugin_range_domain(info.config["params"][target.param])
+            is_int, _, decimals, defaults = _plugin_range_domain(info.config["params"][target.param])
             bounds_key = _range_key(CONFIG_PLUGIN_RANGE_KEY, entry.entry_id, info.key, target.param)
             params[target.param] = _stored_range_text(bounds_key, is_int, decimals, defaults)
         requests.append((entry.plugin, params))
     return requests
 
 
-def _state_attacks() -> list[AttackCascade]:
-    """Kaskady konfiguracji wspólnej ze stanu, z tekstem zakresu w miejscu parametru objętego zakresem."""
-    cascades = [list(cascade) for cascade in st.session_state.setdefault(SHARED_ATTACK_LIST_KEY, default_attacks())]
-    if not _stored(_range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_ENABLED), False):
-        return cascades
-    targets = {target.label: target for target in attack_range_targets(cascades)}
-    if not targets:
-        return cascades
-    target = targets.get(_stored(_range_key(CONFIG_ATTACK_RANGE_KEY, RANGE_TARGET), ""), next(iter(targets.values())))
-    decimals = 0 if target.is_int else attack_float_decimals(target.low, target.high)
-    bounds_key = _range_key(CONFIG_ATTACK_RANGE_KEY, target.key)
-    text = _stored_range_text(bounds_key, target.is_int, decimals, _range_defaults(target))
-    return with_attack_range(cascades, target, text)
+def _state_attacks(*, include_ranges: bool = True) -> list[AttackCascade]:
+    """Kaskady konfiguracji wspólnej ze stanu; przy ``include_ranges=False`` wyłącznie parametry stałe."""
+    entries = _attack_entries(CONFIG_PREFIX, default=default_attacks())
+    cascades: list[AttackCascade] = []
+    for number, entry in enumerate(entries, start=1):
+        steps = [(name, dict(params)) for name, params in entry.steps]
+        active = _state_attack_range(entry, number) if include_ranges else None
+        if active is not None:
+            name, params = steps[0]
+            steps[0] = (name, {**params, active.target.param: active.text})
+        cascades.append(steps)
+    return cascades
 
 
 def _session_result_locations(session: Path, has_results: bool, has_fpr: bool) -> str:
@@ -3108,7 +3789,7 @@ def _plugin_schema(key: str) -> Mapping[str, Mapping[str, Any]]:
 
 
 def _surname(author: str) -> str:
-    """Nazwisko z zapisu „Inicjały Nazwisko” (``plugin.md`` §1.3): słowa po ostatnim inicjale zakończonym kropką."""
+    """Nazwisko z zapisu „Inicjały Nazwisko”: słowa po ostatnim inicjale zakończonym kropką."""
     words = author.split()
     initials = [index for index, word in enumerate(words) if word.endswith(".")]
     start = initials[-1] + 1 if initials and initials[-1] + 1 < len(words) else 0

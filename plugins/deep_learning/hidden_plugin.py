@@ -8,7 +8,7 @@ Watermarks in Latent Diffusion Models", ICCV 2023 (facebookresearch/stable_signa
 Domena: DL (kafle obrazu RGB).
 Typ ekstrakcji: Blind.
 
-Opis działania i mapowanie pseudokodu (plugin.md §4.6):
+Opis działania i mapowanie pseudokodu:
 - Wariant wybiera zawartość checkpointu: plik z kluczami ``encoder_decoder`` i ``params`` to wagi
   Meta (``MetaHidden48Codec``), plik z kluczem ``meta`` to wagi z ``training/train_hidden.py``
   (``Hidden64Codec``) → ``WatermarkPlugin._build_codec``.
@@ -29,16 +29,16 @@ Ograniczenia i pojemność:
   na 64 kafle 64x64 (3072 miejsca), każdy bit ładunku zapisany 3 razy w odległych kaflach
   (kopia r zajmuje miejsca [1024·r, 1024·(r+1)) w kolejności rastrowej kafli), a odczyt sumuje
   logity kopii, jak parametr ``redundancy`` w kodzie źródłowym. Profil B wymagałby kafli 32x32
-  i daje BER ok. 0,3 przy 40 dB (``logs/dev_journal.md``).
+  i daje BER ok. 0,3 przy 40 dB.
 - Wagi własne: 16 kafli 128x128 × 64 bity; kafle bez bitów ładunku pozostają nietknięte.
 - Kafle kodowane są niezależnie: atak lokalny niszczy bity obejmowanych kafli, a ataki
   geometryczne (``rotation``) przesuwają siatkę kafli względem dekodera.
 - Wagi z ``checkpoints/<checkpoint>`` ładowane raz w ``__init__()``; brak pliku →
   ``FileNotFoundError``, parametry checkpointu niezgodne z architekturą → ``ValueError``.
-  ``hidden_replicate.pth`` nie jest częścią repozytorium (licencja CC-BY-NC) – instrukcja
-  pobrania w ``README.md``.
-- Hiperparametry domyślne: checkpoint="hidden_replicate.pth", device="cpu", strength=1.0.
-  Kalibracja siły i porównanie wariantów: ``logs/dev_journal.md``.
+  ``hidden_replicate.pth`` (licencja CC-BY-NC 4.0) pochodzi z
+  https://dl.fbaipublicfiles.com/ssl_watermarking/hidden_replicate.pth.
+- Hiperparametry domyślne: checkpoint="hidden_replicate.pth", device="cpu", strength=1.0
+  (PSNR ok. 40 dB).
 
 Odstępstwa od artykułu:
 - Wagi Meta: aktywacja GELU zamiast ReLU, BatchNorm z eps = 1e-3, tanh na wyjściu kodera,
@@ -48,10 +48,10 @@ Odstępstwa od artykułu:
   BER kafla; nadmiar ×3 częściowo to kompensuje.
 - Wagi własne: L = 64 zamiast 30, wejście RGB w [−1, 1] zamiast YUV, losowe wycinki 128x128,
   warstwy szumu Identity, JpegMask i Crop z kwantyzacją straight-through, 8000 obrazów COCO.
-  Po 400 epokach BER walidacji bez ataku ≈ 0,29 (wynik negatywny, ``logs/dev_journal.md``).
+  Po 400 epokach BER walidacji bez ataku ≈ 0,29 (wynik negatywny).
 - Parametr ``strength`` nie występuje w artykule; służy kalibracji PSNR wspólnej dla wszystkich
-  wtyczek (01 §4.4).
-- Obliczenia w ``float32`` (precyzja wag sieci) zamiast ``float64`` z plugin.md §3.
+  wtyczek.
+- Obliczenia w ``float32`` (precyzja wag sieci) zamiast ``float64`` wtyczek klasycznych.
 """
 
 import argparse
@@ -135,7 +135,7 @@ PLUGIN_CONFIG: dict[str, Any] = {
         "checkpoint": {"default": "hidden_replicate.pth", "type": "str", "choices": list(CHECKPOINT_CHOICES),
                        "tunable": False,
                        "description": "Plik wag w plugins/deep_learning/checkpoints/: hidden_replicate.pth "
-                                      "(Meta, pobierany według README) lub hidden64.pt (training/train_hidden.py)."},
+                                      "(Meta, pobierany z dl.fbaipublicfiles.com) lub hidden64.pt (training/train_hidden.py)."},
         "device": {"default": "cpu", "type": "str", "choices": list(DEVICE_CHOICES), "tunable": False,
                    "description": "Urządzenie inferencji; determinizm weryfikowany na CPU."},
         "strength": {"default": 1.0, "type": "float", "min": MIN_STRENGTH, "max": MAX_STRENGTH, "tunable": True,
@@ -461,8 +461,8 @@ class WatermarkPlugin(BasePlugin):
     def _load_checkpoint(self, path: Path) -> dict[str, Any]:
         if not path.is_file():
             raise FileNotFoundError(
-                f"Brak checkpointu {path}; hidden_replicate.pth pobierz według README (Dodatek D3), "
-                "hidden64.pt tworzy training/train_hidden.py (plugin.md §4.6)."
+                f"Brak checkpointu {path}; hidden_replicate.pth pobierz z https://dl.fbaipublicfiles.com/ssl_watermarking/hidden_replicate.pth, "
+                "hidden64.pt tworzy training/train_hidden.py."
             )
         # Checkpoint Meta zawiera argparse.Namespace z parametrami treningu; dopuszczenie tej jednej
         # klasy zachowuje bezpieczne wczytywanie weights_only=True (bez wykonywania dowolnego kodu).

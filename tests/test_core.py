@@ -3,8 +3,10 @@
 import ast
 import ctypes
 import functools
+import io
 import json
 import math
+import os
 import subprocess
 import sys
 import warnings
@@ -455,8 +457,8 @@ def test_attack_registry_lists_eight_classical_attacks_before_dl_family() -> Non
     ]
 
     assert attack_mgr.classical_attack_names() == classical
-    assert attack_mgr.dl_attack_names() == ["dl_regen"]
-    assert attack_mgr.attack_names() == [*classical, "dl_regen"]
+    assert attack_mgr.dl_attack_names() == ["dl_regen", "dl_adv"]
+    assert attack_mgr.attack_names() == [*classical, "dl_regen", "dl_adv"]
 
 
 @pytest.mark.parametrize(
@@ -555,7 +557,16 @@ def test_classical_attacks_run_without_importing_torch() -> None:
             "for name in attack_mgr.classical_attack_names():",
             "    attack_mgr.apply_attack(image, name)",
             "attack_mgr.resolve_params('dl_regen', {'quality': 5})",
+            "attack_mgr.resolve_params('dl_adv', {'epsilon': '2.5'})",
             "assert attack_mgr.attack_family('jpeg+dl_regen') == attack_mgr.FAMILY_DL",
+            "assert attack_mgr.attack_family('dl_adv+jpeg') == attack_mgr.FAMILY_DL",
+            "for epsilon in (-0.5, 8.5, float('nan')):",
+            "    try:",
+            "        attack_mgr.dl_adv(image, epsilon=epsilon)",
+            "    except ValueError:",
+            "        pass",
+            "    else:",
+            "        raise AssertionError(f'dl_adv przyjął epsilon={epsilon}')",
             "assert 'torch' not in sys.modules, 'torch zaimportowany przez ataki klasyczne'",
         ]
     )
@@ -604,7 +615,7 @@ def test_attack_family_rejects_unknown_attack(label: str) -> None:
 
 @pytest.fixture
 def cpu_dl_attacks(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Moduł ``core.dl_attacks`` bez CUDA: testy determinizmu działają na CPU (``01_PROJECT_ASSUMPTIONS.md`` §4.3)."""
+    """Moduł ``core.dl_attacks`` bez CUDA: testy determinizmu działają na CPU."""
     from core import dl_attacks
 
     monkeypatch.setattr(dl_attacks.torch.cuda, "is_available", lambda: False)
@@ -694,6 +705,166 @@ def test_dl_regen_attack_psnr_does_not_decrease_with_quality(
     ]
 
     assert psnr_values == sorted(psnr_values)
+
+
+DL_ADV_EPSILONS: list[float] = [0.5, 2.0, 3.7, 8.0]
+
+
+def _require_adv_weights(dl_attacks: ModuleType) -> None:
+    if not dl_attacks.adversarial_generator_path().is_file():
+        pytest.skip(f"Brak wag dl_adv: {dl_attacks.adversarial_generator_path()}")
+
+
+def _write_generator_checkpoint(
+    dl_attacks: ModuleType, monkeypatch: pytest.MonkeyPatch, folder: Path, meta_changes: dict[str, object]
+) -> None:
+    """Checkpoint generatora z metadanymi zmienionymi o ``meta_changes`` i dopasowaną sumą SHA-256."""
+    meta = {**dl_attacks.generator_signature(), "epsilon_train": {"mode": "discrete", "values": [2.0, 4.0, 6.0, 8.0]}}
+    path = folder / dl_attacks.ADV_GENERATOR_FILE
+    state = dl_attacks.AdversarialGenerator().state_dict()
+    dl_attacks.torch.save({"state_dict": state, "meta": {**meta, **meta_changes}}, path)
+    monkeypatch.setattr(dl_attacks, "CHECKPOINTS_DIR", folder)
+    monkeypatch.setattr(dl_attacks, "ADV_GENERATOR_SHA256", dl_attacks.file_sha256(path))
+    dl_attacks._adversarial_generator.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "epsilon", [-0.5, 8.5, math.nan, math.inf, True], ids=["below", "above", "nan", "inf", "bool"]
+)
+def test_dl_adv_rejects_invalid_epsilon_before_loading_model(example_cover: np.ndarray, epsilon: float) -> None:
+    with pytest.raises(ValueError):
+        attack_mgr.dl_adv(example_cover, epsilon=epsilon)
+    if not isinstance(epsilon, bool):
+        with pytest.raises(ValueError):
+            attack_mgr.resolve_params("dl_adv", {"epsilon": epsilon})
+
+
+def test_dl_adv_epsilon_range_is_training_range_of_generator(cpu_dl_attacks: ModuleType) -> None:
+    assert attack_mgr.PARAM_RANGES["dl_adv"]["epsilon"] == (0.0, cpu_dl_attacks.EPSILON_MAX)
+    assert attack_mgr.resolve_params("dl_adv") == {"epsilon": 4.0}
+    assert attack_mgr.PARAM_INFO["dl_adv"]["epsilon"].label == "Budżet perturbacji ε [poziomy jasności]"
+
+
+def test_dl_adv_without_weights_reports_target_path(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cpu_dl_attacks, "CHECKPOINTS_DIR", tmp_path)
+    cpu_dl_attacks._adversarial_generator.cache_clear()
+
+    with pytest.raises(FileNotFoundError) as error:
+        attack_mgr.dl_adv(example_cover)
+
+    assert str(tmp_path / cpu_dl_attacks.ADV_GENERATOR_FILE) in str(error.value)
+
+
+def test_dl_adv_rejects_weights_with_wrong_sha256(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cpu_dl_attacks, "CHECKPOINTS_DIR", tmp_path)
+    cpu_dl_attacks._adversarial_generator.cache_clear()
+    (tmp_path / cpu_dl_attacks.ADV_GENERATOR_FILE).write_bytes(b"uszkodzony plik wag")
+
+    with pytest.raises(ValueError, match="SHA-256"):
+        attack_mgr.dl_adv(example_cover)
+
+
+GENERATOR_META_MISMATCHES: dict[str, dict[str, object]] = {
+    "architecture": {"architecture": "plain-unet"},
+    "version": {"version": "0.9.0"},
+    "base-channels": {"base_channels": 16},
+    "epsilon-max": {"epsilon_max": 16.0},
+    "epsilon-train-below-max": {"epsilon_train": {"mode": "discrete", "values": [2.0, 4.0]}},
+    "epsilon-train-above-max": {"epsilon_train": {"mode": "continuous", "range": [0.0, 12.0]}},
+    "epsilon-train-unknown-mode": {"epsilon_train": {"mode": "log", "values": [8.0]}},
+    "epsilon-train-missing": {"epsilon_train": None},
+}
+
+
+@pytest.mark.parametrize("meta_changes", GENERATOR_META_MISMATCHES.values(), ids=list(GENERATOR_META_MISMATCHES))
+def test_dl_adv_rejects_checkpoint_with_mismatched_metadata(
+    cpu_dl_attacks: ModuleType,
+    example_cover: np.ndarray,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    meta_changes: dict[str, object],
+) -> None:
+    _write_generator_checkpoint(cpu_dl_attacks, monkeypatch, tmp_path, meta_changes)
+
+    with pytest.raises(ValueError, match="dl_adv|core.dl_attacks"):
+        attack_mgr.dl_adv(example_cover)
+
+
+def test_dl_adv_accepts_checkpoint_with_continuous_training_budget(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_generator_checkpoint(
+        cpu_dl_attacks, monkeypatch, tmp_path, {"epsilon_train": {"mode": "continuous", "range": [0.0, 8.0]}}
+    )
+
+    try:
+        attacked = attack_mgr.dl_adv(example_cover)
+    finally:
+        cpu_dl_attacks._adversarial_generator.cache_clear()
+
+    np.testing.assert_array_equal(attacked, example_cover)
+
+
+@pytest.mark.parametrize("channels", ["rgb", "y"])
+def test_dl_adv_with_zero_budget_returns_input_image(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, channels: str
+) -> None:
+    _require_adv_weights(cpu_dl_attacks)
+    image = example_cover if channels == "rgb" else image_mgr.split_luminance(example_cover)[0]
+
+    np.testing.assert_array_equal(attack_mgr.dl_adv(image, epsilon=0.0), image)
+
+
+@pytest.mark.parametrize("epsilon", DL_ADV_EPSILONS)
+@pytest.mark.parametrize("channels", ["rgb", "y"])
+def test_dl_adv_change_stays_within_rounded_up_budget(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, channels: str, epsilon: float
+) -> None:
+    _require_adv_weights(cpu_dl_attacks)
+    image = example_cover if channels == "rgb" else image_mgr.split_luminance(example_cover)[0]
+
+    attacked = attack_mgr.dl_adv(image, epsilon=epsilon)
+    change = np.abs(attacked.astype(np.int16) - image.astype(np.int16))
+
+    assert change.max() <= math.ceil(epsilon)
+
+
+def test_dl_adv_adds_the_luminance_change_of_y_image_to_every_rgb_channel(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray
+) -> None:
+    _require_adv_weights(cpu_dl_attacks)
+    luminance = image_mgr.split_luminance(example_cover)[0]
+
+    rgb_change = attack_mgr.dl_adv(example_cover).astype(np.int16) - example_cover.astype(np.int16)
+    y_change = attack_mgr.dl_adv(luminance).astype(np.int16) - luminance.astype(np.int16)
+    # Bez obcięcia do [0, 255] round(p + δ) − p zależy od p tylko przy remisie połówkowym (round half to even).
+    unclipped = ((example_cover >= 8) & (example_cover <= 247)).all(axis=2)
+
+    assert np.abs(y_change).max() >= 1
+    for channel in range(3):
+        assert np.mean(rgb_change[..., channel][unclipped] == y_change[unclipped]) > 0.999
+
+
+@pytest.mark.parametrize("channels", ["rgb", "y"])
+def test_dl_adv_is_deterministic_on_cpu_and_keeps_shape(
+    cpu_dl_attacks: ModuleType, example_cover: np.ndarray, channels: str
+) -> None:
+    _require_adv_weights(cpu_dl_attacks)
+    image = example_cover if channels == "rgb" else image_mgr.split_luminance(example_cover)[0]
+    original = image.copy()
+
+    first = attack_mgr.apply_attack(image, "dl_adv")
+    repeated = attack_mgr.apply_attack(image, "dl_adv")
+
+    assert first.shape == (image_mgr.COVER_SHAPE_RGB if channels == "rgb" else image_mgr.COVER_SHAPE_Y)
+    assert first.dtype == np.uint8
+    assert not np.array_equal(first, image)
+    np.testing.assert_array_equal(first, repeated)
+    np.testing.assert_array_equal(image, original)
 
 
 CROP_REGION: dict[str, int] = {"x": 100, "y": 60, "width": 200, "height": 120}
@@ -818,6 +989,7 @@ def test_benchmark_progress_counts_branches_of_plugin_range(tmp_path: Path) -> N
     folder.mkdir()
     cv2.imwrite(str(folder / "example.png"), cv2.imread(str(EXAMPLE_IMAGE)))
     calls: list[tuple[int, int]] = []
+    eval_calls: list[tuple[int, int]] = []
 
     report = engine.benchmark(
         folder,
@@ -825,13 +997,16 @@ def test_benchmark_progress_counts_branches_of_plugin_range(tmp_path: Path) -> N
         ["jpeg"],
         workspace=tmp_path / "workspace",
         on_progress=lambda done, total: calls.append((done, total)),
+        on_evaluate_progress=lambda done, total: eval_calls.append((done, total)),
     )
 
     branches, cascades = 3, 1
     expected_total = branches + branches * cascades + branches * (cascades + 1)
+    expected_eval = branches * (cascades + 1)
     assert report.errors == []
     assert calls[-1] == (expected_total, expected_total)
     assert all(done <= total == expected_total for done, total in calls)
+    assert eval_calls == [(step, expected_eval) for step in range(expected_eval + 1)]
 
 
 def test_two_ranges_in_one_plugin_request_raise() -> None:
@@ -2161,6 +2336,49 @@ def test_cli_run_and_report_show_attack_quality_columns(tmp_path: Path, monkeypa
         assert report_mgr.format_number(attacked[column], metrics.METRIC_DECIMALS[column]) in run.output
     assert report.exit_code == 0, report.output
     assert "Raport zbiorczy: current" in report.output
+
+
+def _cp1252_stream() -> io.TextIOWrapper:
+    """Strumień tekstowy jak wyjście przekierowane w konsoli Windows o stronie kodowej ``cp1252``."""
+    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+
+def test_cli_prints_infinite_attack_psnr_to_redirected_cp1252_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    identical = {
+        "image": "example.png", "plugin": "dwt", "params": "", "attack": "gaussian_noise", "attack_params": "sigma=0",
+        "capacity_bits": 1024, "psnr": 40.0, "ssim": 0.99, "attack_psnr": math.inf, "attack_ssim": 1.0,
+        "ber": 0.0, "ncc": 1.0, "passed": True,
+    }
+    results = pd.DataFrame([identical])
+    monkeypatch.setattr(cli_app, "console", Console(width=300))
+    monkeypatch.setattr(sys, "stdout", _cp1252_stream())
+    monkeypatch.setattr(sys, "stderr", _cp1252_stream())
+    with pytest.raises(UnicodeEncodeError):
+        cli_app._print_results(results)
+
+    redirected = _cp1252_stream()
+    monkeypatch.setattr(sys, "stdout", redirected)
+    cli_app.use_utf8_output()
+    cli_app._print_results(results)
+    redirected.flush()
+
+    assert redirected.encoding == "utf-8" and sys.stderr.encoding == "utf-8"
+    assert "∞" in redirected.buffer.getvalue().decode("utf-8")
+
+
+def test_cli_help_redirected_in_cp1252_is_written_in_utf8() -> None:
+    completed = subprocess.run(
+        [sys.executable, "-m", "cli.cli_app", "run", "--help"],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        check=False,
+        timeout=120,
+    )
+
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
+    printed = completed.stdout.decode("utf-8")
+    assert "→" in printed and "Analiza pojedyncza" in printed
 
 
 def _clean_folder(tmp_path: Path) -> Path:

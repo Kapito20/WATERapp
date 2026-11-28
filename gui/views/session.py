@@ -1,8 +1,7 @@
 """Zakładka Sesja: bieżąca sesja, sloty current/previous/saved i akcje na sesjach.
 
-Odpowiedniki CLI (``02_ARCHITECTURE.md`` §4): ``session status``, ``session save``, ``session restore``,
-``session export``, ``session delete``, ``session clear``, ``session list``. Reguły slotów:
-``02_ARCHITECTURE.md`` §3, układ: ``agents/prompts/gui.md`` §7.7. Każda akcja ma osobny formularz,
+Odpowiedniki CLI: ``session status``, ``session save``, ``session restore``,
+``session export``, ``session delete``, ``session clear``, ``session list``. Każda akcja ma osobny formularz,
 a pliki zmienia wyłącznie kliknięcie jego przycisku głównego.
 """
 

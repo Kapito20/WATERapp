@@ -1,7 +1,7 @@
 """Zakładka Ekstrakcja: etap extract z oceną – znak odzyskany i results.csv bieżącej sesji.
 
-Odpowiedniki CLI: ``extract``, ``extract --file`` i ``report --pdf`` (``02_ARCHITECTURE.md`` §4), funkcje
-``engine.extract()``, ``engine.extract_file()`` i ``report_mgr.export_pdf()``. Układ: ``agents/prompts/gui.md`` §7.4.
+Odpowiedniki CLI: ``extract``, ``extract --file`` i ``report --pdf``, funkcje
+``engine.extract()``, ``engine.extract_file()`` i ``report_mgr.export_pdf()``.
 Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funkcji pozostaje w stanie widoku.
 """
 
@@ -136,8 +136,8 @@ def _render_session_controls() -> bool:
 
 
 def _run_session_extraction() -> None:
-    with ui.input_errors(), ui.progress_bar() as on_progress:
-        report = engine.extract(on_progress=on_progress)
+    with ui.input_errors(), ui.pipeline_progress() as (on_progress, on_evaluate_progress):
+        report = engine.extract(on_progress=on_progress, on_evaluate_progress=on_evaluate_progress)
         rows = 0 if report.results is None else len(report.results)
         st.success(f"Etap extract zakończony: {len(report.outputs)} znaków odzyskanych, {rows} wierszy wyników.")
         ui.stage_errors(report.errors)

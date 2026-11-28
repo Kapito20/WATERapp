@@ -25,24 +25,24 @@ Opis działania i mapowanie pseudokodu:
 Ograniczenia i pojemność:
 - Jednostka nośna: współczynnik DCT o sumie indeksów u + v ∈ [3, 6] w bloku 8x8 podpasma
   ``cA`` 256x256: 32 · 32 · 15 = 15 360 bitów (profile A i B). Bity powyżej pojemności nie
-  są osadzane, a ``extract()`` dopełnia wynik zerami (plugin.md §3).
+  są osadzane, a ``extract()`` dopełnia wynik zerami.
 - Zbiór nośników zależy od długości ładunku: N bitów trafia do N największych |f| nośnika,
   więc profil B sięga po słabsze współczynniki niż profil A.
 - Zmiana c współczynnika DCT bloku 8x8 w ``cA`` rozkłada się na obszar 16x16 pikseli z
   amplitudą ≤ c/8; przy c < 4 zaokrąglenie do ``uint8`` przywraca oryginalne piksele i bit
   znika w całości, stąd dolny próg ``min_change``.
 - Hiperparametry domyślne: seed=42, wavelet="haar" (artykuł), alpha=0,21 (kalibracja: PSNR
-  40 ± 1 dB na src/example.png, ``logs/dev_journal.md``), min_change=8,0.
+  40 ± 1 dB na src/example.png), min_change=8,0.
 
 Odstępstwa od artykułu:
 - Ładunek bitowy zamiast logo-obrazu: ścieżka obrazowa artykułu (§4.1 STEP 5–7, §4.2) osadza
   wartości osobliwe znaku S_c + α·S_w i do ekstrakcji potrzebuje U_w, V_w znaku, co jest
-  zakazanymi danymi z ładunku (plugin.md §1.4). Bity są osadzane regułą (11)–(12) z
+  zakazanymi danymi z ładunku. Bity są osadzane regułą (11)–(12) z
   §4.3–4.4 artykułu (ścieżka tekstowa), przeniesioną do dziedziny DWT-DCT ścieżki obrazowej.
 - Bez SVD: dla ortonormalnej DCT wartości osobliwe C·A·Cᵀ są równe wartościom osobliwym A,
-  więc SVD współczynników DCT sprowadza schemat do DWT-SVD (zadanie 4.4), a krok DCT nie
+  więc SVD współczynników DCT sprowadza schemat do DWT-SVD (wtyczka ``dwt_svd``), a krok DCT nie
   miałby wpływu na wynik.
-- DCT blokowa 8x8 zamiast DCT całego podpasma A_c: jednostki nośne według plugin.md §4.4,
+- DCT blokowa 8x8 zamiast DCT całego podpasma A_c: jednostki nośne to bloki 8x8 podpasma,
   lokalny wybór współczynników średnich częstotliwości.
 - Nośniki: współczynniki średnich częstotliwości (u + v ∈ [3, 6]) bloków ``cA`` zamiast
   największych współczynników podpasma diagonalnego drugiego poziomu; artykuł osadza w
@@ -53,7 +53,7 @@ Odstępstwa od artykułu:
   sgn(f) = +1. Reguła odczytu (12) jest równoważna znakowi (f' − f)·sgn(f).
 - Kolejność bitów: bit i trafia do nośnika o numerze ``permutation(N)[i]`` na liście N
   największych |f| (klucz ``seed``).
-- Brak szyfrowania (5)–(6): kontrakt przenosi gotowy wektor bitów, a scrambling to Dodatek D2.
+- Brak szyfrowania (5)–(6): kontrakt przenosi gotowy wektor bitów, a aplikacja nie szyfruje ładunku.
 - Brak kompensacji obcinania do [0, 255] (artykuł jej nie przewiduje): w blokach obejmujących
   pełny zakres jasności obcięcie zmienia odczyt pojedynczych bitów profilu B.
 - α = 0,21 zamiast 0,05 z tabel 2–3: wartość z artykułu dotyczy innej reguły (SVD) i na

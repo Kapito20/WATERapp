@@ -1,9 +1,9 @@
 """Zakładka Osadzanie: etap embed – nowa analiza, nośniki w 0_cover/ i obrazy ze znakiem w 1_embedded/.
 
-Odpowiedniki CLI: ``embed`` i ``import`` (``02_ARCHITECTURE.md`` §4), funkcja silnika ``engine.embed()``.
-Układ: ``agents/prompts/gui.md`` §7.2. Kilka algorytmów to niezależne gałęzie tego samego nośnika
-(``02_ARCHITECTURE.md`` §2), więc porównanie ma jeden kafelek na gałąź. Obraz, ładunek i lista
-algorytmów należą do konfiguracji wspólnej z Atak, Lab i Analiza (W23, ``gui.md`` §6).
+Odpowiedniki CLI: ``embed`` i ``import``, funkcja silnika ``engine.embed()``.
+Kilka algorytmów to niezależne gałęzie tego samego nośnika,
+więc porównanie ma jeden kafelek na gałąź. Obraz, ładunek i lista
+algorytmów należą do konfiguracji wspólnej z Atak, Lab i Analiza.
 """
 
 from collections.abc import Mapping
@@ -92,6 +92,7 @@ def _missing_choices(source: Path | None, choice: ui.PluginChoice) -> list[str]:
     missing = [] if source is not None else ["folderu obrazów (krok 1. Obraz nośny)"]
     if not choice.entries:
         missing.append("algorytmu (krok 3. Algorytmy)")
+    missing.extend(ui.plugin_range_missing(choice))
     return missing
 
 

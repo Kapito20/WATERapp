@@ -7,7 +7,7 @@ Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (reguła 512x5
 z core.image_mgr, pomost YCbCr dla wtyczek "Grayscale"), ładunek z logo według
 profilu (core.payload_mgr – ten sam wektor bitów co silnik), embed() i extract().
 Wtyczkom nieślepym (is_blind=False) przekazuje reference_image. Sprawdza zgodność
-z kontraktem z agents/project_rules/plugin.md, determinizm i BER oraz raportuje PSNR,
+z kontraktem BasePlugin (plugins/base_plugin.py), determinizm i BER oraz raportuje PSNR,
 SSIM i NCC (wycentrowane, Pearsona) liczone funkcjami core.metrics na
 effective_capacity_bits() bitach. Z --psnr-range (kalibracja siły na profilu A) PSNR
 i SSIM >= core.metrics.SSIM_MIN stają się kontrolami. Kod wyjścia 0 oznacza zaliczenie
@@ -152,7 +152,7 @@ def build_payload_bits(logo_path: Path, profile: PayloadProfile) -> np.ndarray:
     """Ładunek z logo wczytanego przez ``payload_mgr.load_logo`` (ścieżki Unicode, RGBA na białym tle).
 
     Profile A i B: ``payload_mgr.logo_to_bits`` – ten sam wektor bitów co silnik. Pomocniczy
-    profil C (Dodatek D1, poza ``payload_mgr.PROFILES``): logo szare 8 bitów na piksel.
+    profil C (poza ``payload_mgr.PROFILES``): logo szare 8 bitów na piksel.
     """
     logo = payload_mgr.load_logo(logo_path)
     if profile.key in payload_mgr.PROFILES:
@@ -186,7 +186,7 @@ def describe_array(array: Any) -> str:
 
 
 def params_schema_problems(schema: dict[str, Any]) -> list[str]:
-    """Zwraca listę naruszeń schematu PLUGIN_CONFIG['params'] według tabeli wpisu parametru (plugin.md §1.3)."""
+    """Zwraca listę naruszeń schematu PLUGIN_CONFIG['params'] według tabeli wpisu parametru."""
     problems: list[str] = []
     for name, spec in schema.items():
         if not isinstance(spec, dict) or "default" not in spec or spec.get("type") not in PARAM_TYPE_NAMES:
@@ -222,7 +222,7 @@ def param_entry_problems(spec: dict[str, Any]) -> list[str]:
 
 
 def config_value_problems(config: dict[str, Any]) -> list[str]:
-    """Zwraca listę niedozwolonych wartości pól PLUGIN_CONFIG według plugin.md §1.3."""
+    """Zwraca listę niedozwolonych wartości pól PLUGIN_CONFIG według schematu wpisu konfiguracji."""
     problems: list[str] = []
     domain = config.get("domain")
     if domain not in ALLOWED_DOMAINS:
@@ -249,7 +249,7 @@ def is_nonempty_text(value: Any) -> bool:
 
 
 def source_problems(source: Any) -> list[str]:
-    """Naruszenia słownika źródła naukowego PLUGIN_CONFIG['source'] (plugin.md §1.3)."""
+    """Naruszenia słownika źródła naukowego PLUGIN_CONFIG['source']."""
     if not isinstance(source, dict):
         return [f"wymagany słownik z kluczami {list(SOURCE_TEXT_KEYS)}, authors, year"]
     problems = [f"{key}: wymagany niepusty napis" for key in SOURCE_TEXT_KEYS if not is_nonempty_text(source.get(key))]

@@ -116,7 +116,7 @@ class WatermarkPlugin(BasePlugin):
         self._rows, self._cols = self._carrier_pixels()
 
     def effective_capacity_bits(self) -> int:
-        """Pojemność siatki przy bieżących parametrach (``plugin.md`` §1.2)."""
+        """Pojemność siatki przy bieżących parametrach."""
         return self._rows.size * BITS_PER_PIXEL
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:

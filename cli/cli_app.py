@@ -1,7 +1,7 @@
 """Interfejs wiersza poleceń WATERapp (Typer + Rich).
 
-Specyfikacja: ``02_ARCHITECTURE.md`` §2 (etapy, składnia ``--attack``, plik własny),
-§3 (sloty sesji, import plików, raport PDF) i §4 (równoważność GUI i CLI). Każda komenda to
+Komendy obejmują etapy potoku (także na pliku własnym), sloty sesji, import plików i raport PDF;
+każda ma odpowiednik w zakładce GUI. Każda komenda to
 jedno wywołanie ``core.engine``, ``core.storage_mgr`` lub ``core.report_mgr`` oraz prezentacja wyniku w tabelach Rich;
 obliczenia wykonuje wyłącznie ``core``.
 
@@ -23,6 +23,9 @@ Składnia opcji:
     dwóch sesji o tym samym zbiorze obrazów (np. Profil A vs B) bez uruchamiania silnika.
 """
 
+import codecs
+import io
+import sys
 from enum import StrEnum
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -33,7 +36,7 @@ import numpy as np
 import pandas as pd
 import typer
 from rich.console import Console
-from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TaskID, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
@@ -111,7 +114,7 @@ IMPORT_FILES_HELP: str = (
     "Pliki obrazów z dysku albo jeden folder obrazów (kopia do workspace/uploads/<nazwa>/ jako zbiór analizy "
     "zbiorczej; podfoldery pomijane). Z --plugin: pliki <klucz>_plugin.py."
 )
-PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i instrukcji tworzenia wtyczek w dokumentacji projektu"
+PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i kontraktu plugins/base_plugin.py"
 PLUGIN_IMPORT_HELP: str = (
     "Pliki wtyczek <klucz>_plugin.py przygotowane według "
     f"{PLUGIN_GUIDE}: testy test_plugin.py w osobnym procesie, po zaliczeniu kopia do workspace/plugins/."
@@ -238,8 +241,8 @@ def extract_command(
     if file is None:
         if any(option is not None for option in (plugin, logo, cover, output)):
             raise typer.BadParameter("Opcje --plugin, --logo, --cover i --output dotyczą wyłącznie ekstrakcji z --file.")
-        with _user_errors(), _progress_bar("extract") as on_progress:
-            report = engine.extract(on_progress=on_progress)
+        with _user_errors(), _pipeline_progress("extract") as (on_progress, on_evaluate_progress):
+            report = engine.extract(on_progress=on_progress, on_evaluate_progress=on_evaluate_progress)
         _print_results(report.results)
         _print_results_location()
         _finish(report.errors)
@@ -263,7 +266,7 @@ def run_command(
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
 ) -> None:
     """Analiza pojedyncza: embed → attack → extract (z oceną) dla jednego obrazu."""
-    with _user_errors(), console.status("Potok embed → attack → extract…"):
+    with _user_errors(), console.status("Potok embed → attack → extract → obliczanie metryk…"):
         report = engine.run(
             image,
             [engine.parse_plugin_spec(option) for option in plugins],
@@ -290,7 +293,7 @@ def benchmark_command(
     fpr: Annotated[bool, typer.Option("--fpr", help=FPR_OPTION_HELP)] = False,
 ) -> None:
     """Analiza statystyczna: folder obrazów × wtyczki × ataki, z raportem zbiorczym (z --fpr także plan FPR)."""
-    with _user_errors(), _progress_bar("benchmark") as on_progress:
+    with _user_errors(), _pipeline_progress("benchmark") as (on_progress, on_evaluate_progress):
         report = engine.benchmark(
             folder,
             [engine.parse_plugin_spec(option) for option in plugins],
@@ -301,6 +304,7 @@ def benchmark_command(
             seed=seed,
             on_progress=on_progress,
             fpr=fpr,
+            on_evaluate_progress=on_evaluate_progress,
         )
     if not report.results.empty:
         _print_summary(metrics.summarize_results(report.results), "Raport zbiorczy (benchmark)")
@@ -357,11 +361,12 @@ def report_command(
             return
     with _user_errors():
         session_dir = _existing_slot(slot)
+        compare_dir = _existing_slot(compare) if compare is not None else None
         has_fpr = storage_mgr.fpr_results_path(session_dir).is_file()
         results = None
-        if storage_mgr.results_path(session_dir).is_file() or not has_fpr:
+        if compare_dir is None and (storage_mgr.results_path(session_dir).is_file() or not has_fpr):
             results = storage_mgr.read_results(session_dir)
-        fpr_results = storage_mgr.read_fpr_results(session_dir) if has_fpr else None
+        fpr_results = storage_mgr.read_fpr_results(session_dir) if (compare_dir is None and has_fpr) else None
     if results is not None and compare is None:
         _print_summary(metrics.summarize_results(results), f"Raport zbiorczy: {slot}")
     if fpr_results is not None and compare is None:
@@ -369,7 +374,11 @@ def report_command(
     if pdf is None:
         return
     with _user_errors(), console.status("Raport PDF…"):
-        document = report_mgr.export_pdf(session_dir)
+        document = report_mgr.export_pdf(
+            session_dir,
+            heatmap_colorscale=report_mgr.DEFAULT_HEATMAP_COLORSCALE,
+            compare_session=compare_dir,
+        )
         pdf.parent.mkdir(parents=True, exist_ok=True)
         pdf.write_bytes(document)
     console.print(f"Raport PDF: {pdf.resolve()} ({len(document) // 1024} KiB)")
@@ -562,6 +571,26 @@ def _progress_bar(description: str) -> Iterator[Callable[[int, int], None]]:
             progress.update(task, completed=done, total=total)
 
         yield on_progress
+
+
+@contextmanager
+def _pipeline_progress(description: str) -> Iterator[tuple[Callable[[int, int], None], Callable[[int, int], None]]]:
+    """Pasek postępu Rich dla operacji oraz etapu obliczania metryk (``evaluate``)."""
+    columns = (TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn())
+    with Progress(*columns, console=console, transient=True) as progress:
+        main_task = progress.add_task(description, total=None)
+        metrics_task: TaskID | None = None
+
+        def on_progress(done: int, total: int) -> None:
+            progress.update(main_task, completed=done, total=total)
+
+        def on_evaluate_progress(done: int, total: int) -> None:
+            nonlocal metrics_task
+            if metrics_task is None:
+                metrics_task = progress.add_task("Obliczanie metryk", total=total)
+            progress.update(metrics_task, completed=done, total=total)
+
+        yield on_progress, on_evaluate_progress
 
 
 def _finish(errors: Sequence[str]) -> None:
@@ -785,5 +814,24 @@ def _yes_no(value: bool) -> str:
     return "tak" if value else "nie"
 
 
-if __name__ == "__main__":
+def use_utf8_output() -> None:
+    """Przełącza przekierowane ``stdout`` i ``stderr`` o kodowaniu innym niż UTF-8 (np. ``cp1252``) na UTF-8.
+
+    Rich i Typer wypisują znaki spoza takiej strony kodowej (polskie litery, ``→``, ``∞`` przy
+    ``attack_psnr = inf``, znaki spinnera), co przerywało komendę błędem ``UnicodeEncodeError``.
+    Interaktywna konsola Windows ma już strumień UTF-8, więc zmiana dotyczy wyłącznie przekierowań
+    do pliku i potoku.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and codecs.lookup(stream.encoding).name != "utf-8":
+            stream.reconfigure(encoding="utf-8")
+
+
+def main() -> None:
+    """Punkt wejścia ``python -m cli.cli_app``."""
+    use_utf8_output()
     app()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,10 +1,10 @@
 """
-Szablon wtyczki WATERapp (plugin.md §7, projekt.md §4): działający przykład, który przechodzi
+Szablon wtyczki WATERapp: działający przykład, który przechodzi
 ``test_plugin.py``. Skopiuj go jako ``<klucz>_plugin.py`` (klucz: małe litery ASCII, cyfry i ``_``),
 a następnie zastąp ten docstring, ``PLUGIN_CONFIG`` i metody kroków (``_block_means``,
 ``_quantize_means``, ``_decode_means``) algorytmem z artykułu. Zachowaj sygnatury ``__init__()``,
 ``embed()`` i ``extract()``, walidację pomocnikami ``BasePlugin`` (``_validate_image``,
-``_validate_payload``, ``_require_in_range``, ``_require_choice``; plugin.md §1.2) z granicami
+``_validate_payload``, ``_require_in_range``, ``_require_choice``) z granicami
 parametrów ze stałych modułu użytych też w ``PLUGIN_CONFIG["params"]``, osadzanie pierwszych
 ``effective_capacity_bits()`` bitów z dopełnieniem zerami w ``extract()`` oraz końcowe
 ``clip/round/uint8``. Gdy pojemność zależy od ``params`` (np. poziom dekompozycji), nadpisz
@@ -23,7 +23,7 @@ Opis działania i mapowanie pseudokodu:
 - Krok 2 (Embedding): modulacja z ditherem (DM-QIM), kwantyzator bitu ``b`` z przesunięciem
   ``d_b = ±Δ/4``: ``m' = Δ · round((m − d_b) / Δ) + d_b``; cały blok przesuwany o ``m' − m``
   → ``_quantize_means``.
-- Krok 3 (Post-processing): kompensacja obcinania (plugin.md §3) – punkt kraty poza ``[0, 255]``
+- Krok 3 (Post-processing): kompensacja obcinania – punkt kraty poza ``[0, 255]``
   zastępuje sąsiedni punkt tej samej kraty, a różnicę średniej utraconą przez ``np.clip`` przejmują
   piksele nienasycone bloku → ``_feasible_targets``, ``_shift_blocks``; na końcu ``clip/round/uint8``.
 - Krok 4 (Extraction): bit = indeks kraty ``d_b`` najbliższej średniej odebranego bloku
@@ -32,7 +32,7 @@ Opis działania i mapowanie pseudokodu:
 Ograniczenia i pojemność:
 - 4096 bloków × 1 bit = 4096 bitów (profile A i B).
 - Przesunięcie bloku mieści się w ``[−Δ/2, Δ/2]`` (poza kompensacją obcinania), więc
-  ``MSE ≈ Δ² / 12`` na blok nośny; kalibracja na ``src/example.png`` dla profilu A (plugin.md §5):
+  ``MSE ≈ Δ² / 12`` na blok nośny; kalibracja na ``src/example.png`` dla profilu A:
   ``Δ = 15`` daje PSNR (RGB) 40,39 dB i SSIM 0,958 (``Δ = 14``: 40,49 dB; ``Δ = 16``: 39,59 dB).
 - Hiperparametry domyślne: delta=15.0, seed=42.
 
@@ -108,7 +108,7 @@ class WatermarkPlugin(BasePlugin):
         """Osadza po jednym bicie w średniej kolejnych bloków permutacji.
 
         Ładunek dłuższy niż ``effective_capacity_bits()`` jest osadzany w pierwszych
-        ``effective_capacity_bits()`` bitach (plugin.md §3).
+        ``effective_capacity_bits()`` bitach.
 
         Args:
             image: Kanał Y ``(512, 512)``, ``uint8``.
@@ -139,7 +139,7 @@ class WatermarkPlugin(BasePlugin):
     ) -> np.ndarray:
         """Odczytuje bity z najbliższej kraty kwantyzatora średniej każdego bloku.
 
-        Bity powyżej ``effective_capacity_bits()`` są dopełniane zerami (plugin.md §3).
+        Bity powyżej ``effective_capacity_bits()`` są dopełniane zerami.
 
         Args:
             watermarked_image: Kanał Y ``(512, 512)``, ``uint8``, potencjalnie po ataku.

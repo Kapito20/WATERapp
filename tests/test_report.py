@@ -7,6 +7,7 @@ import math
 import re
 import shutil
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pandas as pd
 import pytest
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
+from matplotlib.text import Annotation, Text
 from scipy import stats
 from typer.testing import CliRunner
 
@@ -121,6 +123,7 @@ def test_detect_scenarios_in_table_order(results: pd.DataFrame) -> None:
         (report_mgr.SCENARIO_ROBUSTNESS, None, "jpeg+gaussian_noise", None),
         (report_mgr.SCENARIO_DEGRADATION, None, None, None),
         (report_mgr.SCENARIO_TRADEOFF, None, None, None),
+        (report_mgr.SCENARIO_ATTACK_PARAM, None, "jpeg", "quality"),
         (report_mgr.SCENARIO_ATTACK_PARAM, "dct", "jpeg", "quality"),
         (report_mgr.SCENARIO_ATTACK_PARAM, "lsb", "jpeg", "quality"),
         (report_mgr.SCENARIO_PLUGIN_PARAM, "dct", None, "quant_scale"),
@@ -131,13 +134,14 @@ def test_detect_scenarios_in_table_order(results: pd.DataFrame) -> None:
     assert scenarios[1].title == "Wpływ algorytmu na odporność na jpeg"
     assert scenarios[4].title == "Odporność a degradacja obrazu po ataku"
     assert scenarios[5].title == "Kompromis niewidoczność–odporność"
-    assert scenarios[6].title == "BER, NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH"
-    assert report_mgr.scenario_title(scenarios[6], "ncc") == "NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH"
+    assert scenarios[6].title == "Wpływ parametru jpeg.quality na BER i NCC wszystkich algorytmów"
+    assert scenarios[7].title == "BER, NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH"
+    assert report_mgr.scenario_title(scenarios[7], "ncc") == "NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH"
     assert report_mgr.scenario_title(scenarios[1], "ncc") == scenarios[1].title
-    assert scenarios[8].title == "PSNR, SSIM, BER i NCC w funkcji quant_scale – DCT-RDH (seed=42)"
-    assert scenarios[8].fixed_params == '{"seed": 42}'
-    assert scenarios[9].title == "Średni BER: algorytm × atak"
-    assert scenarios[10].title == "Znaki odzyskane: algorytm × atak"
+    assert scenarios[9].title == "PSNR, SSIM, BER i NCC w funkcji quant_scale – DCT-RDH (seed=42)"
+    assert scenarios[9].fixed_params == '{"seed": 42}'
+    assert scenarios[10].title == "Średni BER: algorytm × atak"
+    assert scenarios[11].title == "Znaki odzyskane: algorytm × atak"
 
 
 def test_degradation_requires_attack_quality_values(results: pd.DataFrame) -> None:
@@ -519,12 +523,25 @@ def _session_bytes(session: Path) -> dict[str, bytes]:
     return {path.relative_to(session).as_posix(): path.read_bytes() for path in sorted(session.rglob("*")) if path.is_file()}
 
 
-def _export_without_glyph_warnings(session: Path, caplog: pytest.LogCaptureFixture) -> bytes:
+def _export_without_glyph_warnings(
+    session: Path,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    workspace: Path = storage_mgr.WORKSPACE_DIR,
+    heatmap_colorscale: str = report_mgr.DEFAULT_HEATMAP_COLORSCALE,
+    compare_session: Path | None = None,
+) -> bytes:
     with warnings.catch_warnings(record=True) as caught, caplog.at_level(logging.WARNING):
         warnings.simplefilter("always")
-        document = report_mgr.export_pdf(session)
-    glyph_messages = [str(warning.message) for warning in caught] + [record.getMessage() for record in caplog.records]
-    assert not [message for message in glyph_messages if "Glyph" in message or "glyph" in message]
+        document = report_mgr.export_pdf(
+            session,
+            workspace=workspace,
+            heatmap_colorscale=heatmap_colorscale,
+            compare_session=compare_session,
+        )
+    messages = [str(warning.message) for warning in caught] + [record.getMessage() for record in caplog.records]
+    assert not [message for message in messages if "Glyph" in message or "glyph" in message]
+    assert not [message for message in messages if "constrained_layout" in message]
     return document
 
 
@@ -657,6 +674,8 @@ def test_user_plugin_of_isolated_workspace_has_registry_color_order_and_name(tmp
     assert report.errors == []
     session = storage_mgr.current_dir(workspace)
     user_color = report_mgr.PLUGIN_PALETTE[registry.index(USER_PLUGIN_KEY) % len(report_mgr.PLUGIN_PALETTE)]
+    pdf_user_color = report_mgr.PDF_PLUGIN_PALETTE[registry.index(USER_PLUGIN_KEY) % len(report_mgr.PDF_PLUGIN_PALETTE)]
+    pdf_lsb_color = report_mgr.plugin_color("lsb", workspace, palette=report_mgr.PDF_PLUGIN_PALETTE)
 
     pages = report_mgr.report_pages(session, workspace)
 
@@ -667,12 +686,12 @@ def test_user_plugin_of_isolated_workspace_has_registry_color_order_and_name(tmp
     quality = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_QUALITY))
     assert f"Algorytmy: LSB, {USER_PLUGIN_NAME}" in quality.get_suptitle()
     for axis in quality.axes:
-        scatter_colors = [to_hex(rgba) for rgba in axis.collections[-1].get_facecolors()]
-        assert scatter_colors == [report_mgr.plugin_color("lsb", workspace), user_color]
+        scatter_colors = [to_hex(col.get_facecolors()[0]).upper() for col in axis.collections if len(col.get_facecolors())]
+        assert scatter_colors == [pdf_lsb_color.upper(), pdf_user_color.upper()]
     tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
-    assert {series.get_label(): to_hex(series.lines[0].get_color()) for series in tradeoff.axes[0].containers} == {
-        "LSB · ataki klasyczne": report_mgr.plugin_color("lsb", workspace),
-        f"{USER_PLUGIN_NAME} · ataki klasyczne": user_color,
+    assert {series.get_label(): to_hex(series.lines[0].get_color()).upper() for series in tradeoff.axes[0].containers} == {
+        "LSB · ataki klasyczne": pdf_lsb_color.upper(),
+        f"{USER_PLUGIN_NAME} · ataki klasyczne": pdf_user_color.upper(),
     }
 
 
@@ -699,6 +718,39 @@ def test_export_pdf_of_session_with_dl_attacks_draws_family_series(
         "jpeg+gaussian_noise",
     ]
     assert _page_count(document) == len(pages)
+
+
+def _close_tradeoff_results(results: pd.DataFrame) -> pd.DataFrame:
+    """Przebieg ``quant_scale`` o PSNR różniącym się o 0,2 dB i rodzina DL o BER bliskim rodzinie klasycznej."""
+    close = results.copy()
+    dct = close["plugin"] == "dct"
+    quant_scale = close.loc[dct, "params"].map(lambda params: json.loads(params)["quant_scale"])
+    close.loc[dct, "psnr"] = 40.0 + 0.4 * quant_scale + 0.1 * close.loc[dct, "image"].eq(IMAGES[1])
+    attacked = close[close["attack"] != metrics.NO_ATTACK]
+    variants = list(zip(attacked["attack"], attacked["attack_params"], strict=True))
+    quality = {variant: index + 1 for index, variant in enumerate(dict.fromkeys(variants))}
+    dl_rows = attacked.assign(
+        attack="dl_regen", attack_params=[storage_mgr.canonical_json([{"quality": quality[variant]}]) for variant in variants]
+    )
+    return pd.concat([close, dl_rows], ignore_index=True)
+
+
+def test_tradeoff_point_labels_of_close_sweep_points_do_not_overlap(results: pd.DataFrame, tmp_path: Path) -> None:
+    session = tmp_path / "sesja_kompromis"
+    _write_manifest(session, list(IMAGES))
+    _close_tradeoff_results(results).to_csv(storage_mgr.results_path(session), index=False)
+
+    pages = report_mgr.report_pages(session, tmp_path)
+    tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
+    tradeoff.canvas.draw()
+    renderer = tradeoff.canvas.get_renderer()
+    labels = [
+        text for text in tradeoff.axes[0].texts if isinstance(text, Annotation) and text.xycoords == "data" and text.get_visible()
+    ]
+    boxes = [Text.get_window_extent(label, renderer) for label in labels]
+
+    assert sorted(label.get_text() for label in labels) == ["LSB", "quant_scale=0.5", "quant_scale=1.0", "quant_scale=1.5"]
+    assert not any(first.overlaps(second) for index, first in enumerate(boxes) for second in boxes[index + 1 :])
 
 
 def _stage_page(session: Path, workspace: Path) -> Figure:
@@ -874,6 +926,9 @@ def test_scenario_tables_have_confidence_interval_over_images(results: pd.DataFr
         "ber_std",
         "ber_ci_low",
         "ber_ci_high",
+        "ber_q1",
+        "ber_median",
+        "ber_q3",
         "ber_min",
         "ber_max",
     ]
@@ -1070,25 +1125,39 @@ def test_degradation_numeric_sweep_and_series_colors(results: pd.DataFrame) -> N
     assert len(set(dct_colors)) == 3
 
 
-def test_degradation_pdf_draws_two_rows_and_colorbar_for_numeric_sweep(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    report = engine.run(
+def test_degradation_pdf_draws_two_rows_and_suppresses_plugin_only_sweep(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    # Sesja z samym przekrojem parametru wtyczki na stałych atakach pomija SCENARIO_DEGRADATION.
+    plugin_only_ws = tmp_path / "plugin_only"
+    report_p = engine.run(
         EXAMPLE_IMAGE,
         [("dct", {"quant_scale": 0.5}), ("dct", {"quant_scale": 1.0}), ("dct", {"quant_scale": 1.5})],
         ["jpeg", "rotation"],
-        workspace=tmp_path,
+        workspace=plugin_only_ws,
+    )
+    assert report_p.errors == []
+    plugin_only_scenarios = report_mgr.detect_scenarios(storage_mgr.read_results(storage_mgr.current_dir(plugin_only_ws)))
+    assert report_mgr.SCENARIO_DEGRADATION not in {scenario.kind for scenario in plugin_only_scenarios}
+
+    # Sesja z przebiegiem parametru ataku sygnałowego i geometrycznego generuje oba wiersze degradacji w PDF.
+    attack_ws = tmp_path / "attack_sweep"
+    report = engine.run(
+        EXAMPLE_IMAGE,
+        ["dct"],
+        [[("jpeg", {"quality": "30..70..20"})], [("rotation", {"angle": "5..15..5"})]],
+        workspace=attack_ws,
     )
     assert report.errors == []
-    session = storage_mgr.current_dir(tmp_path)
+    session = storage_mgr.current_dir(attack_ws)
     results_df = storage_mgr.read_results(session)
     scenarios = report_mgr.detect_scenarios(results_df)
     degradation_index = [scenario.kind for scenario in scenarios].index(report_mgr.SCENARIO_DEGRADATION)
 
-    pages = report_mgr.report_pages(session, workspace=tmp_path)
+    pages = report_mgr.report_pages(session, workspace=attack_ws)
     degradation_page = pages[4 + degradation_index]
     document = _export_without_glyph_warnings(session, caplog)
 
-    # 2 wiersze (sygnałowe + geometryczne) × 2 metryki (BER + NCC) + 1 oś paska kolorów
-    assert len(degradation_page.axes) == 5
+    # 2 wiersze (sygnałowe + geometryczne) × 2 metryki (BER + NCC)
+    assert len(degradation_page.axes) == 4
     assert _page_count(document) == 4 + len(scenarios)
 
 
@@ -1169,37 +1238,37 @@ def test_unified_charts_variant_colors_low_values_and_clean_hover(results: pd.Da
     assert not any("none" in text for text in ber_annotations)
     assert ber_axis.get_ylim()[0] <= report_mgr.ZERO_FLOOR_MARGIN
 
-    # 3. Dymek hover: 2× rozmiar (24 px), brak surowego NaN dla n = 1, poprawne 95% CI dla n >= 2.
-    assert analysis.HOVER_FONT_SIZE == 24
+    # 3. Dymek hover: 13–14 px, brak surowego NaN dla n = 1, poprawne 95% CI dla n >= 2.
+    assert 13 <= analysis.HOVER_FONT_SIZE <= 14
     hover_n1 = analysis._metric_hover_lines(
         {"ncc_mean": 0.9922, "ncc_ci_low": float("nan"), "ncc_ci_high": float("nan"), "ncc_min": 0.9922, "ncc_max": 0.9922, "n": 1},
         "ncc",
     )
-    assert "NaN" not in hover_n1 and "nan" not in hover_n1 and "brak 95% CI dla 1 obrazu" in hover_n1
+    assert "NaN" not in hover_n1 and "nan" not in hover_n1 and "n = 1" in hover_n1
     hover_n5 = analysis._metric_hover_lines(
         {"ncc_mean": 1.0, "ncc_ci_low": 1.0, "ncc_ci_high": 1.0, "ncc_min": 1.0, "ncc_max": 1.0, "n": 5},
         "ncc",
     )
     assert "95% CI: [1.0000; 1.0000]" in hover_n5 and "n = 5 obrazów" in hover_n5
 
-    # 4. Etykiety słupków: 0.0000 wyraźnie widoczne, NaN (brak wtyczki w sesji) puste.
+    # 4. Etykiety punktów: 0.0000 wyraźnie widoczne, NaN (brak wtyczki w sesji) puste.
     assert analysis._bar_value_labels(pd.Series([0.0, float("nan"), 0.0047]), "ber") == ["0.0000", "", "0.0047"]
 
-    # 5. Wykresy Plotly dla odporności: tryb linii sweepu, tryb 1 ataku dla wielu wtyczek (duże punkty + aproksymacja) i zero-floor.
+    # 5. Wykresy Plotly dla odporności: dokładna łamana dla sweepu, dot-and-interval (zero linii łączących) dla kategorii.
     sweep_frame = analysis._chart_frame(sweep_table, report_mgr.series_labels(dct_only))
     sweep_info = report_mgr.degradation_numeric_sweep(sweep_frame)
     assert sweep_info is not None
     sweep_fig = analysis._robustness_sweep_line(sweep_frame, "ber", sweep_info)
     analysis._apply_zero_floor(sweep_fig, "ber")
     assert sweep_fig.layout.yaxis.range[0] == pytest.approx(report_mgr.ZERO_FLOOR_MARGIN)
-    marker_traces = [trace for trace in sweep_fig.data if getattr(trace, "mode", "") == "markers"]
-    assert marker_traces and "NaN" not in str(marker_traces[0].customdata)
+    line_marker_traces = [trace for trace in sweep_fig.data if getattr(trace, "mode", "") == "lines+markers"]
+    assert line_marker_traces and "NaN" not in str(line_marker_traces[0].customdata)
     assert all(trace.type != "bar" for trace in sweep_fig.data)
 
     multi_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_ROBUSTNESS, attack="gaussian_noise"))
     multi_frame = analysis._chart_frame(multi_table, report_mgr.series_labels(results))
-    comp_fig, comp_x_title, used_approx = analysis._single_metric_comparison_figure(multi_frame, "ber", include_attack=True)
-    assert used_approx
+    comp_fig, comp_x_title, is_sweep = analysis._single_metric_comparison_figure(multi_frame, "ber", include_attack=True)
+    assert is_sweep
     assert "quant_scale" in comp_x_title
     assert all(trace.type != "bar" for trace in comp_fig.data)
     assert any("odniesienie" in (trace.name or "") for trace in comp_fig.data)
@@ -1209,10 +1278,18 @@ def test_unified_charts_variant_colors_low_values_and_clean_hover(results: pd.Da
         discrete_rows, _scenario(discrete_rows, report_mgr.SCENARIO_ROBUSTNESS, attack="gaussian_noise")
     )
     discrete_frame = analysis._chart_frame(discrete_table, report_mgr.series_labels(discrete_rows))
-    discrete_fig, discrete_x_title, _ = analysis._single_metric_comparison_figure(discrete_frame, "ber", include_attack=True)
+    discrete_fig, discrete_x_title, discrete_is_sweep = analysis._single_metric_comparison_figure(
+        discrete_frame, "ber", include_attack=True
+    )
+    assert discrete_is_sweep is False
     assert discrete_x_title == analysis.SERIES_AXIS_TITLE
     assert discrete_fig.layout.showlegend is False
     assert all(trace.type != "bar" for trace in discrete_fig.data)
+    # Brak sztucznych linii łączących między kategoriami (tylko wąsy z separatorami None, markery i etykiety).
+    connecting_lines = [
+        trace for trace in discrete_fig.data if getattr(trace, "mode", "") == "lines" and None not in list(trace.x)
+    ]
+    assert connecting_lines == []
     text_traces = [trace for trace in discrete_fig.data if getattr(trace, "mode", "") == "text"]
     assert len(text_traces) == 1 and len(text_traces[0].text) == 2
 
@@ -1263,21 +1340,15 @@ def test_approximation_curve_plugin_sweeps_and_large_session_readability(
     assert "LSB" in sample
     assert "DCT-RDH (quant_scale=0.2)" in sample and "DCT-RDH (quant_scale=4.1)" in sample
 
-    # 3. Wykresy porównawcze GUI dla 41 serii: brak słupków, linia aproksymacji LOESS, linia odniesienia LSB i kompaktowa legenda degradacji.
+    # 3. Wykresy porównawcze GUI dla 41 serii: brak słupków, dokładne łamane punkt-do-punktu, linia odniesienia LSB
+    # oraz brak zniekształconego wykresu degradacji dla sesji z samym przebiegiem parametru wtyczki.
     labels = report_mgr.series_labels(large)
     quality_frame = analysis._chart_frame(quality_table, labels)
-    q_fig, q_x_title, q_approx = analysis._single_metric_comparison_figure(quality_frame, "psnr")
-    assert q_approx and "quant_scale" in q_x_title
+    q_fig, q_x_title, q_is_sweep = analysis._single_metric_comparison_figure(quality_frame, "psnr")
+    assert q_is_sweep and "quant_scale" in q_x_title
     assert all(trace.type != "bar" for trace in q_fig.data)
     assert any("LSB (odniesienie:" in (trace.name or "") for trace in q_fig.data)
-
-    deg_table = report_mgr.scenario_table(large, _scenario(large, report_mgr.SCENARIO_DEGRADATION))
-    deg_frame = analysis._chart_frame(deg_table, labels)
-    symbols = {attack: analysis.ATTACK_SYMBOLS[i] for i, attack in enumerate(report_mgr.attack_names(deg_frame))}
-    deg_fig, deg_hidden = analysis._degradation_sweep_figure(deg_frame, "ber", "dct", sweeps["dct"], symbols)
-    assert deg_hidden is True
-    legend_entries = [trace.name for trace in deg_fig.data if trace.showlegend is not False]
-    assert len(legend_entries) <= 6 and any("LSB (odniesienie)" == name for name in legend_entries)
+    assert report_mgr.SCENARIO_DEGRADATION not in {scenario.kind for scenario in report_mgr.detect_scenarios(large)}
 
     # 4. Raport PDF dla 41 serii: wielostronicowa macierz BER (2 strony dla 41 > 24), brak ostrzeżeń o glifach.
     session = tmp_path / "duza_sesja"
@@ -1357,8 +1428,8 @@ def test_per_entry_plugin_ranges_support_multiple_algorithms_and_second_param(mo
     seed_bounds(2, "dwt_svd", "delta", 20.0, 60.0, 20.0)
 
     requests = ui._state_plugin_requests(plugins)
-    assert requests[0][0] == "dct" and requests[0][1]["quant_scale"] == "0.500..1.500..0.500"
-    assert requests[1][0] == "dwt_svd" and requests[1][1]["delta"] == "20.000..60.000..20.000"
+    assert requests[0][0] == "dct" and requests[0][1]["quant_scale"] == "0.50..1.50..0.50"
+    assert requests[1][0] == "dwt_svd" and requests[1][1]["delta"] == "20..60..20"
     assert ui._duplicate_groups(requests) == []
     resolved = engine.resolve_plugins(requests, payload_mgr.get_profile("A"))
     assert len(resolved) == 6
@@ -1373,7 +1444,7 @@ def test_per_entry_plugin_ranges_support_multiple_algorithms_and_second_param(mo
     seed_bounds(3, "dct", "num_sets", 1, 3, 1)
 
     same_algo_requests = ui._state_plugin_requests(plugins)
-    assert same_algo_requests[0][1]["quant_scale"] == "0.500..1.500..0.500"
+    assert same_algo_requests[0][1]["quant_scale"] == "0.50..1.50..0.50"
     assert same_algo_requests[1][1]["num_sets"] == "1..3..1"
     assert ui._duplicate_groups(same_algo_requests) == []
     same_algo_resolved = engine.resolve_plugins(same_algo_requests, payload_mgr.get_profile("A"))
@@ -1407,3 +1478,969 @@ def test_per_entry_plugin_ranges_support_multiple_algorithms_and_second_param(mo
     short_second = [same_algo_requests[0], ("dct", {**same_algo_requests[1][1], "num_sets": "1..2..1"})]
     missing_short = lab_module._plugin_sweep_missing(choice_both, short_second, plugins)
     assert len(missing_short) == 1 and "#2" in missing_short[0] and "num_sets" in missing_short[0]
+
+
+def test_adaptive_float_spec_covers_all_plugin_and_attack_domains() -> None:
+    from gui import views as ui
+
+    alpha = ui.adaptive_float_spec(0.001, 0.9, 0.21)
+    assert alpha == ui.FloatControlSpec(0.001, 3, True) and alpha.format == "%.3f"
+
+    delta_stdm = ui.adaptive_float_spec(8.0, 255.0, 132.0)
+    assert delta_stdm == ui.FloatControlSpec(1.0, 0, True) and delta_stdm.format == "%.0f"
+
+    delta_svd = ui.adaptive_float_spec(4.0, 512.0, 52.0)
+    assert delta_svd == ui.FloatControlSpec(1.0, 0, True) and delta_svd.format == "%.0f"
+
+    quant = ui.adaptive_float_spec(0.1, 4.0, 0.7)
+    assert quant == ui.FloatControlSpec(0.01, 2, True) and quant.format == "%.2f"
+
+    sigma = ui.adaptive_float_spec(0.0, 50.0, 5.0)
+    assert sigma == ui.FloatControlSpec(0.1, 1, True) and sigma.format == "%.1f"
+
+    angle = ui.adaptive_float_spec(-180.0, 180.0, 5.0)
+    assert angle == ui.FloatControlSpec(1.0, 0, True) and angle.format == "%.0f"
+
+    fine_default = ui.adaptive_float_spec(0.0, 100.0, 0.25)
+    assert fine_default == ui.FloatControlSpec(0.01, 2, True)
+
+    huge_steps_fallback = ui.adaptive_float_spec(0.0, 1000.0, 0.005)
+    assert huge_steps_fallback.use_slider is False and huge_steps_fallback.decimals == 3
+
+
+def test_attack_range_targets_exclude_seed_inactive_cropping_and_cascades() -> None:
+    from core import attack_mgr
+    from gui import views as ui
+
+    noise = ui.AttackEntry(1, [("gaussian_noise", attack_mgr.resolve_params("gaussian_noise"))])
+    sp = ui.AttackEntry(2, [("salt_pepper", attack_mgr.resolve_params("salt_pepper"))])
+    rot = ui.AttackEntry(3, [("rotation", attack_mgr.resolve_params("rotation"))])
+    crop_fraction = ui.AttackEntry(4, [("cropping", attack_mgr.resolve_params("cropping"))])
+    crop_region = ui.AttackEntry(
+        5, [("cropping", attack_mgr.resolve_params("cropping", {"x": 50, "y": 40, "width": 200, "height": 180}))]
+    )
+    cascade = ui.AttackEntry(
+        6,
+        [
+            ("jpeg", attack_mgr.resolve_params("jpeg")),
+            ("median", attack_mgr.resolve_params("median")),
+        ],
+    )
+
+    assert [t.param for t in ui.attack_range_targets([noise])] == ["sigma"]
+    assert [t.param for t in ui.attack_range_targets([sp])] == ["amount"]
+    assert [t.param for t in ui.attack_range_targets([rot])] == ["angle"]
+    assert [t.param for t in ui.attack_range_targets([crop_fraction])] == ["fraction"]
+
+    region_targets = ui.attack_range_targets([crop_region])
+    assert [t.param for t in region_targets] == ["x", "y", "width", "height"]
+    assert {t.param: t.low for t in region_targets}["width"] == 1
+    assert {t.param: t.low for t in region_targets}["height"] == 1
+    assert ui.attack_range_targets([cascade]) == []
+
+
+def test_attack_entries_stable_cascade_id_and_independent_ranges(monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit as st
+
+    from core import attack_mgr
+    from gui import views as ui
+
+    state: dict[str, Any] = {ui.CONFIG_REGISTRY_KEY: set()}
+    monkeypatch.setattr(st, "session_state", state)
+
+    entries = ui._attack_entries(ui.CONFIG_PREFIX, default=ui.default_attacks())
+    assert [entry.cascade_id for entry in entries[:3]] == [1, 2, 3]
+    jpeg_entry, noise_entry, sp_entry = entries[0], entries[1], entries[2]
+    assert jpeg_entry.steps[0][0] == "jpeg"
+    assert noise_entry.steps[0][0] == "gaussian_noise"
+    assert sp_entry.steps[0][0] == "salt_pepper"
+
+    def seed_attack_bounds(cascade_id: int, attack: str, param: str, start: Any, stop: Any, step: Any) -> None:
+        prefix = ui._range_key(ui.CONFIG_ATTACK_RANGE_KEY, f"{cascade_id}-{attack}-{param}")
+        for suffix, value in zip(ui.RANGE_BOUNDS, (start, stop, step), strict=True):
+            ui._seed(ui._param_key(prefix, suffix), value)
+
+    # Dwa niezależne zakresy naraz: jpeg (#1) i gaussian_noise (#2).
+    ui._seed(ui._attack_range_enabled_key(jpeg_entry.cascade_id), True)
+    seed_attack_bounds(jpeg_entry.cascade_id, "jpeg", "quality", 50, 90, 20)
+    ui._seed(ui._attack_range_enabled_key(noise_entry.cascade_id), True)
+    seed_attack_bounds(noise_entry.cascade_id, "gaussian_noise", "sigma", 2.0, 10.0, 4.0)
+
+    attacks = ui._state_attacks()
+    assert attacks[0] == [("jpeg", {"quality": "50..90..20"})]
+    assert attacks[1][0][0] == "gaussian_noise" and attacks[1][0][1]["sigma"] == "2.0..10.0..4.0"
+    assert attacks[2][0][0] == "salt_pepper" and attacks[2][0][1]["amount"] == 0.01
+    expanded = engine.resolve_cascades(attacks)
+    assert sum(1 for cascade in expanded if cascade[0][0] == "jpeg") == 3
+    assert sum(1 for cascade in expanded if cascade[0][0] == "gaussian_noise") == 3
+
+    # Usunięcie wcześniejszego ataku (#1 jpeg) sprząta jego klucze i nie przesuwa zakresu #2 na sąsiedni atak.
+    ui._remove_step(ui.CONFIG_PREFIX, jpeg_entry.cascade_id, 0)
+    assert ui._attack_range_enabled_key(jpeg_entry.cascade_id) not in state
+    assert ui._attack_range_enabled_key(noise_entry.cascade_id) in state
+    remaining_attacks = ui._state_attacks()
+    assert remaining_attacks[0][0][0] == "gaussian_noise" and remaining_attacks[0][0][1]["sigma"] == "2.0..10.0..4.0"
+    assert remaining_attacks[1][0][0] == "salt_pepper" and remaining_attacks[1][0][1]["amount"] == 0.01
+
+    # Dopisanie drugiego kroku zamienia pozycję #2 w kaskadę i wyłącza/sprząta jej klucze zakresu.
+    ui._store_step(
+        ui.StepEditorTarget(ui.CONFIG_PREFIX, noise_entry.cascade_id, None, 1),
+        ("median", attack_mgr.resolve_params("median")),
+    )
+    assert ui._attack_range_enabled_key(noise_entry.cascade_id) not in state
+    cascade_attacks = ui._state_attacks()
+    assert len(cascade_attacks[0]) == 2 and cascade_attacks[0][0][1]["sigma"] == 5.0
+
+
+def test_default_range_windows_live_validation_and_lab_three_columns() -> None:
+    import ast
+    import types
+
+    from core import attack_mgr
+    from gui import views as ui
+
+    # Domyślne zakresy min..max z krokiem dającym ~10 równomiernie rozłożonych punktów.
+    jpeg_target = ui.step_range_targets("jpeg", attack_mgr.resolve_params("jpeg"), cascade_id=1)[0]
+    assert ui._attack_range_domain(jpeg_target)[2] == (1, 100, 11)
+
+    median_target = ui.step_range_targets("median", attack_mgr.resolve_params("median"), cascade_id=2)[0]
+    assert ui._attack_range_domain(median_target)[2] == (1, 31, 4)
+
+    plugins = engine.discover_plugins()
+    dct_defaults = ui._plugin_range_domain(plugins["dct"].config["params"]["quant_scale"])[3]
+    assert dct_defaults == (0.1, 4.0, 0.43)
+    dwt_svd_defaults = ui._plugin_range_domain(plugins["dwt_svd"].config["params"]["delta"])[3]
+    assert dwt_svd_defaults == (4.0, 512.0, 56.0)
+    dwt_level_defaults = ui._plugin_range_domain(plugins["dwt"].config["params"]["level"])[3]
+    assert dwt_level_defaults == (1, 4, 1)
+
+    # Walidacja na żywo: start < stop, step > 0, ODD_PARAMS i skrócony podgląd > 8 wartości.
+    ok_jpeg = ui.validate_range("60..90..5", is_int=True, low=1, high=100)
+    assert ok_jpeg.valid and ok_jpeg.values == (60, 65, 70, 75, 80, 85, 90)
+    assert ui.validate_range("90..60..5", is_int=True, low=1, high=100).valid is False
+    assert ui.validate_range("60..60..5", is_int=True, low=1, high=100).valid is False
+    assert ui.validate_range("60..90..0", is_int=True, low=1, high=100).valid is False
+    assert ui.validate_range("1..13..2", is_int=True, low=1, high=31, odd_only=True).valid is True
+    assert ui.validate_range("1..13..1", is_int=True, low=1, high=31, odd_only=True).valid is False
+    assert ui.validate_range("2..14..2", is_int=True, low=1, high=31, odd_only=True).valid is False
+    assert ui.format_range_values((1, 2, 3, 4, 5, 6, 7, 8, 9, 10)) == "1, 2, 3, …, 10"
+
+    # Lab: kreator 3-kolumnowy i walidacja wielozakresowa w _attack_sweep_missing.
+    lab_source = Path("gui/views/lab.py").read_text(encoding="utf-8")
+    tree = ast.parse(lab_source, filename="gui/views/lab.py")
+    tree.body = [
+        node for node in tree.body
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "") == "render")
+    ]
+    lab_module = types.ModuleType("lab_g2_test")
+    exec(compile(tree, "gui/views/lab.py", "exec"), lab_module.__dict__)
+
+    assert lab_module.CONFIGURATION_COLUMNS == 3
+    jpeg_entry = ui.AttackEntry(1, [("jpeg", attack_mgr.resolve_params("jpeg"))])
+    median_entry = ui.AttackEntry(2, [("median", attack_mgr.resolve_params("median"))])
+    assert lab_module._attack_sweep_missing(ui.AttackChoice([jpeg_entry], ())) != []
+    short_val = ui.validate_range("60..70..10", is_int=True, low=1, high=100)
+    short_choice = ui.AttackChoice([jpeg_entry], (ui.AttackRange(jpeg_target, "60..70..10", short_val),))
+    assert len(lab_module._attack_sweep_missing(short_choice)) == 1
+    ok_median = ui.validate_range("1..13..2", is_int=True, low=1, high=31, odd_only=True)
+    both_ok = ui.AttackChoice(
+        [jpeg_entry, median_entry],
+        (ui.AttackRange(jpeg_target, "60..90..5", ok_jpeg), ui.AttackRange(median_target, "1..13..2", ok_median)),
+    )
+    assert lab_module._attack_sweep_missing(both_ok) == []
+    assert ui.range_missing(both_ok) == []
+    bad_val = ui.validate_range("1..13..1", is_int=True, low=1, high=31, odd_only=True)
+    bad_choice = ui.AttackChoice([median_entry], (ui.AttackRange(median_target, "1..13..1", bad_val),))
+    assert len(ui.range_missing(bad_choice)) == 1
+
+
+def _load_lab_module(name: str = "lab_g3_test") -> Any:
+    """Wczytuje moduł ``gui/views/lab.py`` bez wywołania końcowego ``render()`` (testy jednostkowe reguł)."""
+    import ast
+    import types
+
+    lab_source = Path("gui/views/lab.py").read_text(encoding="utf-8")
+    tree = ast.parse(lab_source, filename="gui/views/lab.py")
+    tree.body = [
+        node
+        for node in tree.body
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "") == "render")
+    ]
+    lab_module = types.ModuleType(name)
+    exec(compile(tree, "gui/views/lab.py", "exec"), lab_module.__dict__)
+    return lab_module
+
+
+def _fake_plugin_info(
+    key: str,
+    name: str,
+    *,
+    summary: str = "algorytm testowy",
+    title: str = "Test algorithm",
+    profiles: Sequence[str] = ("Profile_A", "Profile_B"),
+    is_blind: bool = True,
+    stateful_methods: bool = False,
+) -> engine.PluginInfo:
+    from plugins.base_plugin import BasePlugin
+
+    class _DummyPlugin(BasePlugin):
+        def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
+            return image
+
+        def extract(
+            self,
+            watermarked_image: np.ndarray,
+            expected_length: int = 1024,
+            reference_image: np.ndarray | None = None,
+        ) -> np.ndarray:
+            return np.zeros(expected_length, dtype=np.uint8)
+
+    if stateful_methods:
+        _DummyPlugin.get_extraction_keys = lambda self: None  # type: ignore[attr-defined]
+        _DummyPlugin.set_extraction_keys = lambda self, keys: None  # type: ignore[attr-defined]
+
+    config: dict[str, Any] = {
+        "name": name,
+        "version": "1.0.0",
+        "summary": summary,
+        "source": {"title": title, "authors": ["A. Autor"], "year": 2024, "venue": "Test", "identifier": "DOI 0"},
+        "domain": "DWT",
+        "supported_colorspaces": ["Grayscale"],
+        "supported_profiles": list(profiles),
+        "max_capacity_bits": 4096 if "Profile_B" in profiles else 1024,
+        "is_blind": is_blind,
+        "requires_gpu": False,
+        "params": {
+            "strength": {
+                "default": 1.0,
+                "type": "float",
+                "min": 0.1,
+                "max": 5.0,
+                "tunable": True,
+                "symbol": "α",
+                "description": "Siła testowa.",
+            }
+        },
+    }
+    return engine.PluginInfo(key=key, path=f"workspace/plugins/{key}_plugin.py", config=config, plugin_class=_DummyPlugin, user=True)
+
+
+def test_plan_range_isolation_prevents_leaks_across_all_five_plans(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    lab = _load_lab_module("lab_g3_isolation")
+    plugins = {key: engine.get_plugin(key) for key in ("dct", "lsb")}
+    state: dict[str, Any] = {ui.CONFIG_REGISTRY_KEY: set()}
+    monkeypatch.setattr(st, "session_state", state)
+
+    entry_dct = ui.QueueEntry(1, "dct")
+    entry_lsb = ui.QueueEntry(2, "lsb")
+    state[ui._queue_key(ui.CONFIG_PREFIX)] = [entry_dct, entry_lsb]
+    ui._seed(ui._entry_range_enabled_key(1), True)
+    ui._seed(ui._entry_range_target_key(1), "quant_scale")
+    plugin_prefix = ui._range_key(ui.CONFIG_PLUGIN_RANGE_KEY, 1, "dct", "quant_scale")
+    for suffix, value in zip(ui.RANGE_BOUNDS, (0.5, 1.5, 0.5), strict=True):
+        ui._seed(ui._param_key(plugin_prefix, suffix), value)
+
+    attack_entries = ui._attack_entries(ui.CONFIG_PREFIX, default=ui.default_attacks())
+    jpeg_entry = attack_entries[0]
+    ui._seed(ui._attack_range_enabled_key(jpeg_entry.cascade_id), True)
+    attack_prefix = ui._range_key(ui.CONFIG_ATTACK_RANGE_KEY, f"{jpeg_entry.cascade_id}-jpeg-quality")
+    for suffix, value in zip(ui.RANGE_BOUNDS, (50, 90, 20), strict=True):
+        ui._seed(ui._param_key(attack_prefix, suffix), value)
+
+    # Domyślne shared_configuration zachowuje oba zakresy (dla zakładek Osadzanie / Atak).
+    unfiltered = ui.shared_configuration(plugins)
+    assert unfiltered.plugins[0][1]["quant_scale"] == "0.50..1.50..0.50"
+    assert unfiltered.attacks[0] == [("jpeg", {"quality": "50..90..20"})]
+
+    folder = tmp_path / "obrazy"
+    folder.mkdir()
+    shutil.copy(EXAMPLE_IMAGE, folder / "a.png")
+    shutil.copy(EXAMPLE_IMAGE, folder / "b.png")
+
+    for plan in lab.PLANS:
+        contract = lab.PLAN_CONTRACTS[plan]
+        config = ui.shared_configuration(
+            plugins,
+            allow_plugin_ranges=contract.allow_plugin_ranges,
+            allow_attack_ranges=contract.allow_attack_ranges,
+        )
+        source = EXAMPLE_IMAGE if not contract.uses_folder else folder
+        with_attacks = not contract.is_fpr
+        cli = lab._cli_command(plan, source, config, with_attacks)
+
+        if contract.allow_plugin_ranges:
+            assert config.plugins[0][1]["quant_scale"] == "0.50..1.50..0.50"
+            assert "0.50..1.50..0.50" in cli
+        else:
+            assert not engine.is_range(config.plugins[0][1]["quant_scale"])
+            assert "0.50..1.50..0.50" not in cli
+
+        if contract.allow_attack_ranges:
+            assert config.attacks[0] == [("jpeg", {"quality": "50..90..20"})]
+            assert "jpeg:quality=50..90..20" in cli
+        else:
+            assert not engine.is_range(config.attacks[0][0][1]["quality"])
+            assert "50..90..20" not in cli
+
+        if not contract.allow_plugin_ranges and not contract.allow_attack_ranges:
+            assert ".." not in cli
+
+    # Błędny zakres ukryty w innym planie nie blokuje Planu 2 ani Planu 4.
+    bad_plugin_val = ui.validate_range("2.0..1.0..0.5", is_int=False, low=0.1, high=4.0)
+    bad_plugin_range = ui.PluginRange(ui.PluginRangeTarget(1, 1, "dct", "quant_scale"), "2.0..1.0..0.5", bad_plugin_val)
+    bad_attack_val = ui.validate_range("90..50..10", is_int=True, low=1, high=100)
+    jpeg_target = ui.step_range_targets("jpeg", jpeg_entry.steps[0][1], cascade_id=jpeg_entry.cascade_id, number=1)[0]
+    bad_attack_range = ui.AttackRange(jpeg_target, "90..50..10", bad_attack_val)
+
+    compare_config = ui.shared_configuration(plugins, allow_plugin_ranges=False, allow_attack_ranges=False)
+    assert (
+        lab._missing_choices(
+            lab.PLAN_COMPARE,
+            folder,
+            ui.PluginChoice([entry_dct, entry_lsb], (bad_plugin_range.target,), (bad_plugin_range,)),
+            ui.AttackChoice(attack_entries, (bad_attack_range,)),
+            compare_config,
+            plugins,
+        )
+        == []
+    )
+
+
+def test_plan_guardrails_readiness_profile_b_fpr_and_study_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import streamlit as st
+
+    from core import attack_mgr
+    from gui import views as ui
+
+    lab = _load_lab_module("lab_g3_guardrails")
+    dct_info = engine.get_plugin("dct")
+    lsb_info = engine.get_plugin("lsb")
+    dwt_dct_info = engine.get_plugin("dwt_dct")
+    hidden_like = _fake_plugin_info("hidden", "HiDDeN", profiles=("Profile_A",), is_blind=True)
+    registry = {"dct": dct_info, "lsb": lsb_info, "dwt_dct": dwt_dct_info, "hidden": hidden_like}
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    one_dir = tmp_path / "one"
+    one_dir.mkdir()
+    shutil.copy(EXAMPLE_IMAGE, one_dir / "img1.png")
+    two_dir = tmp_path / "two"
+    two_dir.mkdir()
+    shutil.copy(EXAMPLE_IMAGE, two_dir / "img1.png")
+    shutil.copy(EXAMPLE_IMAGE, two_dir / "img2.png")
+
+    jpeg_entry = ui.AttackEntry(1, [("jpeg", attack_mgr.resolve_params("jpeg"))])
+    median_entry = ui.AttackEntry(2, [("median", attack_mgr.resolve_params("median"))])
+    jpeg_target = ui.step_range_targets("jpeg", jpeg_entry.steps[0][1], cascade_id=1, number=1)[0]
+    median_target = ui.step_range_targets("median", median_entry.steps[0][1], cascade_id=2, number=2)[0]
+
+    def make_config(
+        *,
+        profile: str = "A",
+        mode: str = engine.PAYLOAD_LOGO,
+        plugins_req: list[ui.PluginRequest] | None = None,
+        attacks_req: list[ui.AttackCascade] | None = None,
+        folder: Path | None = two_dir,
+    ) -> ui.SharedConfiguration:
+        return ui.SharedConfiguration(
+            source_kind=ui.SOURCE_KIND_FOLDER,
+            image=EXAMPLE_IMAGE,
+            folder=folder,
+            payload=ui.PayloadSettings(profile, mode, payload_mgr.DEFAULT_RANDOM_SEED),
+            logo=engine.DEFAULT_LOGO,
+            plugins=plugins_req if plugins_req is not None else [("dct", dct_info.default_params())],
+            attacks=attacks_req if attacks_req is not None else [list(jpeg_entry.steps), list(median_entry.steps)],
+        )
+
+    entry_dct = ui.QueueEntry(1, "dct")
+    entry_lsb = ui.QueueEntry(2, "lsb")
+    entry_hidden = ui.QueueEntry(3, "hidden")
+    entry_non_blind = ui.QueueEntry(4, "dwt_dct")
+    fixed_attacks = ui.AttackChoice([jpeg_entry, median_entry], ())
+
+    # Plan 1: pojedynczy obraz, zgodność profilu (HiDDeN w Profilu B zablokowany).
+    assert lab._missing_choices(lab.PLAN_SINGLE, EXAMPLE_IMAGE, ui.PluginChoice([entry_dct]), fixed_attacks, make_config(), registry) == []
+    assert any("obrazu nośnego" in item for item in lab._missing_choices(lab.PLAN_SINGLE, None, ui.PluginChoice([entry_dct]), fixed_attacks, make_config(), registry))
+    hidden_b_missing = lab._missing_choices(
+        lab.PLAN_SINGLE,
+        EXAMPLE_IMAGE,
+        ui.PluginChoice([entry_hidden]),
+        fixed_attacks,
+        make_config(profile="B", plugins_req=[("hidden", hidden_like.default_params())]),
+        registry,
+    )
+    assert len(hidden_b_missing) == 1 and "HiDDeN" in hidden_b_missing[0] and "obsługuje: A" in hidden_b_missing[0]
+    assert lab._missing_choices(
+        lab.PLAN_SINGLE,
+        EXAMPLE_IMAGE,
+        ui.PluginChoice([entry_hidden]),
+        fixed_attacks,
+        make_config(profile="A", plugins_req=[("hidden", hidden_like.default_params())]),
+        registry,
+    ) == []
+
+    # Plan 2: >= 2 algorytmy, pusty folder blokuje, Profil B + HiDDeN blokuje.
+    assert any("co najmniej 2 algorytmów" in item for item in lab._missing_choices(lab.PLAN_COMPARE, two_dir, ui.PluginChoice([entry_dct]), fixed_attacks, make_config(), registry))
+    assert any("co najmniej 1 obrazem" in item for item in lab._missing_choices(lab.PLAN_COMPARE, empty_dir, ui.PluginChoice([entry_dct, entry_lsb]), fixed_attacks, make_config(), registry))
+    assert lab._missing_choices(
+        lab.PLAN_COMPARE,
+        two_dir,
+        ui.PluginChoice([entry_dct, entry_lsb]),
+        fixed_attacks,
+        make_config(plugins_req=[("dct", dct_info.default_params()), ("lsb", lsb_info.default_params())]),
+        registry,
+    ) == []
+
+    # Plan 3: poprawny zakres >= 3 wartości, błąd ODD_PARAMS, podgląd rozmiaru badania.
+    ok_jpeg_val = ui.validate_range("60..90..5", is_int=True, low=1, high=100, min_values=report_mgr.MIN_SWEEP_VALUES)
+    ok_attack_choice = ui.AttackChoice([jpeg_entry, median_entry], (ui.AttackRange(jpeg_target, "60..90..5", ok_jpeg_val),))
+    sweep_attack_cfg = make_config(
+        plugins_req=[("dct", dct_info.default_params()), ("lsb", lsb_info.default_params())],
+        attacks_req=[[("jpeg", {"quality": "60..90..5"})], list(median_entry.steps)],
+    )
+    assert lab._missing_choices(lab.PLAN_ATTACK_SWEEP, two_dir, ui.PluginChoice([entry_dct, entry_lsb]), ok_attack_choice, sweep_attack_cfg, registry) == []
+    size_p3 = lab._study_size(lab.PLAN_ATTACK_SWEEP, two_dir, ui.PluginChoice([entry_dct, entry_lsb]), ok_attack_choice, sweep_attack_cfg, registry, with_attacks=True)
+    assert size_p3 == lab.StudySize(images=2, plugin_variants=2, attack_variants=9)
+    assert size_p3.rows == 36
+    assert "2 obrazy × 2 warianty algorytmów × 9 wariantów ataków (8 + none) = 36 wierszy results.csv." in lab._format_study_size(size_p3)
+
+    bad_odd = ui.validate_range("1..13..1", is_int=True, low=1, high=31, odd_only=True, min_values=report_mgr.MIN_SWEEP_VALUES)
+    bad_odd_choice = ui.AttackChoice([median_entry], (ui.AttackRange(median_target, "1..13..1", bad_odd),))
+    assert any("parzystego kroku" in item for item in lab._missing_choices(lab.PLAN_ATTACK_SWEEP, two_dir, ui.PluginChoice([entry_dct]), bad_odd_choice, make_config(), registry))
+
+    short_jpeg = ui.validate_range("60..70..10", is_int=True, low=1, high=100, min_values=report_mgr.MIN_SWEEP_VALUES)
+    assert short_jpeg.valid is False and "wymagane co najmniej 3" in (short_jpeg.error or "")
+
+    # Plan 4: zakres wtyczki >= 3 wartości + stała wtyczka referencyjna + rozmiar badania.
+    dct_target = ui.PluginRangeTarget(1, 1, "dct", "quant_scale")
+    ok_dct_val = ui.validate_plugin_range(dct_info, "quant_scale", "0.5..1.5..0.5", min_values=report_mgr.MIN_SWEEP_VALUES)
+    p4_choice = ui.PluginChoice([entry_dct, entry_lsb], (dct_target,), (ui.PluginRange(dct_target, "0.5..1.5..0.5", ok_dct_val),))
+    p4_cfg = make_config(
+        plugins_req=[("dct", {**dct_info.default_params(), "quant_scale": "0.5..1.5..0.5"}), ("lsb", lsb_info.default_params())],
+        attacks_req=[list(jpeg_entry.steps)],
+    )
+    assert lab._missing_choices(lab.PLAN_PLUGIN_SWEEP, two_dir, p4_choice, ui.AttackChoice([jpeg_entry]), p4_cfg, registry) == []
+    size_p4 = lab._study_size(lab.PLAN_PLUGIN_SWEEP, two_dir, p4_choice, ui.AttackChoice([jpeg_entry]), p4_cfg, registry, with_attacks=True)
+    assert size_p4 == lab.StudySize(images=2, plugin_variants=4, attack_variants=2)
+    assert size_p4.rows == 16
+
+    # Plan 5 (FPR): nieślepa wtyczka wymaga >= 2 obrazów; ślepa działa na 1 obrazie; ostrzeżenie dla logo i przełączenie na random(42).
+    fpr_non_blind_one = lab._missing_choices(
+        lab.PLAN_FPR,
+        one_dir,
+        ui.PluginChoice([entry_non_blind]),
+        ui.AttackChoice([]),
+        make_config(mode=engine.PAYLOAD_RANDOM, plugins_req=[("dwt_dct", dwt_dct_info.default_params())], folder=one_dir),
+        registry,
+    )
+    assert len(fpr_non_blind_one) == 1 and "co najmniej 2 obrazami" in fpr_non_blind_one[0] and "DWT-DCT" in fpr_non_blind_one[0]
+    assert lab._missing_choices(
+        lab.PLAN_FPR,
+        two_dir,
+        ui.PluginChoice([entry_non_blind]),
+        ui.AttackChoice([]),
+        make_config(mode=engine.PAYLOAD_RANDOM, plugins_req=[("dwt_dct", dwt_dct_info.default_params())], folder=two_dir),
+        registry,
+    ) == []
+    assert lab._missing_choices(
+        lab.PLAN_FPR,
+        one_dir,
+        ui.PluginChoice([entry_lsb]),
+        ui.AttackChoice([]),
+        make_config(mode=engine.PAYLOAD_RANDOM, plugins_req=[("lsb", lsb_info.default_params())], folder=one_dir),
+        registry,
+    ) == []
+
+    fpr_logo_warnings = lab._plan_warnings(
+        lab.PLAN_FPR,
+        ui.PluginChoice([entry_lsb]),
+        ui.AttackChoice([]),
+        make_config(mode=engine.PAYLOAD_LOGO, plugins_req=[("lsb", lsb_info.default_params())]),
+        registry,
+    )
+    assert any("Bin(K, 1/2)" in msg for msg in fpr_logo_warnings)
+    assert lab._plan_warnings(
+        lab.PLAN_FPR,
+        ui.PluginChoice([entry_lsb]),
+        ui.AttackChoice([]),
+        make_config(mode=engine.PAYLOAD_RANDOM, plugins_req=[("lsb", lsb_info.default_params())]),
+        registry,
+    ) == []
+
+    state: dict[str, Any] = {ui.CONFIG_PAYLOAD_KEY: engine.PAYLOAD_LOGO, ui.CONFIG_SEED_KEY: 7, ui.CONFIG_REGISTRY_KEY: set()}
+    monkeypatch.setattr(st, "session_state", state)
+    lab._switch_to_fpr_random()
+    assert state[ui.CONFIG_PAYLOAD_KEY] == engine.PAYLOAD_RANDOM
+    assert state[ui.CONFIG_SEED_KEY] == payload_mgr.DEFAULT_RANDOM_SEED
+    assert {ui.CONFIG_PAYLOAD_KEY, ui.CONFIG_SEED_KEY} <= state[ui.CONFIG_REGISTRY_KEY]
+
+
+def test_plan_warnings_density_visible_and_stateful_plugins() -> None:
+    from core import attack_mgr
+    from gui import views as ui
+
+    lab = _load_lab_module("lab_g3_warnings")
+    lsb_info = engine.get_plugin("lsb")
+    dct_info = engine.get_plugin("dct")
+    visible_info = _fake_plugin_info(
+        "cocoa_demo",
+        "COCOA",
+        summary="widoczne znakowanie adaptacyjne w 5-poziomowej DWT 9/7",
+        title="A visible watermarking algorithm based on COCOA",
+        is_blind=False,
+    )
+    stateful_info = _fake_plugin_info(
+        "lai_demo",
+        "DWT-Haar-SVD",
+        summary="wierna 1:1 implementacja Lai & Tsai (2010) z kluczami U_W, V_W",
+        is_blind=False,
+        stateful_methods=True,
+    )
+    registry = {"lsb": lsb_info, "dct": dct_info, "cocoa_demo": visible_info, "lai_demo": stateful_info}
+
+    assert ui.is_visible_watermark_plugin(visible_info) is True
+    assert ui.is_visible_watermark_plugin(lsb_info) is False
+    assert ui.is_visible_watermark_plugin(dct_info) is False
+    assert ui.is_visible_watermark_plugin(stateful_info) is False
+    assert ui.is_stateful_plugin(stateful_info) is True
+    assert ui.is_stateful_plugin(lsb_info) is False
+    assert ui.is_stateful_plugin(visible_info) is False
+
+    base_config = ui.SharedConfiguration(
+        source_kind=ui.SOURCE_KIND_IMAGE,
+        image=EXAMPLE_IMAGE,
+        folder=None,
+        payload=ui.PayloadSettings("A", engine.PAYLOAD_RANDOM, 42),
+        logo=engine.DEFAULT_LOGO,
+        plugins=[("cocoa_demo", visible_info.default_params())],
+        attacks=[],
+    )
+
+    # Widoczna wtyczka solo (Plan 1) vs mieszana z niewidoczną (Plan 2), obie nieblokujące.
+    solo_visible = lab._plan_warnings(lab.PLAN_SINGLE, ui.PluginChoice([ui.QueueEntry(1, "cocoa_demo")]), ui.AttackChoice([]), base_config, registry)
+    assert len(solo_visible) == 1 and "spoza klasy znakowania niewidocznego" in solo_visible[0] and "COCOA" in solo_visible[0]
+
+    mixed_visible = lab._plan_warnings(
+        lab.PLAN_COMPARE,
+        ui.PluginChoice([ui.QueueEntry(1, "cocoa_demo"), ui.QueueEntry(2, "lsb")]),
+        ui.AttackChoice([]),
+        base_config,
+        registry,
+    )
+    assert len(mixed_visible) == 1 and "Mieszanie znakowania widocznego" in mixed_visible[0] and "COCOA" in mixed_visible[0]
+
+    # Wtyczka niezgodna z bezstanowością: ostrzeżenie informacyjne, brak blokady w _missing_choices.
+    stateful_choice = ui.PluginChoice([ui.QueueEntry(1, "lai_demo")])
+    stateful_warnings = lab._plan_warnings(lab.PLAN_SINGLE, stateful_choice, ui.AttackChoice([]), base_config, registry)
+    assert len(stateful_warnings) == 1 and "bezstanową ekstrakcją" in stateful_warnings[0] and "DWT-Haar-SVD" in stateful_warnings[0]
+    assert lab._missing_choices(lab.PLAN_SINGLE, EXAMPLE_IMAGE, stateful_choice, ui.AttackChoice([]), base_config, registry) == []
+
+    # Ostrzeżenie gęstości zakresu (> 15 wartości) pojawia się wyłącznie w planie, który ten zakres dopuszcza.
+    jpeg_entry = ui.AttackEntry(1, [("jpeg", attack_mgr.resolve_params("jpeg"))])
+    jpeg_target = ui.step_range_targets("jpeg", jpeg_entry.steps[0][1], cascade_id=1, number=1)[0]
+    dense_attack_val = ui.validate_range("10..100..5", is_int=True, low=1, high=100, min_values=report_mgr.MIN_SWEEP_VALUES)
+    dense_attack_choice = ui.AttackChoice([jpeg_entry], (ui.AttackRange(jpeg_target, "10..100..5", dense_attack_val),))
+    assert any("19 wartości" in msg for msg in lab._plan_warnings(lab.PLAN_ATTACK_SWEEP, ui.PluginChoice([ui.QueueEntry(1, "lsb")]), dense_attack_choice, base_config, registry))
+    assert lab._plan_warnings(lab.PLAN_COMPARE, ui.PluginChoice([ui.QueueEntry(1, "lsb")]), dense_attack_choice, base_config, registry) == []
+
+    dct_target = ui.PluginRangeTarget(1, 1, "dct", "quant_scale")
+    dense_plugin_val = ui.validate_plugin_range(dct_info, "quant_scale", "0.1..3.5..0.2", min_values=report_mgr.MIN_SWEEP_VALUES)
+    dense_plugin_choice = ui.PluginChoice([ui.QueueEntry(1, "dct")], (dct_target,), (ui.PluginRange(dct_target, "0.1..3.5..0.2", dense_plugin_val),))
+    assert any("18 wartości" in msg for msg in lab._plan_warnings(lab.PLAN_PLUGIN_SWEEP, dense_plugin_choice, ui.AttackChoice([]), base_config, registry))
+    assert lab._plan_warnings(lab.PLAN_COMPARE, dense_plugin_choice, ui.AttackChoice([]), base_config, registry) == []
+
+
+def test_session_plugins_caption_summarizes_sweeps_and_multiple_plugins() -> None:
+    from gui import views as ui
+
+    sweep_manifest = {
+        "plugins": [
+            {"path": "plugins/classic/dwt_svd_plugin.py", "params": {"delta": float(value), "seed": 42}}
+            for value in (4, 60, 116, 172, 228)
+        ]
+    }
+    sweep_caption = ui.session_plugins_caption(sweep_manifest)
+    assert sweep_caption.startswith("algorytm: DWT-SVD (")
+    assert sweep_caption.count("DWT-SVD") == 1
+    assert "delta=4.0..228.0 [krok 56, 5×]" in sweep_caption
+
+    single_manifest = {
+        "plugins": [{"path": "plugins/classic/dct_plugin.py", "params": {"quant_scale": 1.0, "num_sets": 2, "seed": 42}}]
+    }
+    single_caption = ui.session_plugins_caption(single_manifest)
+    assert single_caption.startswith("algorytm: DCT-RDH (")
+    assert "quant_scale=1.0" in single_caption
+
+    multi_manifest = {
+        "plugins": [
+            {"path": "plugins/classic/lsb_plugin.py", "params": {"step": 1, "lower_bit_plane": 0, "seed": 42}},
+            {"path": "plugins/classic/dct_plugin.py", "params": {"quant_scale": 1.0, "num_sets": 2, "seed": 42}},
+        ]
+    }
+    assert ui.session_plugins_caption(multi_manifest) == "algorytmy: LSB, DCT-RDH"
+
+    mixed_manifest = {
+        "plugins": [
+            *sweep_manifest["plugins"],
+            {"path": "plugins/classic/dct_plugin.py", "params": {"quant_scale": 1.0, "num_sets": 2, "seed": 42}},
+        ]
+    }
+    mixed_caption = ui.session_plugins_caption(mixed_manifest)
+    assert mixed_caption.startswith("algorytmy: DWT-SVD (delta=4.0..228.0 [krok 56, 5×]")
+    assert mixed_caption.endswith(", DCT-RDH")
+    assert mixed_caption.count("DWT-SVD") == 1
+
+
+def test_g4_wcag_palettes_contrast_heatmap_colorscales_and_redundant_encodings() -> None:
+    import matplotlib
+    from matplotlib.colors import to_hex as mpl_to_hex
+
+    # 1. Paleta ciemnego GUI (0/10 naruszeń WCAG >= 3.0 na #1E293B) i PDF (0/10 naruszeń WCAG >= 3.0 na #FFFFFF).
+    assert len(report_mgr.GUI_PLUGIN_PALETTE) == 10
+    assert len(report_mgr.PDF_PLUGIN_PALETTE) == 10
+    for color in report_mgr.GUI_PLUGIN_PALETTE:
+        assert report_mgr.wcag_contrast_ratio(color, report_mgr.GUI_BACKGROUND_HEX) >= 3.0, color
+    for color in report_mgr.PDF_PLUGIN_PALETTE:
+        assert report_mgr.wcag_contrast_ratio(color, report_mgr.PDF_BACKGROUND_HEX) >= 3.0, color
+    for color in report_mgr.GUI_COMPARISON_COLORS:
+        assert report_mgr.wcag_contrast_ratio(color, report_mgr.GUI_BACKGROUND_HEX) >= 3.0
+    for color in report_mgr.PDF_COMPARISON_COLORS:
+        assert report_mgr.wcag_contrast_ratio(color, report_mgr.PDF_BACKGROUND_HEX) >= 3.0
+
+    # 2. Percepcyjne skale map ciepła i automatyczny kontrast tekstu >= 4.5:1 w każdym punkcie skali.
+    assert report_mgr.DEFAULT_HEATMAP_COLORSCALE == "inferno"
+    assert report_mgr.HEATMAP_COLORSCALES == ("inferno", "cividis", "viridis", "YlGnBu")
+    with pytest.raises(ValueError, match="Nieznana skala"):
+        report_mgr.resolve_heatmap_colorscale("RdYlGn_r")
+    for cs in report_mgr.HEATMAP_COLORSCALES:
+        assert report_mgr.resolve_heatmap_colorscale(cs) == cs
+        cmap = matplotlib.colormaps[cs]
+        for value in (0.0, 0.125, 0.25, 0.375, 0.5):
+            text_color = report_mgr.heatmap_cell_text_color(value, 0.0, 0.5, cs)
+            cell_hex = mpl_to_hex(cmap(value / 0.5)[:3])
+            assert report_mgr.wcag_contrast_ratio(text_color, cell_hex) >= 4.5
+
+    # 3. Redundantne pary (marker, styl linii) dla Plotly i PDF.
+    plotly_pairs = [report_mgr.series_encoding(idx, backend="plotly") for idx in range(8)]
+    pdf_pairs = [report_mgr.series_encoding(idx, backend="pdf") for idx in range(8)]
+    assert len(set(plotly_pairs)) == 8
+    assert len(set(pdf_pairs)) == 8
+
+
+def test_g4_pareto_frontier_subfamilies_uncertainty_and_waves_strength(results: pd.DataFrame) -> None:
+    # 1. Empiryczna frontiera Pareto (wyższy PSNR, niższy BER).
+    points = pd.DataFrame(
+        {
+            "label": ["A", "B_dom", "C", "D_dom", "E"],
+            "psnr_mean": [38.0, 39.0, 42.0, 41.0, 45.0],
+            "ber_mean": [0.02, 0.05, 0.04, 0.06, 0.10],
+        }
+    )
+    frontier = report_mgr.pareto_frontier(points, "psnr_mean", "ber_mean")
+    assert list(frontier["label"]) == ["A", "C", "E"]
+
+    # 2. Podrodziny ataków (Wszystkie klasyczne, Sygnałowe, Geometryczne, Kaskady, Ataki DL) i podsumowanie.
+    geom = results[results["attack"] == "gaussian_noise"].assign(attack="rotation", attack_params='[{"angle": 5.0}]')
+    rich = _with_dl_rows(pd.concat([results, geom], ignore_index=True))
+    available = report_mgr.available_attack_subfamilies(rich)
+    assert available == [
+        report_mgr.SUBFAMILY_CLASSICAL_ALL,
+        report_mgr.SUBFAMILY_SIGNAL,
+        report_mgr.SUBFAMILY_GEOMETRIC,
+        report_mgr.SUBFAMILY_CASCADES,
+        report_mgr.SUBFAMILY_DL,
+    ]
+    sub_table = report_mgr.tradeoff_subfamily_table(rich, available)
+    assert set(sub_table[report_mgr.SUBFAMILY_COLUMN]) == set(available)
+    summary_table = report_mgr.subfamily_summary_table(rich)
+    assert not summary_table.empty
+    assert "BER: Sygnałowe" in summary_table.columns and "BER: Geometryczne" in summary_table.columns
+    assert "BER: Kaskady" in summary_table.columns and "BER: Ataki DL" in summary_table.columns
+
+    # 3. Niepewność: 95% CI, IQR [Q1–Q3] i min–max; przy n = 1 wszystkie granice to NaN, wąsy = 0.
+    quality = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_QUALITY))
+    for mode in report_mgr.UNCERTAINTY_MODES:
+        lo, hi = report_mgr.uncertainty_bounds(quality, "psnr", mode)
+        assert lo.notna().all() and hi.notna().all() and (lo <= hi).all()
+    single = report_mgr.scenario_table(
+        results[results["image"] == IMAGES[0]],
+        _scenario(results[results["image"] == IMAGES[0]], report_mgr.SCENARIO_QUALITY),
+    )
+    for mode in report_mgr.UNCERTAINTY_MODES:
+        lo, hi = report_mgr.uncertainty_bounds(single, "psnr", mode)
+        w_lo, w_hi = report_mgr.uncertainty_whiskers(single, "psnr", mode)
+        assert lo.isna().all() and hi.isna().all()
+        assert (w_lo == 0.0).all() and (w_hi == 0.0).all()
+
+    # 4. WAVES Degradation: wykrywanie parametru siły ataku, tabela PSNR@BER=0.15 / SSIM@BER=0.15 i złączenie TPR@0.1%FPR.
+    deg_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_DEGRADATION))
+    lsb_jpeg = deg_table[(deg_table["plugin"] == "lsb") & (deg_table["attack"] == "jpeg")]
+    sweep_info = report_mgr.attack_strength_param(lsb_jpeg)
+    assert sweep_info is not None and sweep_info[0] == "quality"
+    assert report_mgr.attack_strength_param(deg_table[deg_table["attack"] == "jpeg+gaussian_noise"]) is None
+
+    psnr_strength = report_mgr.attack_strength_table(deg_table, x_metric="attack_psnr")
+    ssim_strength = report_mgr.attack_strength_table(deg_table, x_metric="attack_ssim")
+    assert not psnr_strength.empty and "PSNR@BER=0.15 [dB]" in psnr_strength.columns
+    assert not ssim_strength.empty and "SSIM@BER=0.15" in ssim_strength.columns
+    lsb_crossing = float(psnr_strength[psnr_strength[report_mgr.SERIES_AXIS_TITLE] == "LSB"]["PSNR@BER=0.15 [dB]"].iloc[0])
+    assert 35.5 < lsb_crossing < 39.25
+
+    fpr_data = report_mgr.fpr_tables(_synthetic_fpr_results(), results)
+    deg_tpr = report_mgr.degradation_with_tpr(deg_table, fpr_data.tpr)
+    assert f"{report_mgr.TPR_AT_FPR_METRIC}{report_mgr.MEAN_SUFFIX}" in deg_tpr.columns
+    assert deg_tpr[f"{report_mgr.TPR_AT_FPR_METRIC}{report_mgr.MEAN_SUFFIX}"].notna().all()
+
+
+def test_g4_analysis_no_loess_ber_inversion_refs_and_timing_log(results: pd.DataFrame) -> None:
+    from gui.views import analysis
+
+    # 1. Brak wywołań approximation_curve() (LOESS) w gui/views/analysis.py.
+    analysis_source = Path("gui/views/analysis.py").read_text(encoding="utf-8")
+    assert "approximation_curve" not in analysis_source
+
+    # 2. Wspólny wykres wieloalgorytmiczny SCENARIO_ATTACK_PARAM (plugin=None) zawiera oba algorytmy.
+    overview = _scenario(results, report_mgr.SCENARIO_ATTACK_PARAM, plugin=None, attack="jpeg", param="quality")
+    overview_table = report_mgr.scenario_table(results, overview)
+    assert set(overview_table["plugin"]) == {"dct", "lsb"}
+
+    # 3. Stałe wtyczki referencyjne dla SCENARIO_PLUGIN_PARAM.
+    plugin_sweep = _scenario(results, report_mgr.SCENARIO_PLUGIN_PARAM, plugin="dct", param="quant_scale")
+    refs = report_mgr.plugin_param_references(results, plugin_sweep)
+    assert set(refs["plugin"]) == {"lsb"}
+
+    # 4. Macierz BER: percepcyjna skala barw + jawne wyróżnienie inwersji bitów (BER > 0.5).
+    inverted = results.copy()
+    inverted.loc[(inverted["plugin"] == "lsb") & (inverted["attack"] == "gaussian_noise"), "ber"] = 0.62
+    ber_table = report_mgr.scenario_table(inverted, _scenario(inverted, report_mgr.SCENARIO_BER_MATRIX))
+    ber_frame = analysis._chart_frame(ber_table, report_mgr.series_labels(inverted))
+    fig, _, _, has_inversion = analysis._ber_matrix_figure(ber_frame, colorscale="cividis")
+    assert has_inversion is True
+    assert len(fig.layout.shapes) == 1
+    assert any("0.6200*" in str(ann.text) for ann in fig.layout.annotations)
+    assert "Inwersja bitów" in str(fig.data[0].customdata)
+
+    # 5. Skala log10 w Timing dla rozpiętości >= 2 rzędów wielkości.
+    timing_small = pd.DataFrame({"embed_time_s_mean": [0.01, 0.05], "extract_time_s_mean": [0.005, 0.02]})
+    timing_wide = pd.DataFrame({"embed_time_s_mean": [0.001, 0.5], "extract_time_s_mean": [0.002, 0.01]})
+    assert report_mgr.should_use_log_timing(timing_small) is False
+    assert report_mgr.should_use_log_timing(timing_wide) is True
+
+
+def _all_page_texts(pages: Sequence[Figure]) -> list[str]:
+    texts: list[str] = []
+    for page in pages:
+        if page.get_suptitle():
+            texts.append(page.get_suptitle())
+        texts.extend(item.get_text() for item in page.texts)
+        for axis in page.axes:
+            if axis.get_title():
+                texts.append(axis.get_title())
+            if axis.get_xlabel():
+                texts.append(axis.get_xlabel())
+            if axis.get_ylabel():
+                texts.append(axis.get_ylabel())
+            texts.extend(item.get_text() for item in axis.texts)
+            legend = axis.get_legend()
+            if legend is not None:
+                texts.extend(item.get_text() for item in legend.get_texts())
+    return texts
+
+
+def test_g5_pdf_hygiene_no_loess_no_md_no_rdylgn_and_single_plugin_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # 1. Zakaz czerwono-zielonej skali RdYlGn_r w kodzie generatora PDF.
+    report_source = Path("core/report_mgr.py").read_text(encoding="utf-8")
+    assert "RdYlGn_r" not in report_source
+
+    # 2. Żaden wykres PDF nie może wywoływać approximation_curve (LOESS).
+    def _forbid_loess(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("PDF nie może wywoływać approximation_curve (LOESS)")
+
+    monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
+
+    # 3. Regresja z pkt 10.3: sesja z 1 wtyczką i 14 wariantami ataków bez ostrzeżeń constrained_layout ani glifów.
+    single_session = tmp_path / "single_plugin_14"
+    _write_manifest(single_session, list(IMAGES))
+    attacks_14 = [
+        ("none", [], 0.0),
+        ("jpeg", [{"quality": 35}], 0.40),
+        ("jpeg", [{"quality": 75}], 0.20),
+        ("gaussian_noise", [{"seed": 42, "sigma": 2.0}], 0.10),
+        ("gaussian_noise", [{"seed": 42, "sigma": 5.0}], 0.18),
+        ("gaussian_noise", [{"seed": 42, "sigma": 10.0}], 0.35),
+        ("salt_pepper", [{"amount": 0.01, "seed": 42}], 0.15),
+        ("gaussian_blur", [{"kernel": 3, "sigma": 1.0}], 0.20),
+        ("median", [{"kernel": 3}], 0.20),
+        ("rotation", [{"angle": 5.0, "oracle_resync": False}], 0.45),
+        ("scaling", [{"factor": 0.5}], 0.30),
+        ("cropping", [{"fraction": 0.1, "height": 0, "oracle_resync": False, "width": 0, "x": 0, "y": 0}], 0.30),
+        ("dl_regen", [{"quality": 3}], 0.47),
+        ("dl_adv", [{"epsilon": 4.0}], 0.15),
+    ]
+    rows_14 = [_result_row(i, "lsb", {"step": 5}, 0.0, a, ap, lvl) for i in range(2) for a, ap, lvl in attacks_14]
+    pd.DataFrame(rows_14, columns=list(storage_mgr.RESULT_COLUMNS)).to_csv(storage_mgr.results_path(single_session), index=False)
+
+    pages = report_mgr.report_pages(single_session, workspace=tmp_path)
+    document = _export_without_glyph_warnings(single_session, caplog, workspace=tmp_path)
+    assert document.startswith(b"%PDF")
+    assert _page_count(document) == len(pages)
+
+    # 4. Zero wycieków .md / § / LOESS na żadnej stronie PDF (w tym _thresholds_pages).
+    all_texts = _all_page_texts(pages)
+    assert not [text for text in all_texts if ".md" in text or "§" in text or "LOESS" in text]
+
+
+def test_g5_pdf_ber_matrix_colorscales_and_ber_inversion(
+    results: pd.DataFrame, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inverted = results.copy()
+    inverted.loc[(inverted["plugin"] == "lsb") & (inverted["attack"] == "gaussian_noise"), "ber"] = 0.62
+    session = tmp_path / "ber_inversion"
+    _write_manifest(session, list(IMAGES))
+    inverted.to_csv(storage_mgr.results_path(session), index=False)
+
+    for scale in ("inferno", "cividis"):
+        pages = report_mgr.report_pages(session, workspace=tmp_path, heatmap_colorscale=scale)
+        ber_page = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_BER_MATRIX))
+        axis = ber_page.axes[0]
+        image = axis.images[0]
+        assert image.get_cmap().name == scale
+        assert to_hex(image.get_cmap().get_over()[:3]).upper() == report_mgr.BER_INVERSION_OVER_COLOR.upper()
+        assert any("0.6200*" in text.get_text() for text in axis.texts)
+        assert len(axis.patches) >= 1
+        assert any("inwersję bitów (BER > 0.5" in " ".join(text.get_text().split()) for text in ber_page.texts)
+        document = _export_without_glyph_warnings(session, caplog, workspace=tmp_path, heatmap_colorscale=scale)
+        assert document.startswith(b"%PDF")
+
+
+def test_g5_pdf_all_five_plans_pareto_subfamilies_refs_marks_and_timing_log(
+    results: pd.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _forbid_loess(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("PDF nie może wywoływać approximation_curve (LOESS)")
+
+    monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
+
+    # Plan 1 (n=1) + Plan 2/3/4 (wiele podrodzin, przebieg ataku, przebieg wtyczki + wtyczka referencyjna, szeroki Timing).
+    geom = results[results["attack"] == "gaussian_noise"].assign(attack="rotation", attack_params='[{"angle": 5.0}]')
+    rich = _with_dl_rows(pd.concat([results, geom], ignore_index=True))
+    rich.loc[rich["plugin"] == "dct", "embed_time_s"] = 1.2
+    rich.loc[rich["plugin"] == "lsb", "embed_time_s"] = 0.002
+
+    session_rich = tmp_path / "rich_all"
+    _write_manifest(session_rich, list(IMAGES))
+    rich.to_csv(storage_mgr.results_path(session_rich), index=False)
+    pages_rich = report_mgr.report_pages(session_rich, workspace=tmp_path)
+    doc_rich = _export_without_glyph_warnings(session_rich, caplog, workspace=tmp_path)
+    assert doc_rich.startswith(b"%PDF") and _page_count(doc_rich) == len(pages_rich)
+
+    # Tradeoff: 2 panele (kompromis + podrodziny ataków) i frontiera Pareto.
+    tradeoff_page = next(page for page in pages_rich if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
+    assert len(tradeoff_page.axes) == 2
+    legend_labels = [text.get_text() for text in tradeoff_page.axes[0].get_legend().get_texts()]
+    assert any("Frontiera Pareto" in label for label in legend_labels)
+    assert tradeoff_page.axes[1].get_title(loc="left") == "Odporność według podrodzin ataków"
+
+    # Wspólny wieloalgorytmiczny wykres attack_param (2 panele BER + NCC) oraz szczegóły (3 panele).
+    overview_ap = next(
+        page for page in pages_rich if _page_title(page).startswith("Wpływ parametru jpeg.quality na BER i NCC wszystkich algorytmów")
+    )
+    assert len(overview_ap.axes) == 2
+    detail_ap = next(
+        page for page in pages_rich if _page_title(page).startswith("BER, NCC i PSNR po ataku w funkcji jpeg.quality – DCT-RDH")
+    )
+    assert len(detail_ap.axes) == 3
+
+    # Przebieg parametru wtyczki: pozioma linia referencyjna stałej wtyczki LSB.
+    plugin_param_page = next(
+        page for page in pages_rich if _page_title(page).startswith("PSNR, SSIM, BER i NCC w funkcji quant_scale")
+    )
+    quality_legend = [text.get_text() for text in plugin_param_page.axes[0].get_legend().get_texts()]
+    assert any("LSB (odniesienie)" in label for label in quality_legend)
+
+    # Timing: rozpiętość >= 100x przełącza oś Y na skalę log10 z opisem osi.
+    timing_page = next(page for page in pages_rich if _page_title(page).startswith(report_mgr.TITLE_TIMING))
+    assert timing_page.axes[0].get_yscale() == "log"
+    assert "skala log10" in timing_page.axes[0].get_ylabel()
+
+    # Plan 1 (n=1): adnotacja n = 1, brak błędów.
+    single_n = results[results["image"] == IMAGES[0]].copy()
+    session_n1 = tmp_path / "plan1_n1"
+    _write_manifest(session_n1, [IMAGES[0]])
+    single_n.to_csv(storage_mgr.results_path(session_n1), index=False)
+    pages_n1 = report_mgr.report_pages(session_n1, workspace=tmp_path)
+    quality_n1 = next(page for page in pages_n1 if _page_title(page).startswith(report_mgr.TITLE_QUALITY))
+    assert any(report_mgr.SINGLE_IMAGE_NOTE in " ".join(text.get_text().split()) for text in quality_n1.texts)
+    assert _export_without_glyph_warnings(session_n1, caplog, workspace=tmp_path).startswith(b"%PDF")
+
+    # Plan 4 (duża sesja 41 serii): _draw_marks używa representative_series() zamiast naiwnego series[:10].
+    large = _large_mixed_session_results()
+    session_large = tmp_path / "large_marks"
+    _write_manifest(session_large, list(IMAGES))
+    large.to_csv(storage_mgr.results_path(session_large), index=False)
+    pages_large = report_mgr.report_pages(session_large, workspace=tmp_path)
+    marks_page = next(page for page in pages_large if _page_title(page).startswith(report_mgr.TITLE_MARKS))
+    row_labels = [axis.get_ylabel().replace("\n", " ") for axis in marks_page.axes if axis.get_ylabel()]
+    assert "LSB" in row_labels
+    assert any("4.1" in label for label in row_labels)
+    assert "próbka przekrojowa" in marks_page.get_suptitle()
+    assert not [text for text in _all_page_texts(pages_large) if ".md" in text or "§" in text or "LOESS" in text]
+
+    # Plan 5 (FPR + TPR@FPR): PDF bez ostrzeżeń i bez .md/§.
+    session_fpr = tmp_path / "plan5_fpr"
+    _write_manifest(session_fpr, list(IMAGES))
+    results.to_csv(storage_mgr.results_path(session_fpr), index=False)
+    _synthetic_fpr_results().to_csv(storage_mgr.fpr_results_path(session_fpr), index=False)
+    pages_fpr = report_mgr.report_pages(session_fpr, workspace=tmp_path)
+    assert not [text for text in _all_page_texts(pages_fpr) if ".md" in text or "§" in text or "LOESS" in text]
+    assert _export_without_glyph_warnings(session_fpr, caplog, workspace=tmp_path).startswith(b"%PDF")
+
+
+def test_g5_pdf_session_comparison_colors_cli_and_hygiene(
+    results: pd.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _forbid_loess(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("PDF porównania nie może wywoływać approximation_curve (LOESS)")
+
+    monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
+
+    # 1. Porównanie dyskretne (Profil A vs Profil B) używa kontrastowej pary #0072B2 vs #D55E00.
+    discrete_a = results[(results["plugin"] == "lsb") | (results["params"] == '{"quant_scale": 1.0, "seed": 42}')]
+    discrete_b = _profile_b(discrete_a)
+    s1 = tmp_path / "sesja_a"
+    s2 = tmp_path / "sesja_b"
+    _write_manifest(s1, list(IMAGES))
+    _write_manifest(s2, list(IMAGES))
+    discrete_a.to_csv(storage_mgr.results_path(s1), index=False)
+    discrete_b.to_csv(storage_mgr.results_path(s2), index=False)
+
+    pages = report_mgr.report_pages(s1, workspace=tmp_path, compare_session=s2)
+    doc = _export_without_glyph_warnings(s1, caplog, workspace=tmp_path, compare_session=s2)
+    assert doc.startswith(b"%PDF") and _page_count(doc) == len(pages)
+    assert not [text for text in _all_page_texts(pages) if ".md" in text or "§" in text or "LOESS" in text]
+
+    chart_page = next(page for page in pages if page.axes and page.get_suptitle().startswith(report_mgr.TITLE_COMPARISON))
+    scatter_colors = [
+        to_hex(col.get_facecolors()[0]).upper()
+        for col in chart_page.axes[0].collections
+        if len(col.get_facecolors())
+    ]
+    assert scatter_colors == [color.upper() for color in report_mgr.PDF_COMPARISON_COLORS]
+
+    # 2. Porównanie przez CLI: report --session previous --compare current --pdf <plik>.
+    workspace = tmp_path / "cli_ws"
+    for profile in ("A", "B"):
+        assert engine.run(EXAMPLE_IMAGE, ["lsb", "dct"], ["jpeg"], profile=profile, workspace=workspace).errors == []
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=workspace))
+    pdf_out = tmp_path / "compare_report.pdf"
+    result = CliRunner().invoke(cli_app.app, ["report", "--session", "previous", "--compare", "current", "--pdf", str(pdf_out)])
+    assert result.exit_code == 0, result.output
+    assert pdf_out.is_file() and pdf_out.read_bytes().startswith(b"%PDF")
