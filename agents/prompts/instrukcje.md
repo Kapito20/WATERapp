@@ -168,6 +168,10 @@ D4. Opracowanie ataku adwersarialnego (szczegóły: `audyt_poprawki.md` §14 ora
 cel15 (wizualizacje, PDF i presety – szczegóły: `poprawki_gui.md` §15)
 15. Kontrakty planów, 3-kolumnowy `Lab`, wykresy, PDF i presety (`15.1`–`15.6`). [wykonane]
 
+15.7. Czytelność `Analiza`: jasne tło wykresów, leniwe expandery, fragmenty, `segmented_control`, `alt=`, braki w mapach ciepła i etykiety linii referencyjnych (`poprawki_gui.md` §15). [wykonane]
+15.8. Układ i symetria kafelków (przyciski przypięte do dołu), kreator `Atak` 1:2 i stronicowanie siatek z obrazami `Lab` i `Atak` (`poprawki_gui.md` §15). [wykonane]
+15.9. Filtry siatek jak w `Lab` (`Osadzanie`, `Atak`, `Ekstrakcja`), nazwa algorytmu w tytule gałęzi i okno „Styl” z wielkością czcionki (`poprawki_gui.md` §15). [wykonane]
+
 cel16 (wydania aplikacji – szczegóły: `audyt_poprawki.md` §16)
 16.1. Wydania aplikacji `WMBench` i `WATERapp_SDK` (`deployment.py`). [wykonane]
  Zlecone przez użytkownika 2026-11-28. Opisy w plikach `.py` bez odwołań do dokumentacji projektowej i planu; `deployment.py` buduje w katalogu nadrzędnym wersję czystą `WMBench` (silnik, GUI, CLI, wtyczki, `workspace/` z datasetami i niezapisanymi sesjami `current/`, `previous/`) i minimalny zestaw `WATERapp_SDK` (kontrakt, szablon, wtyczki wzorcowe, `test.py`, `test_plugin.py`) z kontrolą śladów pracy. Po `19.2`–`19.3` przebuduj wydania (`python deployment.py --force`). Szczegóły i weryfikacja: `audyt_poprawki.md` §16. Oznacz `[wykonane]` w obu plikach.

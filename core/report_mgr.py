@@ -86,6 +86,8 @@ w macierzy znaków odzyskanych – wartości wiersza ``results.csv`` bez grupowa
 TITLE_QUALITY: str = "Niewidoczność wtyczek: PSNR i SSIM"
 TITLE_DEGRADATION: str = "Odporność a degradacja obrazu po ataku"
 TITLE_TRADEOFF: str = "Kompromis niewidoczność–odporność"
+TITLE_ROBUSTNESS_PREFIX: str = "Odporność znakowania na"
+"""Początek tytułu scenariusza odporności na atak: „Odporność znakowania na jpeg”."""
 TITLE_BER_MATRIX: str = "Średni BER: algorytm × atak"
 TITLE_MARKS: str = "Znaki odzyskane: algorytm × atak"
 TITLE_TIMING: str = "Koszt obliczeniowy wtyczek"
@@ -187,6 +189,8 @@ BER_INVERSION_OVER_COLOR: str = "#0369A1"
 """Kolor ``over`` dla komórek z inwersją bitów (``BER > 0.5``) w macierzy BER PDF (kontrast ≥ 5.5:1 z jasnym tekstem)."""
 BER_INVERSION_BORDER_PDF: str = "#0F172A"
 """Kontrastowe obramowanie komórek inwersji bitów (``BER > 0.5``) na mapie ciepła w PDF."""
+MISSING_CELL_COLOR: str = "#CBD5E1"
+"""Tło komórki mapy ciepła bez wyniku (``NaN``) w PDF i w Analiza; tekst „—” w ``DARK_TEXT_HEX`` (kontrast ≥ 12:1)."""
 SINGLE_IMAGE_NOTE: str = "n = 1 – dla pojedynczego obrazu przedział niepewności nie jest określony (wąsy ukryte)."
 PDF_COMPARISON_MARKERS: tuple[str, str] = ("o", "D")
 PDF_COMPARISON_LINESTYLES: tuple[str, str] = ("-", "--")
@@ -613,7 +617,7 @@ def detect_scenarios(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> 
     scenarios: list[Scenario] = []
     if has_baseline:
         scenarios.append(Scenario(SCENARIO_QUALITY, TITLE_QUALITY))
-    scenarios.extend(Scenario(SCENARIO_ROBUSTNESS, f"Wpływ algorytmu na odporność na {attack}", attack=attack) for attack in attacked)
+    scenarios.extend(Scenario(SCENARIO_ROBUSTNESS, f"{TITLE_ROBUSTNESS_PREFIX} {attack}", attack=attack) for attack in attacked)
     if _has_attack_quality(results) and not (plugin_param_scenarios and not attack_param_scenarios):
         scenarios.append(Scenario(SCENARIO_DEGRADATION, TITLE_DEGRADATION))
     if has_baseline and attacked:
@@ -992,10 +996,11 @@ def heatmap_cell_text_color(
 
     Preferuje kolory motywu (``LIGHT_TEXT_HEX`` ``#F8FAFC`` albo ``DARK_TEXT_HEX`` ``#0F172A``), a dla
     komórek o pośredniej luminancji (np. środek skali ``cividis``) przechodzi na ``#FFFFFF`` lub ``#000000``,
-    co matematycznie gwarantuje kontrast ≥ 4.58:1 dla dowolnego koloru w przestrzeni sRGB.
+    co matematycznie gwarantuje kontrast ≥ 4.58:1 dla dowolnego koloru w przestrzeni sRGB. Komórka bez
+    wyniku (``NaN``) ma tło ``MISSING_CELL_COLOR``, więc dostaje ``DARK_TEXT_HEX``.
     """
     if not math.isfinite(value):
-        return LIGHT_TEXT_HEX
+        return DARK_TEXT_HEX
     cmap = matplotlib.colormaps[resolve_heatmap_colorscale(colorscale)]
     span = zmax - zmin
     norm = 0.0 if span <= 0.0 else float(np.clip((value - zmin) / span, 0.0, 1.0))
@@ -2356,10 +2361,13 @@ def _thresholds_pages() -> list[Figure]:
                 "Kompromis niewidoczność–odporność: PSNR osadzenia (none) i średni BER po atakach z równym ważeniem "
                 "kategorii ataków osobno w rodzinach i podrodzinach (najpierw średnia w obrębie nazwy ataku, potem "
                 "średnia kategorii – wiele wariantów jednego ataku nie dominuje wyniku); oznaczona empiryczna "
-                "frontiera Pareto (wyższy PSNR, niższy BER); rozrzut między kategoriami ataków w tabeli scenariusza.",
+                "frontiera Pareto (wyższy PSNR, niższy BER); rozrzut między kategoriami ataków w tabeli scenariusza. "
+                "Pasmo wokół łamanej obejmuje wyłącznie niepewność BER (oś Y), a wąsy na obu osiach (PSNR i BER) "
+                "mają tylko serie jednopunktowe.",
                 f"Macierz średniego BER: percepcyjnie jednorodna skala barw (domyślnie {DEFAULT_HEATMAP_COLORSCALE}) "
                 f"na przedziale [0, {metrics.RANDOM_GUESS_BER}] z adaptacyjnym kontrastem tekstu i osobnym "
-                "oznaczeniem inwersji bitów (BER > 0.5).",
+                f"oznaczeniem inwersji bitów (BER > 0.5); szara komórka z „{MISSING_VALUE}” – brak wyniku "
+                "(np. błąd wtyczki albo ataku), a nie BER = 0.",
                 "Koszt czasowy liczony z wierszy none (każde osadzenie mierzone raz); przy rozpiętości dodatnich "
                 "czasów ≥ 2 rzędy wielkości stosowana jest skala logarytmiczna log10.",
             ],
@@ -3818,7 +3826,7 @@ def _draw_ber_matrix(
     matrix = table.pivot_table(index=PLUGIN_LABEL_COLUMN, columns=ATTACK_LABEL_COLUMN, values=f"{metric}{MEAN_SUFFIX}").reindex(
         index=rows, columns=columns
     )
-    cmap = matplotlib.colormaps[resolved_scale].with_extremes(over=BER_INVERSION_OVER_COLOR, bad="#CBD5E1")
+    cmap = matplotlib.colormaps[resolved_scale].with_extremes(over=BER_INVERSION_OVER_COLOR, bad=MISSING_CELL_COLOR)
     values_arr = matrix.to_numpy(dtype=float)
     image = axis.imshow(values_arr, cmap=cmap, vmin=0.0, vmax=metrics.RANDOM_GUESS_BER, aspect="auto")
     for row_index, column_index in np.ndindex(matrix.shape):
@@ -3840,11 +3848,7 @@ def _draw_ber_matrix(
             )
         else:
             cell_text = format_number(value, METRIC_DECIMALS[metric])
-            text_color = (
-                heatmap_cell_text_color(value, 0.0, metrics.RANDOM_GUESS_BER, resolved_scale)
-                if math.isfinite(value)
-                else DARK_TEXT_HEX
-            )
+            text_color = heatmap_cell_text_color(value, 0.0, metrics.RANDOM_GUESS_BER, resolved_scale)
         axis.text(
             column_index,
             row_index,

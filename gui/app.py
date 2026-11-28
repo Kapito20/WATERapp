@@ -193,9 +193,10 @@ def render_help(tab: Tab) -> None:
 
 
 def main() -> None:
-    """Arkusz ról kafelków, nawigacja, pasek sesji (znacznik uzupełniany po wykonaniu widoku) i okno „Pomoc”."""
+    """Arkusz ról kafelków, wielkość czcionki, nawigacja, pasek sesji (znacznik po wykonaniu widoku), okna „Styl” i „Pomoc”."""
     st.set_page_config(page_title="WATERapp", layout="wide", initial_sidebar_state="collapsed")
     st.html(THEME_STYLESHEET)
+    ui.apply_font_size()
     pages = {tab.title: st.Page(tab.page, title=tab.title, icon=tab.icon, default=index == 0) for index, tab in enumerate(TABS)}
     current_page = st.navigation(list(pages.values()), position="top")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)
@@ -203,8 +204,8 @@ def main() -> None:
     marker_column, tools_column = st.columns([4, 1], vertical_alignment="center")
     marker = marker_column.empty()
     with tools_column, st.container(horizontal=True, horizontal_alignment="right"):
-        with st.popover("Wykresy", icon=":material/palette:"):
-            ui.render_chart_settings()
+        with st.popover("Styl", icon=":material/palette:"):
+            ui.render_style_settings()
         with st.popover("Pomoc", icon=":material/help:"):
             render_help(current_tab)
 

@@ -1,9 +1,9 @@
 """Zakładka Osadzanie: etap embed – nowa analiza, nośniki w 0_cover/ i obrazy ze znakiem w 1_embedded/.
 
 Odpowiedniki CLI: ``embed`` i ``import``, funkcja silnika ``engine.embed()``.
-Kilka algorytmów to niezależne gałęzie tego samego nośnika,
-więc porównanie ma jeden kafelek na gałąź. Obraz, ładunek i lista
-algorytmów należą do konfiguracji wspólnej z Atak, Lab i Analiza.
+Kilka algorytmów to niezależne gałęzie tego samego nośnika, więc porównanie ma jeden
+kafelek na gałąź (filtr algorytmu i strony jak macierz etapów ``Lab``). Obraz, ładunek
+i lista algorytmów należą do konfiguracji wspólnej z Atak, Lab i Analiza.
 """
 
 from collections.abc import Mapping
@@ -19,6 +19,8 @@ from gui import views as ui
 VIEW_KEY: str = "embedding"
 PANEL_KEY: str = "embedding-panel"
 COMPARISON_IMAGE_KEY: str = "embedding-comparison-image"
+COMPARISON_PLUGIN_KEY: str = "embedding-comparison-plugin"
+COMPARISON_PAGE_KEY: str = "embedding-comparison-page"
 ATTACK_PAGE: str = "views/attack.py"
 EXTRACTION_PAGE: str = "views/extraction.py"
 
@@ -140,6 +142,7 @@ def _run_embedding(request: EmbeddingRequest) -> None:
 
 
 def _render_comparison() -> None:
+    """Kafelki gałęzi obrazu do porównania z filtrem „Algorytm do podglądu” i stronami po ``ui.TILE_PAGE_SIZE``."""
     st.subheader("Porównanie gałęzi")
     manifest = ui.current_manifest()
     if manifest is None or not storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE):
@@ -149,10 +152,19 @@ def _render_comparison() -> None:
         )
         return
     ui.session_caption(manifest)
-    image_name = ui.preview_image_name(manifest, key=COMPARISON_IMAGE_KEY, label="Obraz do porównania")
+    branches = ui.manifest_plugins(manifest)
+    with st.container(horizontal=True):
+        image_name = ui.preview_image_name(manifest, key=COMPARISON_IMAGE_KEY, label="Obraz do porównania")
+        plugin_filter = ui.all_or_one_choice(
+            "Algorytm do podglądu",
+            COMPARISON_PLUGIN_KEY,
+            list(dict.fromkeys(plugin_key for plugin_key, _ in branches)),
+            ui.plugin_label,
+        )
     cover = ui.cover_file(image_name)
+    shown = [branch for branch in branches if plugin_filter in (ui.ALL_OPTION, branch[0])]
     with ui.input_errors():
-        for plugin_key, params in ui.manifest_plugins(manifest):
+        for plugin_key, params in ui.paginated(shown, COMPARISON_PAGE_KEY, "Algorytmy"):
             _render_branch(manifest, image_name, cover, plugin_key, params)
     ui.stage_links(
         [
@@ -173,7 +185,7 @@ def _render_branch(
     embedded = ui.embedded_file(image_name, plugin_key, params)
     identifier = f"embedding-branch-{embedded.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        st.markdown(f"**Gałąź {ui.plugin_label(plugin_key)}**")
+        st.markdown(f"**{ui.plugin_label(plugin_key)}**")
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, ui.ROLE_ORIGINAL, cover),

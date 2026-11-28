@@ -1,5 +1,6 @@
 """Testy raportów: scenariusze analizy, tabele scenariuszy i raport PDF sesji."""
 
+import ast
 import functools
 import json
 import logging
@@ -131,7 +132,7 @@ def test_detect_scenarios_in_table_order(results: pd.DataFrame) -> None:
         (report_mgr.SCENARIO_MARKS, None, None, None),
         (report_mgr.SCENARIO_TIMING, None, None, None),
     ]
-    assert scenarios[1].title == "Wpływ algorytmu na odporność na jpeg"
+    assert scenarios[1].title == "Odporność znakowania na jpeg"
     assert scenarios[4].title == "Odporność a degradacja obrazu po ataku"
     assert scenarios[5].title == "Kompromis niewidoczność–odporność"
     assert scenarios[6].title == "Wpływ parametru jpeg.quality na BER i NCC wszystkich algorytmów"
@@ -709,8 +710,8 @@ def test_export_pdf_of_session_with_dl_attacks_draws_family_series(
     labels = [series.get_label() for series in tradeoff.axes[0].containers]
     assert labels == ["DCT-RDH · ataki klasyczne", "LSB · ataki klasyczne", "DCT-RDH · ataki DL", "LSB · ataki DL"]
     assert "n = 2 · kategorie (ataki klasyczne) = 3 · kategorie (ataki DL) = 2" in tradeoff.get_suptitle()
-    robustness_titles = [_page_title(page) for page in pages if _page_title(page).startswith("Wpływ algorytmu na odporność")]
-    assert [title.split("\n")[0].removeprefix("Wpływ algorytmu na odporność na ") for title in robustness_titles] == [
+    robustness_titles = [_page_title(page) for page in pages if _page_title(page).startswith("Odporność znakowania na ")]
+    assert [title.split("\n")[0].removeprefix("Odporność znakowania na ") for title in robustness_titles] == [
         "jpeg",
         "gaussian_noise",
         "dl_regen",
@@ -1657,6 +1658,8 @@ def test_default_range_windows_live_validation_and_lab_three_columns() -> None:
 def test_lab_stage_grid_plugin_and_attack_filters(monkeypatch: pytest.MonkeyPatch) -> None:
     import streamlit as st
 
+    from gui import views as ui
+
     lab_module = _load_lab_module("lab_plugin_filter_test")
     state: dict[str, Any] = {}
     shown: list[list[str]] = []
@@ -1668,12 +1671,12 @@ def test_lab_stage_grid_plugin_and_attack_filters(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(st, "session_state", state)
     monkeypatch.setattr(st, "selectbox", fake_selectbox)
 
-    all_option = lab_module.ALL_OPTION
+    all_option = ui.ALL_OPTION
     plugin_key = lab_module.PREVIEW_PLUGIN_KEY
     attack_key = lab_module.PREVIEW_ATTACK_KEY
 
     def preview(key: str, values: Sequence[str]) -> str:
-        return lab_module._preview_filter("Filtr", key, values, str.upper)
+        return ui.all_or_one_choice("Filtr", key, values, str.upper)
 
     assert preview(plugin_key, ["lsb"]) == all_option
     assert shown == []
@@ -1693,12 +1696,10 @@ def test_lab_stage_grid_plugin_and_attack_filters(monkeypatch: pytest.MonkeyPatc
     state[plugin_key] = "dct"
     state[attack_key] = "jpeg+median"
     selected_attack = preview(attack_key, report_mgr.ordered_attacks(rows["attack"]))
-    mask = lab_module._filter_mask(rows["plugin"], preview(plugin_key, keys)) & lab_module._filter_mask(
-        rows["attack"], selected_attack
-    )
+    mask = ui.all_or_one_mask(rows["plugin"], preview(plugin_key, keys)) & ui.all_or_one_mask(rows["attack"], selected_attack)
     assert rows[mask].index.tolist() == [3]
-    assert lab_module._filter_mask(rows["attack"], all_option).all()
-    assert lab_module._attack_option_label("jpeg+median") == "jpeg + median"
+    assert ui.all_or_one_mask(rows["attack"], all_option).all()
+    assert ui.attack_option_label("jpeg+median") == "jpeg + median"
 
 
 def _load_lab_module(name: str = "lab_g3_test") -> Any:
@@ -2491,3 +2492,36 @@ def test_g5_pdf_session_comparison_colors_cli_and_hygiene(
     result = CliRunner().invoke(cli_app.app, ["report", "--session", "previous", "--compare", "current", "--pdf", str(pdf_out)])
     assert result.exit_code == 0, result.output
     assert pdf_out.is_file() and pdf_out.read_bytes().startswith(b"%PDF")
+
+
+def test_gui_page_scripts_have_no_bare_expressions_printed_by_streamlit_magic() -> None:
+    pages = [PROJECT_ROOT / "gui" / "app.py", *sorted((PROJECT_ROOT / "gui" / "views").glob("*.py"))]
+    printed = [
+        f"{path.name}:{node.lineno}"
+        for path in pages
+        if path.name != "__init__.py"
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Expr) and not isinstance(node.value, ast.Call | ast.Constant)
+    ]
+    assert printed == []
+
+
+def test_analysis_chart_background_switches_theme_and_palette(monkeypatch: pytest.MonkeyPatch) -> None:
+    import plotly.graph_objects as go
+
+    from gui.views import analysis
+
+    shown: list[tuple[go.Figure, str | None]] = []
+    monkeypatch.setattr(
+        analysis.st, "plotly_chart", lambda figure, theme, **_kwargs: shown.append((figure, theme))
+    )
+    for light in (False, True):
+        monkeypatch.setattr(analysis.ui, "light_chart_background", lambda light=light: light)
+        analysis._show_chart(go.Figure(go.Scatter(y=[0.0, 0.1])), "x", "ber", "chart")
+        palette = report_mgr.PDF_PLUGIN_PALETTE if light else report_mgr.GUI_PLUGIN_PALETTE
+        assert analysis._gui_plugin_color("lsb") == report_mgr.plugin_color("lsb", palette=palette)
+
+    (dark_figure, dark_theme), (light_figure, light_theme) = shown
+    assert dark_theme == "streamlit" and dark_figure.layout.paper_bgcolor is None
+    assert light_theme is None and light_figure.layout.paper_bgcolor == report_mgr.PDF_BACKGROUND_HEX
+    assert light_figure.layout.font.color == report_mgr.DARK_TEXT_HEX

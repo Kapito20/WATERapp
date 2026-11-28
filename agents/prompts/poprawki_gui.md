@@ -303,6 +303,30 @@ Wykonaj **wyłącznie po pełnym zamknięciu i akceptacji etapów `15.1–15.5`*
 * (3) **Zestaw gotowych presetów badawczych i równoważność CLI (`cli/cli_app.py`):** komendy CLI do listy, zapisu, usunięcia i uruchomienia presetu (równoważność GUI ↔ CLI z `02_ARCHITECTURE.md` §4) oraz komplet startowych presetów pokrywających plany analizy i benchmark `19.1` (w tym wariant szybki na `classic`, pełny benchmark Profilu A/B, przekrój ataków, kompromis siły wtyczek, osobny `HiDDeN`, plan FPR oraz ablację `oracle_resync`).
 Weryfikacja: `pytest tests/` zielony (round-trip zapis/odczyt/nadpisanie/usunięcie presetu, bezpieczna obsługa brakującej wtyczki/folderu, walidacja nazwy pliku); `AppTest` zapisu i wczytania presetu w `Lab`; `python agents/tool/check_docs.py` OK; `pre-commit run --all-files` OK; wpis w `logs/dev_journal.md`; **finalna akceptacja użytkownika**.
 
+#### 15.7. [wykonane] Czytelność `Analiza`: jasne tło wykresów, leniwe expandery, fragmenty i dostępność
+Zlecone przez użytkownika 2026-11-28. Przeczytaj `gui.md` §1, §2, §5, §6 i §8. Zmieniaj wyłącznie pliki `gui/views/`, `tests/test_report.py` i `agents/prompts/gui.md`:
+* (1) **Jasne tło wykresów:** w oknie „Wykresy” przełącznik „Tło wykresów” `Ciemne` (domyślnie) / `Jasne`, preferencja prezentacji jak skala barw; działa na wykresy Plotly zakładki `Analiza` (jasne tło, ciemny tekst, paleta druku `report_mgr` o kontraście ≥ 3:1 na bieli). Reszta aplikacji i PDF bez zmian.
+* (2) **Leniwe expandery:** zwinięte panele z tabelami w `Analiza` i `Ekstrakcja` (`on_change="rerun"` + `.open`) nie budują zawartości przed rozwinięciem.
+* (3) **Fragmenty:** kafelki scenariuszy i sekcja odporności `Analiza` w `@st.fragment`, więc ich lokalne przełączniki i panele nie przebudowują pozostałych wykresów.
+* (4) **Wybory:** `st.radio(..., horizontal=True)` → `st.segmented_control(..., required=True)` bez zmiany kluczy i wartości.
+* (5) **Dostępność i czytelność:** `alt=` na wszystkich obrazach, wykresach i tabelach. Jawne komórki `NaN` map ciepła (szara komórka z „—”, dymek i podpis) oraz etykiety linii referencyjnych kończące się wewnątrz osi pochodzą z wcześniejszego przeglądu wizualizacji (`logs/dev_journal.md`, 2026-11-28) i są tu wyłącznie sprawdzane.
+* (6) **Błąd wykryty w weryfikacji:** usunięcie podwójnego rysowania wykresów (samodzielne wyrażenie warunkowe w `_show_chart` wypisywane przez „magic” Streamlit) z testem regresji.
+Weryfikacja: `pytest tests/` zielony; `AppTest` zakładek `Analiza`, `Lab`, `Sesja` i `Ekstrakcja` w kopii izolowanej; `check_docs.py` OK; `pre-commit run --all-files` OK; wpis w `logs/dev_journal.md`; **przegląd wizualny i akceptacja użytkownika**.
+
+#### 15.8. [wykonane] Układ i symetria kafelków, kreator `Atak` 1:2, stronicowanie siatek z obrazami
+Zlecone przez użytkownika 2026-11-29 (weryfikacja propozycji z przeglądu GUI). Przeczytaj `gui.md` §6 i §7. Zmieniaj wyłącznie pliki `gui/views/` i `agents/prompts/gui.md`:
+* (1) **Eksport PDF zestawienia w `Analiza`:** przy włączonym zestawieniu przycisk „Eksport PDF” przekazuje `compare_session` drugiej sesji (jak CLI `report --pdf --compare`) – sprawdzane, już obecne w `15.7`.
+* (2) **Kafelek ataku:** sekcja zakresu pod chipem kroku, nad przyciskami; przyciski 2+1 przypięte do dołu `st.space("stretch")`. Tak samo przyciski w `plugin_queue_tiles`, na kafelku wtyczki użytkownika w `Strona główna` i w kafelkach akcji i presetów `Sesja` (`st.form(height="stretch")`).
+* (3) **Kreator `Atak`:** `st.columns([1, 2])` – w lewej kolumnie na górze lista ataków (krok 1), pod nią obraz do podglądu albo obraz własny i zapis; w prawej siatka 3 kolumn kafelków kaskad zamiast siatki pod wierszem.
+* (4) **Wydajność siatek z obrazami:** `Lab` (`_render_stage_grid`) i `Atak` (`_render_session_results`, wynik pliku własnego) budują najwyżej `ui.TILE_PAGE_SIZE` kafelków na stronę (`st.pagination`); `Atak` dostaje filtr „Atak do podglądu”.
+Weryfikacja: `pytest tests/` zielony; `AppTest` (samo renderowanie, bez akcji silnika) zakładek `Strona główna`, `Osadzanie`, `Atak`, `Lab`, `Sesja` i `Analiza`; `check_docs.py` OK; `pre-commit run --all-files` OK; wpis w `logs/dev_journal.md`; **przegląd wizualny i akceptacja użytkownika**.
+
+#### 15.9. [wykonane] Filtry siatek jak w `Lab`, nazwa algorytmu w tytule gałęzi, okno „Styl” z wielkością czcionki
+Zlecone przez użytkownika 2026-11-29. Przeczytaj `gui.md` §5 i §7. Zmieniaj wyłącznie pliki `gui/app.py`, `gui/views/` i `agents/prompts/gui.md`:
+* (1) **Filtry jak w macierzy etapów `Lab`:** `Osadzanie` („Obraz do porównania”, „Algorytm do podglądu”), `Atak` („Obraz do podglądu”, „Algorytm do podglądu”, „Atak do podglądu”; kafelek = gałąź wtyczki × kaskada) i `Ekstrakcja` (te same trzy listy zamiast `st.multiselect`) – `ui.all_or_one_choice` w jednym wierszu i `ui.paginated` po `ui.TILE_PAGE_SIZE` kafelków (w `Ekstrakcja` zamiast limitu 30).
+* (2) **Tytuł kafelka gałęzi w `Osadzanie`:** nazwa algorytmu `ui.plugin_label` bez przedrostka „Gałąź”.
+* (3) **Okno „Styl”:** `st.popover("Wykresy")` → `st.popover("Styl")` z sekcjami „Czcionka” (`Standardowa` 16 px / wykresy ×1, `Powiększona` 20 px / ×1.5, `Duża` 24 px / ×2 – domyślnie) i „Wykresy” (dotychczasowe tło i skala barw). Czcionka aplikacji ×1.5 i czcionka wykresów `Analiza` ×2 przy wielkości domyślnej; PDF bez zmian.
+Weryfikacja: `pytest tests/` zielony; `AppTest` (samo renderowanie, bez akcji silnika) zakładek `Osadzanie`, `Atak`, `Ekstrakcja`, `Lab` i `Analiza` z przełączeniem wielkości czcionki; `check_docs.py` OK; `pre-commit run --all-files` OK; wpis w `logs/dev_journal.md`; **przegląd wizualny i akceptacja użytkownika**.
 
 ### 18. Końcowa weryfikacja regresyjna i równoważność GUI ↔ CLI
 

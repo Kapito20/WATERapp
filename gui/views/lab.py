@@ -10,7 +10,7 @@ bieżącej sesji.
 """
 
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,7 @@ PANEL_KEY: str = "lab-panel"
 PREVIEW_IMAGE_KEY: str = "lab-preview-image"
 PREVIEW_PLUGIN_KEY: str = "lab-preview-plugin"
 PREVIEW_ATTACK_KEY: str = "lab-preview-attack"
-ALL_OPTION: str = "Wszystkie"
+PREVIEW_PAGE_KEY: str = "lab-preview-page"
 FPR_BENCHMARK_KEY: str = ui.CONFIG_FPR_BENCHMARK_KEY
 FPR_RANDOM_SWITCH_KEY: str = "lab-fpr-switch-random"
 PRESET_LOAD_SELECT_KEY: str = "lab-preset-load-select"
@@ -876,6 +876,10 @@ def _row_count(frame: pd.DataFrame | None) -> int:
 
 
 def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame | None) -> None:
+    """Macierz etapów obrazu do podglądu: filtry algorytmu i ataku, strony po ``ui.TILE_PAGE_SIZE`` kombinacji.
+
+    Wspólna skala map osadzenia pochodzi ze wszystkich wierszy obrazu, więc nie zmienia się przy filtrach i stronach.
+    """
     with ui.tile(ui.TILE_NEUTRAL, "lab-grid"):
         st.subheader("Macierz wizualna etapów")
         if manifest is None or results is None:
@@ -885,44 +889,26 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
         with st.container(horizontal=True):
             image_name = ui.preview_image_name(manifest, key=PREVIEW_IMAGE_KEY)
             image_rows = results[results["image"] == image_name]
-            plugin_key = _preview_filter(
+            plugin_key = ui.all_or_one_choice(
                 "Algorytm do podglądu", PREVIEW_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
             )
-            attack_key = _preview_filter(
+            attack_key = ui.all_or_one_choice(
                 "Atak do podglądu",
                 PREVIEW_ATTACK_KEY,
                 report_mgr.ordered_attacks(image_rows["attack"]),
-                _attack_option_label,
+                ui.attack_option_label,
             )
         cover = ui.cover_file(image_name)
         embedded_files = dict.fromkeys(ui.row_embedded_file(row) for row in image_rows.to_dict(orient="records"))
         shared_zmax = _shared_scale_max(ui.cached_difference_map(cover, embedded) for embedded in embedded_files)
-        shown_rows = image_rows[_filter_mask(image_rows["plugin"], plugin_key) & _filter_mask(image_rows["attack"], attack_key)]
+        shown_rows = image_rows[
+            ui.all_or_one_mask(image_rows["plugin"], plugin_key) & ui.all_or_one_mask(image_rows["attack"], attack_key)
+        ]
         if shown_rows.empty:
             st.info("Brak kombinacji wybranego algorytmu i ataku dla tego obrazu.")
         with ui.input_errors():
-            for row in shown_rows.to_dict(orient="records"):
+            for row in ui.paginated(shown_rows.to_dict(orient="records"), PREVIEW_PAGE_KEY, "Kombinacje"):
                 _render_combination(row, cover, shared_zmax)
-
-
-def _preview_filter(label: str, key: str, values: Sequence[str], format_value: Callable[[str], str]) -> str:
-    """Filtr macierzy: ``ALL_OPTION`` albo jedna wartość kolumny; lista wyboru tylko przy co najmniej dwóch wartościach."""
-    if len(values) < 2:
-        return ALL_OPTION
-    options = [ALL_OPTION, *values]
-    if st.session_state.get(key) not in options:
-        st.session_state.pop(key, None)
-    return st.selectbox(
-        label, options, key=key, format_func=lambda option: option if option == ALL_OPTION else format_value(option)
-    )
-
-
-def _filter_mask(column: pd.Series, selected: str) -> pd.Series:
-    return column.notna() if selected == ALL_OPTION else column == selected
-
-
-def _attack_option_label(attack: str) -> str:
-    return attack.replace(storage_mgr.CASCADE_SEPARATOR, ui.CASCADE_DISPLAY_SEPARATOR)
 
 
 def _empty_grid_text() -> str:

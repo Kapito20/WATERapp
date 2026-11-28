@@ -112,7 +112,7 @@ def _render_preset_save() -> None:
         )
     else:
         st.caption("Bieżąca sesja jest pusta (brak manifest.json).")
-    with st.form("session-preset-save-form", border=False):
+    with st.form("session-preset-save-form", border=False, height="stretch"):
         name = st.text_input(
             "Nazwa presetu w workspace/presets/",
             help="Litery, cyfry, '_', '.', '-'; pierwszy znak to litera lub cyfra.",
@@ -122,6 +122,7 @@ def _render_preset_save() -> None:
             help="Krótki opis założeń analizy widoczny w Lab przy wczytywaniu presetu.",
         )
         overwrite = st.checkbox("Nadpisz istniejący preset o tej nazwie")
+        st.space("stretch")
         submitted = st.form_submit_button("Zapisz preset", type="primary", width="stretch")
     if submitted:
         missing: list[str] = []
@@ -160,7 +161,8 @@ def _render_preset_delete(presets: Sequence[str]) -> None:
     except ValueError:
         st.caption("Nie udało się odczytać podglądu pliku presetu.")
     confirmed = st.checkbox("Potwierdzam trwałe usunięcie tego presetu", key=PRESET_DELETE_CONFIRM_KEY)
-    with st.form("session-preset-delete-form", border=False):
+    with st.form("session-preset-delete-form", border=False, height="stretch"):
+        st.space("stretch")
         ready = ui.action_ready([] if confirmed else ["potwierdzenia usunięcia presetu"])
         submitted = st.form_submit_button(
             "Usuń preset",
@@ -186,9 +188,10 @@ def _slots_with_session(include_current: bool) -> list[str]:
 
 def _render_save() -> None:
     st.markdown("**Zapis bieżącej sesji**")
-    with st.form("session-save-form", border=False):
+    with st.form("session-save-form", border=False, height="stretch"):
         name = st.text_input("Nazwa sesji w workspace/saved/", help="Litery, cyfry, '_', '.', '-'.")
         overwrite = st.checkbox("Nadpisz istniejącą sesję o tej nazwie")
+        st.space("stretch")
         submitted = st.form_submit_button("Zapisz sesję", type="primary", width="stretch")
     if submitted and ui.action_ready([] if name.strip() else ["nazwy sesji"]):
         with ui.input_errors():
@@ -201,9 +204,10 @@ def _render_restore(restorable: Sequence[str]) -> None:
     if not restorable:
         st.caption("Brak sesji do przywrócenia: slot previous jest pusty i nie ma sesji zapisanych.")
         return
-    with st.form("session-restore-form", border=False):
+    with st.form("session-restore-form", border=False, height="stretch"):
         slot = st.selectbox("Slot", restorable)
         st.caption("Bieżąca sesja trafi do previous/; przywrócenie previous zamienia sloty miejscami.")
+        st.space("stretch")
         submitted = st.form_submit_button("Przywróć sesję", type="primary", width="stretch")
     if submitted:
         with ui.input_errors():
@@ -217,10 +221,13 @@ def _render_export(exportable: Sequence[str]) -> None:
         st.caption("Brak sesji do eksportu.")
         return
     slot = st.selectbox("Slot", exportable, key=EXPORT_SLOT_KEY)
-    export_format = st.radio("Postać", EXPORT_FORMATS, horizontal=True, key=EXPORT_FORMAT_KEY)
+    export_format = st.segmented_control(
+        "Postać", EXPORT_FORMATS, default=EXPORT_FORMATS[0], required=True, key=EXPORT_FORMAT_KEY
+    )
     folder = ui.folder_choice_control(EXPORT_FOLDER_KEY, "Folder docelowy eksportu sesji")
     st.text_input("Folder docelowy", value=str(folder) if folder else "", disabled=True)
     ready = ui.action_ready([] if folder is not None else ["folderu docelowego („Wybierz folder…”)"])
+    st.space("stretch")
     if st.button("Eksportuj sesję", type="primary", width="stretch", disabled=not ready) and folder is not None:
         with ui.input_errors():
             target = storage_mgr.export_session(slot, folder, archive=export_format == EXPORT_FORMATS[1])
@@ -235,7 +242,8 @@ def _render_delete(saved: Sequence[str]) -> None:
         return
     name = st.selectbox("Sesja zapisana", saved)
     confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji", key=DELETE_CONFIRM_KEY)
-    with st.form("session-delete-form", border=False):
+    with st.form("session-delete-form", border=False, height="stretch"):
+        st.space("stretch")
         ready = ui.action_ready([] if confirmed else ["potwierdzenia usunięcia"])
         submitted = st.form_submit_button(
             "Usuń sesję", key=ui.danger_key("session-delete"), type="primary", width="stretch", disabled=not ready
@@ -256,7 +264,8 @@ def _render_clear() -> None:
     )
     _show_notice(CLEAR_NOTICE_KEY)
     confirmed = st.checkbox("Potwierdzam wyczyszczenie bieżącej sesji", key=CLEAR_CONFIRM_KEY)
-    with st.form("session-clear-form", border=False):
+    with st.form("session-clear-form", border=False, height="stretch"):
+        st.space("stretch")
         ready = ui.action_ready([] if confirmed else ["potwierdzenia wyczyszczenia"])
         submitted = st.form_submit_button("Wyczyść bieżącą sesję", type="primary", width="stretch", disabled=not ready)
     if submitted:
@@ -328,7 +337,7 @@ def _render_current_session(current: Mapping[str, Any]) -> None:
             "liczba": [*current["stages"].values(), current["result_rows"]],
         }
     )
-    st.dataframe(stages, hide_index=True)
+    st.dataframe(stages, hide_index=True, alt="Liczba plików w katalogach etapów bieżącej sesji")
     environment = manifest.get("environment", {})
     st.caption("Środowisko: " + " · ".join(f"{name} `{version}`" for name, version in environment.items()))
 
@@ -336,7 +345,7 @@ def _render_current_session(current: Mapping[str, Any]) -> None:
 def _render_slots(slots: Sequence[Mapping[str, Any]]) -> None:
     st.markdown("**Sloty sesji**")
     rows = [_slot_row(slot) for slot in slots]
-    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.dataframe(pd.DataFrame(rows), hide_index=True, alt="Sloty sesji i ich konfiguracja")
 
 
 def _slot_row(slot: Mapping[str, Any]) -> dict[str, Any]:

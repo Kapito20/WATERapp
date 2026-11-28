@@ -64,6 +64,8 @@ SLIDER_FLOAT_STEPS_MAX: int = 10_000
 FLOAT_BASE_DIVISOR_EXP: int = 2
 QUEUE_GRID_COLUMNS: int = 3
 ATTACK_GRID_COLUMNS: int = 4
+ATTACK_PANEL_GRID_COLUMNS: int = 3
+"""Kolumny siatki kafelków kaskad w prawej kolumnie (2/3 szerokości) kreatora zakładki ``Atak``."""
 RANGE_BADGE_COLOR: str = "orange"
 RANGE_BADGE_ERROR_COLOR: str = "red"
 FLOAT_DECIMALS: int = 3
@@ -82,6 +84,16 @@ DIFFERENCE_SCALE_TITLE: str = "|Δ| [poziomy jasności]"
 DIFFERENCE_LEVELS: int = 256
 DIFFERENCE_SCALE_BAR_HEIGHT: int = 12
 HEATMAP_COLORSCALE_KEY: str = "view-heatmap-colorscale"
+CHART_BACKGROUND_KEY: str = "view-chart-background"
+CHART_BACKGROUND_DARK: str = "Ciemne"
+CHART_BACKGROUND_LIGHT: str = "Jasne"
+CHART_BACKGROUNDS: tuple[str, str] = (CHART_BACKGROUND_DARK, CHART_BACKGROUND_LIGHT)
+FONT_SIZE_KEY: str = "view-font-size"
+BROWSER_FONT_PX: int = 16
+FONT_SIZE_STANDARD: str = "Standardowa"
+FONT_SIZE_MEDIUM: str = "Powiększona"
+FONT_SIZE_LARGE: str = "Duża"
+DEFAULT_FONT_SIZE: str = FONT_SIZE_LARGE
 GRID_COLUMNS: int = 4
 IMAGE_ROW_MAX: int = 6
 
@@ -94,6 +106,8 @@ TILE_KEY_INVALID_CHARACTERS: re.Pattern[str] = re.compile(r"[^a-z0-9-]+")
 DANGER_KEY_PREFIX: str = "danger-"
 TILE_HEIGHT_CONTENT: str = "content"
 TILE_HEIGHT_FILL_ROW: str = "stretch"
+TILE_PAGE_SIZE: int = 10
+"""Najwięcej kafelków z obrazami na stronie siatki (macierz etapów ``Lab``, łańcuchy ataków ``Atak``)."""
 # st.error interpretuje Markdown: w ścieżce Windows "\_" staje się "_", a "_…_" kursywą.
 MARKDOWN_SPECIAL_CHARACTERS: re.Pattern[str] = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$:])")
 
@@ -213,6 +227,8 @@ NO: str = "nie"
 BLIND_EXTRACTION: str = "ślepa"
 NON_BLIND_EXTRACTION: str = "nieślepa"
 MISSING_VALUE: str = "—"
+ALL_OPTION: str = "Wszystkie"
+"""Pozycja „wszystkie wartości” filtrów ``all_or_one_choice``."""
 THOUSANDS_MIN: int = 10_000
 # Twarda spacja: liczba z odstępem tysięcy nie łamie się między wierszami chipu ani stopki.
 THOUSANDS_SEPARATOR: str = " "
@@ -256,6 +272,26 @@ AttackCascade = list[tuple[str, dict[str, Any]]]
 RegionValues = tuple[int, int, int, int]
 Badge = tuple[str, str] | tuple[str, str, str | None]
 ParamHelpRow = tuple[str, Any, str]
+
+
+@dataclass(frozen=True)
+class FontScale:
+    """Wielkość czcionki z okna „Styl”: rozmiar bazowy aplikacji [px] i mnożnik czcionek wykresów ``Analiza``."""
+
+    root_px: int
+    chart_scale: float
+
+    @property
+    def app_scale(self) -> float:
+        """Mnożnik czcionki aplikacji względem domyślnych 16 px przeglądarki."""
+        return self.root_px / BROWSER_FONT_PX
+
+
+FONT_SCALES: Mapping[str, FontScale] = {
+    FONT_SIZE_STANDARD: FontScale(BROWSER_FONT_PX, 1.0),
+    FONT_SIZE_MEDIUM: FontScale(20, 1.5),
+    FONT_SIZE_LARGE: FontScale(24, 2.0),
+}
 
 
 @dataclass(frozen=True)
@@ -573,6 +609,34 @@ def collapse_panel(key: str) -> None:
     st.session_state[key] = False
 
 
+@st.fragment
+def lazy_expander(label: str, key: str, body: Callable[[], None]) -> None:
+    """Zwinięty panel budujący zawartość dopiero po rozwinięciu; rozwinięcie przebudowuje tylko ten panel."""
+    expander = st.expander(label, key=key, on_change="rerun")
+    if expander.open:
+        with expander:
+            body()
+
+
+def paginated[T](items: Sequence[T], key: str, noun: str, page_size: int = TILE_PAGE_SIZE) -> Sequence[T]:
+    """Bieżąca strona ``items``: ``st.pagination`` z podpisem zakresu pozycji, gdy pozycji jest więcej niż ``page_size``.
+
+    Siatka buduje wyłącznie kafelki bieżącej strony, więc setki kombinacji sesji nie wydłużają przebiegu skryptu
+    ani strony. Zapamiętana strona spoza bieżącej liczby stron (np. po zawężeniu filtra) wraca do pierwszej.
+    """
+    pages = math.ceil(len(items) / page_size)
+    if pages <= 1:
+        return items
+    if st.session_state.get(key, 1) > pages:
+        st.session_state.pop(key, None)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        page = st.pagination(pages, key=key)
+        first = (page - 1) * page_size
+        shown = items[first : first + page_size]
+        st.caption(f"{noun} {first + 1}–{first + len(shown)} z {len(items)}")
+    return shown
+
+
 def source_control(key: str) -> str:
     """Wybór źródła: „Bieżąca sesja” (domyślnie) albo „Plik własny” – funkcja bez zmiany sesji."""
     return st.segmented_control("Źródło", SOURCES, default=SOURCE_SESSION, required=True, key=key)
@@ -713,7 +777,7 @@ def difference_cell(reference: Path, compared: Path, role: str, zmax: int | None
 
 def difference_scale(zmax: int) -> None:
     """Pasek skali mapy różnic: gradient tablicy barw i zakres ``0 … zmax``."""
-    st.image(_difference_scale_bar(), width="stretch")
+    st.image(_difference_scale_bar(), width="stretch", alt=f"Skala barw mapy różnic od 0 do {zmax}")
     st.caption(f"`0 … {zmax}`  {DIFFERENCE_SCALE_TITLE}")
 
 
@@ -746,15 +810,58 @@ def reference_mark(
 
 
 def heatmap_colorscale() -> str:
-    """Wybrana percepcyjna skala barw map ciepła z okna „Wykresy” (domyślnie ``inferno``)."""
+    """Wybrana percepcyjna skala barw map ciepła z okna „Styl” (domyślnie ``inferno``)."""
     value = st.session_state.get(HEATMAP_COLORSCALE_KEY, report_mgr.DEFAULT_HEATMAP_COLORSCALE)
     if value in report_mgr.HEATMAP_COLORSCALES:
         return str(value)
     return report_mgr.DEFAULT_HEATMAP_COLORSCALE
 
 
-def render_chart_settings() -> str:
-    """Panel ustawień prezentacji wykresów w oknie ``st.popover("Wykresy")`` obok „Pomocy”."""
+def light_chart_background() -> bool:
+    """Czy w oknie „Styl” wybrano jasne tło wykresów ``Analiza`` (domyślnie ciemne)."""
+    return st.session_state.get(CHART_BACKGROUND_KEY) == CHART_BACKGROUND_LIGHT
+
+
+def font_scale() -> FontScale:
+    """Wielkość czcionki wybrana w oknie „Styl” (domyślnie ``DEFAULT_FONT_SIZE``)."""
+    return FONT_SCALES.get(st.session_state.get(FONT_SIZE_KEY, DEFAULT_FONT_SIZE), FONT_SCALES[DEFAULT_FONT_SIZE])
+
+
+def apply_font_size() -> None:
+    """Rozmiar bazowy czcionki aplikacji z okna „Styl”.
+
+    ``theme.baseFontSize`` działa wyłącznie z ``config.toml``, a rozmiary tekstu i odstępów Streamlit są w ``rem``,
+    więc zmiana ``font-size`` korzenia dokumentu skaluje całą aplikację w trakcie działania.
+    """
+    st.html(f"<style>html:root {{ font-size: {font_scale().root_px}px !important; }}</style>")
+
+
+def render_style_settings() -> None:
+    """Okno ``st.popover("Styl")`` obok „Pomocy”: sekcja „Czcionka” i sekcja „Wykresy”."""
+    st.markdown("**Czcionka**")
+    st.segmented_control(
+        "Wielkość czcionki",
+        list(FONT_SCALES),
+        default=DEFAULT_FONT_SIZE,
+        required=True,
+        key=FONT_SIZE_KEY,
+        help=" · ".join(
+            f"{label}: aplikacja {scale.root_px} px, wykresy ×{scale.chart_scale:g}" for label, scale in FONT_SCALES.items()
+        ),
+    )
+    st.markdown("**Wykresy**")
+    _render_chart_settings()
+
+
+def _render_chart_settings() -> None:
+    st.segmented_control(
+        "Tło wykresów",
+        CHART_BACKGROUNDS,
+        default=CHART_BACKGROUND_DARK,
+        required=True,
+        key=CHART_BACKGROUND_KEY,
+        help="Tło wykresów zakładki Analiza. Jasne poprawia czytelność na projektorze i na zrzutach ekranu; PDF jest zawsze jasny.",
+    )
     selected = st.segmented_control(
         "Skala barw map ciepła",
         report_mgr.HEATMAP_COLORSCALES,
@@ -774,7 +881,6 @@ def render_chart_settings() -> str:
         "Skala dotyczy macierzy średniego BER i macierzy TPR@0.1%FPR w Analiza oraz raportu PDF; "
         f"mapy różnic zachowują stałą skalę `{DIFFERENCE_COLOR_SCALE}`."
     )
-    return resolved
 
 
 def export_pdf_report(session: Path, initial_name: str, compare_session: Path | None = None) -> None:
@@ -824,29 +930,17 @@ def choice_control(
     choices: Mapping[str, Path | None],
     key: str,
     help_text: str | None = None,
-    linked_key: str | None = None,
 ) -> Path | None:
     """``st.selectbox`` etykiet ``choices`` z kluczem stanu; wybór, którego już nie ma na liście, wraca do pierwszej pozycji.
 
     Pozycja o wartości ``None`` oznacza brak pliku (np. opcjonalne logo wzorcowe); pusta lista → ``None``.
-    ``linked_key`` – klucz drugiej kontrolki tej samej listy (np. podgląd i wyniki w Atak): zmiana
-    wyboru jest przepisywana do niej, więc obie kontrolki pokazują tę samą pozycję.
     """
     if not choices:
         return None
     if st.session_state.get(key) not in choices:
         st.session_state.pop(key, None)
-    _seed(key, st.session_state.get(linked_key) if st.session_state.get(linked_key) in choices else next(iter(choices)))
-    return choices[
-        st.selectbox(
-            label,
-            list(choices),
-            key=key,
-            help=help_text,
-            on_change=_copy_choice if linked_key else None,
-            args=(key, linked_key) if linked_key else None,
-        )
-    ]
+    _seed(key, next(iter(choices)))
+    return choices[st.selectbox(label, list(choices), key=key, help=help_text)]
 
 
 def explorer_open_images(title: str, multiple: bool = True) -> list[Path]:
@@ -1052,7 +1146,7 @@ def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Pa
         st.caption(hint)
         return None
     with input_errors():
-        st.image(source_image(source), width="stretch")
+        st.image(source_image(source), width="stretch", alt=f"{ROLE_OWN_IMAGE}: {source.name}")
         role_caption(ROLE_OWN_IMAGE, source)
         details([f"{ROLE_OWN_IMAGE} → `{display_path(source)}`"])
     return source
@@ -1061,7 +1155,7 @@ def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Pa
 def cover_preview(path: Path) -> None:
     """Podgląd pojedynczego nośnika (Osadzanie, Lab): obraz po regule 512x512, podpis roli i opis reguły w „Szczegółach”."""
     with input_errors():
-        st.image(source_image(path), width="stretch")
+        st.image(source_image(path), width="stretch", alt=f"{ROLE_ORIGINAL}: {path.name}")
         role_caption(ROLE_ORIGINAL, path)
         details(
             [
@@ -1249,6 +1343,31 @@ def options_key(prefix: str, options: Sequence[Any]) -> str:
     return f"{prefix}-{storage_mgr.params_hash(list(options))}"
 
 
+def all_or_one_choice(label: str, key: str, values: Sequence[str], format_value: Callable[[str], str]) -> str:
+    """Filtr ``ALL_OPTION`` albo jedna wartość (macierz etapów ``Lab``, sekcja odporności ``Analiza``).
+
+    Lista wyboru tylko przy co najmniej dwóch wartościach; wybór spoza bieżącej listy (inna sesja) wraca do ``ALL_OPTION``.
+    """
+    if len(values) < 2:
+        return ALL_OPTION
+    options = [ALL_OPTION, *values]
+    if st.session_state.get(key) not in options:
+        st.session_state.pop(key, None)
+    return st.selectbox(
+        label, options, key=key, format_func=lambda option: option if option == ALL_OPTION else format_value(option)
+    )
+
+
+def attack_option_label(attack: str) -> str:
+    """Nazwa ataku na liście wyboru; kroki kaskady rozdzielone jak w chipach (``jpeg + median``)."""
+    return attack.replace(storage_mgr.CASCADE_SEPARATOR, CASCADE_DISPLAY_SEPARATOR)
+
+
+def all_or_one_mask(column: pd.Series, selected: str) -> pd.Series:
+    """Maska wierszy filtra ``all_or_one_choice``: wszystkie wiersze albo wiersze o wybranej wartości."""
+    return column.notna() if selected == ALL_OPTION else column == selected
+
+
 def format_payload(payload: Mapping[str, Any]) -> str:
     """Sekcja ``payload`` manifestu: tryb i ziarno albo plik logo."""
     if payload.get("mode") == engine.PAYLOAD_RANDOM:
@@ -1308,20 +1427,21 @@ def profile_help() -> str:
 def profile_control(key: str) -> str:
     """Wybór profilu ładunku (domyślnie ``engine.DEFAULT_PROFILE``)."""
     _seed(key, engine.DEFAULT_PROFILE)
-    return st.radio(
+    return st.segmented_control(
         "Profil ładunku",
         list(payload_mgr.PROFILES),
         format_func=profile_label,
-        horizontal=True,
+        required=True,
         help=profile_help(),
         key=key,
+        width="stretch",
     )
 
 
 def payload_mode_control(key: str, default_mode: str = engine.PAYLOAD_LOGO) -> str:
     """Wybór trybu ładunku ``logo`` / ``random`` z opisem w dymku."""
     _seed(key, default_mode)
-    return st.radio("Tryb ładunku", PAYLOAD_MODES, horizontal=True, help=PAYLOAD_MODE_HELP, key=key)
+    return st.segmented_control("Tryb ładunku", PAYLOAD_MODES, required=True, help=PAYLOAD_MODE_HELP, key=key)
 
 
 def payload_seed_control(label: str, key: str) -> int:
@@ -1435,14 +1555,22 @@ def plugin_steps(plugins: Mapping[str, engine.PluginInfo], *, allow_ranges: bool
     return entries
 
 
-def attack_steps(preview: PreviewSource | None, grid: DeltaGenerator, *, allow_ranges: bool = True) -> AttackChoice:
-    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków klasycznych) i siatka kafelków w ``grid``.
+def attack_steps(
+    preview: PreviewSource | None,
+    grid: DeltaGenerator,
+    *,
+    allow_ranges: bool = True,
+    columns: int = ATTACK_GRID_COLUMNS,
+) -> AttackChoice:
+    """Lista ataków konfiguracji wspólnej (domyślnie 8 ataków klasycznych) i siatka ``columns`` kolumn kafelków w ``grid``.
 
-    Kafelki listy trafiają do ``grid`` – siatki pod wierszem wyboru widoku; każdy kafelek ataku
+    Kafelki listy trafiają do ``grid`` – siatki obok albo pod sekcją wyboru widoku; każdy kafelek ataku
     jednoetapowego ma własny, niezależny przełącznik „Zakres parametru” (gdy ``allow_ranges=True``).
     """
     entries = attack_list_control(CONFIG_PREFIX, preview, default=default_attacks())
-    return cascade_grid(CONFIG_PREFIX, entries, grid, editable=preview is not None, allow_ranges=allow_ranges)
+    return cascade_grid(
+        CONFIG_PREFIX, entries, grid, editable=preview is not None, allow_ranges=allow_ranges, columns=columns
+    )
 
 
 def range_missing(attack_choice: AttackChoice | None) -> list[str]:
@@ -2329,7 +2457,8 @@ def plugin_queue_tiles(
     ``allow_ranges=True`` i wtyczka ma parametr liczbowy z granicami) z wyborem parametru i polami
     ``start``, ``stop``, ``step`` w miejscu suwaka tego parametru, kontrolki pozostałych parametrów
     sterowalnych z kluczem ``<key_prefix>-<id wpisu>-<parametr>``, chipy parametrów stałych i czerwony
-    przycisk „Usuń” – jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek
+    przycisk „Usuń” przypięty do dołu kafelka (``st.space("stretch")``, jedna linia przycisków w wierszu
+    siatki) – jedyne miejsce usuwania wpisu (po stałym identyfikatorze, więc wartości kontrolek
     pozostałych wpisów się nie przesuwają).
     """
     numbered = list(enumerate(entries, start=1))
@@ -2367,6 +2496,7 @@ def plugin_queue_tiles(
                         range_targets.append(active.target)
                         active_ranges.append(active)
                 plugin_params_controls(info, _entry_key_prefix(key_prefix, entry.entry_id), ranged=ranged)
+                st.space("stretch")
                 st.button(
                     "Usuń",
                     key=danger_key(f"{key_prefix}-queue-remove-{entry.entry_id}"),
@@ -2738,7 +2868,7 @@ def results_table(results: pd.DataFrame) -> None:
         column: st.column_config.NumberColumn(column, format=f"%.{decimals}f")
         for column, decimals in metrics.METRIC_DECIMALS.items()
     }
-    st.dataframe(display, hide_index=True, column_config=column_config)
+    st.dataframe(display, hide_index=True, column_config=column_config, alt=f"Wiersze {storage_mgr.RESULTS_NAME}")
 
 
 def plugin_labels(keys: pd.Series) -> pd.Series:
@@ -2768,7 +2898,7 @@ def logo_preview(logo: np.ndarray) -> None:
 
     Stała wysokość podglądu nie rozciąga kafelka ładunku i jego sąsiadów przy przełączaniu ``logo ↔ random``.
     """
-    st.image(logo, width=LOGO_PREVIEW_SIZE)
+    st.image(logo, width=LOGO_PREVIEW_SIZE, alt="Podgląd logo ładunku")
 
 
 def enlarge_logo(logo: np.ndarray, size: int = MARK_DISPLAY_SIZE) -> np.ndarray:
@@ -2843,7 +2973,7 @@ def _image_import_preview(key: str, pending: Sequence[Path]) -> list[image_mgr.C
     )
     region = _chosen_region(stored[index], shape)
     cover, description = _region_cover_preview(str(source), mtime_ns, region)
-    st.image(cover, width="stretch")
+    st.image(cover, width="stretch", alt=f"{ROLE_IMPORTED}: {source.name}")
     role_caption(ROLE_IMPORTED, storage_mgr.import_target(source))
     st.caption(f"`{description}`")
     regions = [
@@ -2942,6 +3072,7 @@ def _region_chart(
         theme="streamlit",
         key=chart_key,
         on_select=functools.partial(_apply_box_selection, field_prefix, chart_key, preview, shape),
+        alt="Obraz do zaznaczenia prostokątnego obszaru",
         selection_mode="box",
         config={"editSelection": False, "displaylogo": False},
     )
@@ -2951,7 +3082,7 @@ def _render_image_cell(cell: ImageCell) -> None:
     if cell.placeholder:
         st.info(cell.placeholder)
     elif cell.available:
-        st.image(str(cell.image) if isinstance(cell.image, Path) else cell.image, width="stretch")
+        st.image(str(cell.image) if isinstance(cell.image, Path) else cell.image, width="stretch", alt=cell.role)
     else:
         st.caption("Brak obrazu")
     st.caption(cell.role, help=cell.help_text)
@@ -2991,7 +3122,11 @@ def _logo_import_preview(pending: Sequence[Path]) -> None:
     st.caption(f"Logo trafia do `{display_path(storage_mgr.payloads_dir())}/` bez zmiany rozmiaru.")
     for column, source in zip(st.columns(min(len(pending), GRID_COLUMNS)), pending[:GRID_COLUMNS]):
         with column:
-            st.image(_original_image(str(source), source.stat().st_mtime_ns), width="stretch")
+            st.image(
+                _original_image(str(source), source.stat().st_mtime_ns),
+                width="stretch",
+                alt=f"{ROLE_REFERENCE_MARK}: {source.name}",
+            )
             role_caption(ROLE_REFERENCE_MARK, source)
     if len(pending) > GRID_COLUMNS:
         st.caption(f"Podgląd {GRID_COLUMNS} z {len(pending)} plików.")
@@ -3021,7 +3156,7 @@ def _folder_import_preview(contents: storage_mgr.FolderContents) -> None:
         for column, source in zip(st.columns(FOLDER_PREVIEW_COLUMNS), row):
             with column:
                 cover, description = _region_cover_preview(str(source), source.stat().st_mtime_ns, None)
-                st.image(cover, width="stretch")
+                st.image(cover, width="stretch", alt=f"{ROLE_IMPORTED}: {source.name}")
                 role_caption(ROLE_IMPORTED, source)
                 st.caption(f"`{description}`")
     if len(images) > len(previews):
@@ -3158,8 +3293,9 @@ def cascade_grid(
     allow_ranges: bool = True,
     min_range_values: int = RANGE_MIN_VALID_VALUES,
     warn_dense: bool = True,
+    columns: int = ATTACK_GRID_COLUMNS,
 ) -> AttackChoice:
-    """Siatka kafelków listy kaskad: ``ATTACK_GRID_COLUMNS`` kolumn w ``grid``, od lewej do prawej.
+    """Siatka kafelków listy kaskad: ``columns`` kolumn w ``grid``, od lewej do prawej.
 
     Każdy kafelek ataku jednoetapowego może mieć własny, niezależny zakres parametru (gdy ``allow_ranges=True``);
     chip kroku i tag zakresu aktualizują się w tym samym przebiegu co pola ``start``, ``stop``, ``step``.
@@ -3167,9 +3303,9 @@ def cascade_grid(
     active_ranges: list[AttackRange] = []
     numbered = list(enumerate(entries, start=1))
     with grid:
-        for start in range(0, len(numbered), ATTACK_GRID_COLUMNS):
-            row = numbered[start : start + ATTACK_GRID_COLUMNS]
-            for column, (number, entry) in zip(st.columns(ATTACK_GRID_COLUMNS), row):
+        for start in range(0, len(numbered), columns):
+            row = numbered[start : start + columns]
+            for column, (number, entry) in zip(st.columns(columns), row):
                 with column:
                     active = _render_cascade_entry(
                         key_prefix,
@@ -3211,15 +3347,22 @@ def _render_cascade_entry(
     min_range_values: int = RANGE_MIN_VALID_VALUES,
     warn_dense: bool = True,
 ) -> AttackRange | None:
-    """Kafelek pozycji listy kaskad: symetria 2+1 i opcjonalny niezależny zakres na ataku jednoetapowym."""
+    """Kafelek pozycji listy kaskad: nagłówek, chipy kroków, sekcja zakresu, a na dole przyciski 2+1.
+
+    Tag zakresu i chip kroku leżą nad polami zakresu, choć powstają po nich (slot ``header_slot``), bo pokazują
+    bieżące wartości pól. ``st.space("stretch")`` przypina przyciski do dołu kafelka, więc wiersze „Edytuj | Usuń”
+    i „Dodaj krok” sąsiednich kafelków (``fill_row``) leżą na jednej linii. W kaskadzie para „Edytuj | Usuń”
+    zostaje pod chipem swojego kroku, a na dole leży „Dodaj krok”.
+    """
     cascade = entry.steps
-    kind = "atak" if len(cascade) == 1 else f"kaskada, {len(cascade)} kroki wykonywane po kolei"
+    single_step = len(cascade) == 1
+    kind = "atak" if single_step else f"kaskada, {len(cascade)} kroki wykonywane po kolei"
     with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{entry.cascade_id}", fill_row=True):
         st.markdown(f"**{number}.** {kind}")
         header_slot = st.container()
         active_range = (
             _attack_entry_range_controls(entry, number, min_values=min_range_values, warn_dense=warn_dense)
-            if allow_ranges and len(cascade) == 1
+            if allow_ranges and single_step
             else None
         )
         with header_slot:
@@ -3236,34 +3379,43 @@ def _render_cascade_entry(
                     color="gray",
                     help=attack_params_help(name, display_params),
                 )
-                with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
-                    st.button(
-                        "Edytuj",
-                        key=f"{key_prefix}-edit-{entry.cascade_id}-{position}",
-                        type="secondary",
-                        width="stretch",
-                        disabled=not editable,
-                        on_click=_open_step_editor,
-                        args=(key_prefix, entry.cascade_id, position),
-                    )
-                    st.button(
-                        "Usuń",
-                        key=danger_key(f"{key_prefix}-remove-{entry.cascade_id}-{position}"),
-                        type="secondary",
-                        width="stretch",
-                        on_click=_remove_step,
-                        args=(key_prefix, entry.cascade_id, position),
-                    )
-            st.button(
-                "Dodaj krok",
-                key=f"{key_prefix}-add-step-{entry.cascade_id}",
-                type="secondary",
-                width="stretch",
-                disabled=not editable,
-                on_click=_open_step_editor,
-                args=(key_prefix, entry.cascade_id, None),
-            )
+                if not single_step:
+                    _step_buttons(key_prefix, entry.cascade_id, position, editable)
+        st.space("stretch")
+        if single_step:
+            _step_buttons(key_prefix, entry.cascade_id, 0, editable)
+        st.button(
+            "Dodaj krok",
+            key=f"{key_prefix}-add-step-{entry.cascade_id}",
+            type="secondary",
+            width="stretch",
+            disabled=not editable,
+            on_click=_open_step_editor,
+            args=(key_prefix, entry.cascade_id, None),
+        )
     return active_range
+
+
+def _step_buttons(key_prefix: str, cascade_id: int, position: int, editable: bool) -> None:
+    """Wiersz 1 symetrii 2+1: „Edytuj” i czerwony „Usuń” kroku, równe połowy szerokości bez zawijania."""
+    with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
+        st.button(
+            "Edytuj",
+            key=f"{key_prefix}-edit-{cascade_id}-{position}",
+            type="secondary",
+            width="stretch",
+            disabled=not editable,
+            on_click=_open_step_editor,
+            args=(key_prefix, cascade_id, position),
+        )
+        st.button(
+            "Usuń",
+            key=danger_key(f"{key_prefix}-remove-{cascade_id}-{position}"),
+            type="secondary",
+            width="stretch",
+            on_click=_remove_step,
+            args=(key_prefix, cascade_id, position),
+        )
 
 
 def _close_step_editor() -> None:
@@ -3702,10 +3854,6 @@ def _range_key(base: str, *parts: object) -> str:
     ``_state_attacks``.
     """
     return KEY_SEPARATOR.join(str(part) for part in (base, *parts))
-
-
-def _copy_choice(key: str, linked_key: str) -> None:
-    st.session_state[linked_key] = st.session_state[key]
 
 
 def _seed(key: str, default: Any) -> None:

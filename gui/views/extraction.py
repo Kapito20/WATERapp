@@ -8,16 +8,18 @@ Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funk
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
-from core import engine, metrics, storage_mgr
+from core import engine, metrics, report_mgr, storage_mgr
 from gui import views as ui
 
 PANEL_KEY: str = "extraction-panel"
+RESULTS_TABLE_KEY: str = "extraction-results-table"
 SOURCE_KEY: str = "extraction-source"
 OWN_IMAGE_IMPORT_KEY: str = "extraction-own-import"
 OWN_IMAGE_KEY: str = "extraction-own-image"
@@ -29,14 +31,14 @@ OWN_LOGO_IMPORT_KEY: str = "extraction-own-logo-import"
 OWN_LOGO_KEY: str = "extraction-own-logo"
 OWN_OUTPUT_KEY: str = "extraction-own-output"
 OWN_RESULT_KEY: str = "extraction-own-result"
-FILTER_PLUGINS_KEY: str = "extraction-filter-plugins"
-FILTER_ATTACKS_KEY: str = "extraction-filter-attacks"
+FILTER_PLUGIN_KEY: str = "extraction-filter-plugin"
+FILTER_ATTACK_KEY: str = "extraction-filter-attack"
 FILTER_IMAGE_KEY: str = "extraction-filter-image"
+RESULT_PAGE_KEY: str = "extraction-result-page"
 NO_LOGO_LABEL: str = "(brak – bez BER i NCC)"
 ANALYSIS_PAGE: str = "views/analysis.py"
 SESSION_QUERY: str = "session"
 PDF_NAME: str = f"raport_{storage_mgr.CURRENT_DIR_NAME}.pdf"
-MAX_RESULT_TILES: int = 30
 ROW_COLUMNS: int = 3
 
 
@@ -144,6 +146,7 @@ def _run_session_extraction() -> None:
 
 
 def _render_session_results() -> None:
+    """Kafelki kombinacji obrazu do podglądu: filtry algorytmu i ataku, strony po ``ui.TILE_PAGE_SIZE`` (jak ``Lab``)."""
     st.subheader("Wyniki ekstrakcji")
     manifest = ui.current_manifest()
     results = ui.session_results(storage_mgr.current_dir())
@@ -159,14 +162,11 @@ def _render_session_results() -> None:
     ui.session_caption(manifest)
     rows = _filtered_rows(manifest, results)
     if not rows:
-        st.info("Nie wybrano żadnej kombinacji: filtr wtyczek i ataków jest pusty albo nic go nie spełnia.")
+        st.info("Brak kombinacji wybranego algorytmu i ataku dla tego obrazu.")
     with ui.input_errors():
-        for row in rows[:MAX_RESULT_TILES]:
+        for row in ui.paginated(rows, RESULT_PAGE_KEY, "Kombinacje"):
             _render_result_tile(manifest, row)
-    if len(rows) > MAX_RESULT_TILES:
-        st.caption(f"Wyświetlono {MAX_RESULT_TILES} z {len(rows)} kombinacji – zawęź filtr wtyczek i ataków.")
-    with st.expander("Tabela wyników (results.csv)"):
-        ui.results_table(results)
+    ui.lazy_expander("Tabela wyników (results.csv)", RESULTS_TABLE_KEY, partial(ui.results_table, results))
     ui.stage_links(
         [
             ui.StageLink(
@@ -179,30 +179,21 @@ def _render_session_results() -> None:
 
 
 def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[dict[str, Any]]:
-    plugins = list(dict.fromkeys(results["plugin"]))
-    attacks = list(dict.fromkeys(results["attack"]))
-    multi_image = len(ui.manifest_image_names(manifest)) > 1
-    with ui.tile(ui.TILE_NEUTRAL, "extraction-filter"):
-        plugin_column, attack_column, *image_column = st.columns(3 if multi_image else 2)
-        with plugin_column:
-            chosen_plugins = st.multiselect(
-                "Algorytmy",
-                plugins,
-                default=plugins,
-                format_func=ui.plugin_label,
-                key=ui.options_key(FILTER_PLUGINS_KEY, plugins),
-            )
-        with attack_column:
-            chosen_attacks = st.multiselect(
-                "Ataki", attacks, default=attacks, key=ui.options_key(FILTER_ATTACKS_KEY, attacks)
-            )
-        if multi_image:
-            with image_column[0]:
-                image_name = ui.preview_image_name(manifest, key=FILTER_IMAGE_KEY, label="Obraz")
-    mask = results["plugin"].isin(chosen_plugins) & results["attack"].isin(chosen_attacks)
-    if multi_image:
-        mask &= results["image"] == image_name
-    return results[mask].to_dict(orient="records")
+    """Wiersze ``results.csv`` obrazu do podglądu po filtrach „Algorytm do podglądu” i „Atak do podglądu”."""
+    with st.container(horizontal=True):
+        image_name = ui.preview_image_name(manifest, key=FILTER_IMAGE_KEY)
+        image_rows = results[results["image"] == image_name]
+        plugin_key = ui.all_or_one_choice(
+            "Algorytm do podglądu", FILTER_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
+        )
+        attack_key = ui.all_or_one_choice(
+            "Atak do podglądu",
+            FILTER_ATTACK_KEY,
+            report_mgr.ordered_attacks(image_rows["attack"]),
+            ui.attack_option_label,
+        )
+    mask = ui.all_or_one_mask(image_rows["plugin"], plugin_key) & ui.all_or_one_mask(image_rows["attack"], attack_key)
+    return image_rows[mask].to_dict(orient="records")
 
 
 def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any]) -> None:
@@ -307,7 +298,7 @@ def _render_own_plugin_step(plugins: Mapping[str, engine.PluginInfo]) -> tuple[e
     cover = ui.choice_control("Obraz oryginalny", ui.cover_source_choices(include_folders=False), OWN_COVER_KEY)
     if cover is not None:
         with ui.input_errors():
-            st.image(ui.source_image(cover), width="stretch")
+            st.image(ui.source_image(cover), width="stretch", alt=f"{ui.ROLE_ORIGINAL}: {cover.name}")
             st.caption(ui.ROLE_ORIGINAL, help=ui.display_path(cover))
             ui.details([f"{ui.ROLE_ORIGINAL} → `{ui.display_path(cover)}`"])
     return info, profile, cover
@@ -325,7 +316,7 @@ def _render_own_output_step(profile: str) -> tuple[Path | None, Path | None]:
     )
     if logo is not None:
         with ui.input_errors():
-            st.image(ui.payload_logo(logo, profile), width="stretch")
+            st.image(ui.payload_logo(logo, profile), width="stretch", alt=f"{ui.ROLE_REFERENCE_MARK}: {logo.name}")
             st.caption(ui.ROLE_REFERENCE_MARK, help=ui.display_path(logo))
     output = ui.folder_choice_control(OWN_OUTPUT_KEY, "Folder zapisu znaku odzyskanego")
     st.text_input("Folder zapisu znaku odzyskanego", value=str(output) if output else "", disabled=True)

@@ -167,9 +167,14 @@ def _render_plugin_report() -> None:
                     for check in report.checks
                 ],
                 hide_index=True,
+                alt="Wyniki kontroli wtyczki",
             )
             if report.metrics:
-                st.dataframe([{"metryka": name, "wartość": value} for name, value in report.metrics], hide_index=True)
+                st.dataframe(
+                    [{"metryka": name, "wartość": value} for name, value in report.metrics],
+                    hide_index=True,
+                    alt="Metryki informacyjne wtyczki",
+                )
         if st.button("Zamknij raport", key="home-plugin-report-close", type="secondary", width="stretch"):
             st.session_state.pop(PLUGIN_REPORT_KEY, None)
             st.rerun()
@@ -215,7 +220,10 @@ def _render_plugins(plugins: dict[str, engine.PluginInfo]) -> None:
 
 
 def _plugin_card(info: engine.PluginInfo) -> None:
-    """Kafelek algorytmu: chipy nazwa · rodzina · podkategoria, zdanie o pracy, autorzy, stopka."""
+    """Kafelek algorytmu: chipy nazwa · rodzina · podkategoria, zdanie o pracy, autorzy, stopka.
+
+    „Usuń” wtyczki użytkownika jest przypięty do dołu kafelka (``st.space("stretch")``), równo z sąsiadami wiersza.
+    """
     config = info.config
     source = config["source"]
     domain = str(config["domain"])
@@ -234,7 +242,10 @@ def _plugin_card(info: engine.PluginInfo) -> None:
         st.markdown(source["note"])
     profiles = ", ".join(str(profile).removeprefix(PROFILE_PREFIX) for profile in config["supported_profiles"])
     st.markdown(f"{ui.plugin_footer(info)} · Profile `{profiles}`")
-    if info.user and st.button(
+    if not info.user:
+        return
+    st.space("stretch")
+    if st.button(
         "Usuń",
         key=ui.danger_key(f"home-remove-{info.key}"),
         type="secondary",
@@ -280,7 +291,7 @@ def _render_fpr_card() -> None:
             )
         with description_column:
             st.markdown(
-                f"- Opcjonalny plan :blue[Analiza FPR] uruchamiany w zakładce `Lab` (wyniki w zakładce `Analiza`, zapis do "
+                f"- Analiza FPR uruchamiany w zakładce `Lab` (wyniki w zakładce `Analiza`, zapis do "
                 f"`{storage_mgr.FPR_RESULTS_NAME}`, bez zmiany `{storage_mgr.RESULTS_NAME}`) ocenia ryzyko "
                 "fałszywego wykrycia znaku: wywołuje `extract()` wyłącznie na nieznakowanych obrazach nośnych `I_j` "
                 "(bez osadzania i bez ataków) i zlicza fałszywe alarmy spełniające `BER ≤ τ`.\n"

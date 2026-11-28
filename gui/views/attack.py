@@ -3,6 +3,8 @@
 Odpowiedniki CLI: ``attack`` i ``attack --file … --output``, funkcje silnika
 ``engine.attack()`` i ``engine.attack_file()``. Zamknięta lista ataków – 8 klasycznych i rodzina DL
 (``attack_mgr.dl_attack_names()``, dostępna przez „Dodaj atak”).
+Kreator to dwie kolumny 1:2: po lewej sekcja wyboru ataków na górze i pod nią źródło (oraz zapis pliku
+własnego), po prawej siatka kafelków listy kaskad – bez pustej przestrzeni rozciągniętego kafelka wyboru.
 Lista kaskad z zakresem parametru i edytor kroku ataku to wspólny komponent widoków,
 a lista należy do konfiguracji wspólnej z Osadzanie, Lab i Analiza, więc kontrolki
 leżą poza ``st.form``, a silnik uruchamia wyłącznie przycisk akcji ``st.button``.
@@ -16,13 +18,17 @@ from typing import Any
 
 import streamlit as st
 
-from core import engine, storage_mgr
+from core import engine, report_mgr, storage_mgr
 from gui import views as ui
 
 PANEL_KEY: str = "attack-panel"
 SOURCE_KEY: str = "attack-source"
 PREVIEW_SOURCE_KEY: str = "attack-preview-source"
-RESULT_SOURCE_KEY: str = "attack-result-source"
+RESULT_IMAGE_KEY: str = "attack-result-image"
+RESULT_PLUGIN_KEY: str = "attack-result-plugin"
+RESULT_ATTACK_KEY: str = "attack-result-attack"
+RESULT_PAGE_KEY: str = "attack-result-page"
+OWN_RESULT_PAGE_KEY: str = "attack-own-result-page"
 OWN_IMPORT_KEY: str = "attack-own-import"
 OWN_IMAGE_KEY: str = "attack-own-image"
 OWN_OUTPUT_KEY: str = "attack-own-output"
@@ -89,27 +95,29 @@ def render() -> None:
 
 
 def _render_session_builder() -> list[ui.AttackCascade] | None:
-    """Krok 1: obraz do podglądu w edytorze; krok 2: lista ataków; przycisk „Wykonaj ataki”.
+    """Lewa kolumna: krok 1 lista ataków, krok 2 obraz do podglądu w edytorze; prawa: kafelki kaskad; „Wykonaj ataki”.
 
-    Kafelki listy kaskad leżą w siatce pod wierszem kroków, nie w kolumnie kroku 2.
+    Kafelek kroku 1 powstaje przed kafelkiem kroku 2, a wypełnia się po nim, bo edytor kroku potrzebuje obrazu
+    do podglądu.
 
     Returns:
         Lista kaskad po kliknięciu przycisku akcji, inaczej ``None``.
     """
     manifest = ui.current_manifest()
     branches = _embedded_branches(manifest) if manifest is not None else {}
-    source_column, attacks_column = st.columns([1, 2])
-    attack_grid = st.container()
-    with source_column, ui.tile(ui.TILE_INPUT, "attack-session-source", fill_row=True):
-        st.markdown("**1. Obraz do podglądu**")
-        branch = _preview_branch_control(branches)
-    with attacks_column, ui.tile(ui.TILE_INPUT, "attack-session-attacks", fill_row=True):
-        st.markdown("**2. Lista ataków i kaskad**")
+    steps_column, attack_grid = st.columns([1, 2])
+    with steps_column:
+        attacks_tile = ui.tile(ui.TILE_INPUT, "attack-session-attacks")
+        with ui.tile(ui.TILE_INPUT, "attack-session-source"):
+            st.markdown("**2. Obraz do podglądu**")
+            branch = _preview_branch_control(branches)
+    with attacks_tile:
+        st.markdown("**1. Lista ataków i kaskad**")
         preview = ui.PreviewSource(branch.path, ui.ROLE_EMBEDDED) if branch is not None else None
-        choice = ui.attack_steps(preview, grid=attack_grid)
+        choice = ui.attack_steps(preview, grid=attack_grid, columns=ui.ATTACK_PANEL_GRID_COLUMNS)
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
-    missing = [] if cascades else ["ataku ani kaskady (krok 2)"]
+    missing = [] if cascades else ["ataku ani kaskady (krok 1)"]
     missing.extend(ui.range_missing(choice))
     # Brak obrazów ze znakiem zgłasza jeden komunikat stanu pustego w sekcji wyników.
     clicked = st.button(
@@ -127,13 +135,12 @@ def _preview_branch_control(branches: Mapping[Path, EmbeddedBranch]) -> Embedded
     if not branches:
         st.caption("Bieżąca sesja nie ma obrazów ze znakiem.")
         return None
-    branch = _branch_control(branches, PREVIEW_SOURCE_KEY, RESULT_SOURCE_KEY)
-    st.image(str(branch.path), width="stretch")
+    branch = _branch_control(branches, PREVIEW_SOURCE_KEY)
+    st.image(str(branch.path), width="stretch", alt=f"Obraz do podglądu ataku: {branch.path.name}")
     ui.role_caption(ui.ROLE_EMBEDDED, branch.path)
     ui.badge_row(branch.badges)
     st.caption(
-        "Podgląd w edytorze kroku dotyczy tego obrazu (ten sam wybór co w wynikach); „Wykonaj ataki” obejmuje "
-        "wszystkie obrazy ze znakiem."
+        "Podgląd w edytorze kroku dotyczy tego obrazu; „Wykonaj ataki” obejmuje wszystkie obrazy ze znakiem."
     )
     return branch
 
@@ -146,7 +153,11 @@ def _run_session_attack(cascades: list[ui.AttackCascade]) -> None:
 
 
 def _render_session_results() -> bool:
-    """Kafelek łańcucha ataku dla każdej kaskady sesji na wybranym obrazie ze znakiem."""
+    """Kafelki łańcuchów ataku obrazu do podglądu: filtry algorytmu i ataku, strony po ``ui.TILE_PAGE_SIZE`` (jak ``Lab``).
+
+    Kafelek to gałąź wtyczki × kaskada. Filtr „Atak do podglądu” (kolumna ``attack``: wszystkie warianty parametrów,
+    kaskady osobno) i strony ograniczają liczbę budowanych łańcuchów przy setkach wariantów ataku.
+    """
     st.subheader("Łańcuchy ataków")
     manifest = ui.current_manifest()
     branches = _embedded_branches(manifest) if manifest is not None else {}
@@ -158,29 +169,53 @@ def _render_session_results() -> bool:
         st.info("Brak obrazów po ataku – dodaj ataki w kreatorze zakładki Atak i kliknij „Wykonaj ataki”.")
         return False
     ui.session_caption(manifest)
-    branch = _branch_control(branches, RESULT_SOURCE_KEY, PREVIEW_SOURCE_KEY)
+    with st.container(horizontal=True):
+        image_name = ui.preview_image_name(manifest, key=RESULT_IMAGE_KEY)
+        image_branches = [branch for branch in branches.values() if branch.image_name == image_name]
+        plugin = ui.all_or_one_choice(
+            "Algorytm do podglądu",
+            RESULT_PLUGIN_KEY,
+            list(dict.fromkeys(branch.plugin for branch in image_branches)),
+            ui.plugin_label,
+        )
+        attack = ui.all_or_one_choice(
+            "Atak do podglądu",
+            RESULT_ATTACK_KEY,
+            report_mgr.ordered_attacks(storage_mgr.cascade_label(cascade) for cascade in cascades),
+            ui.attack_option_label,
+        )
+    shown = [
+        (branch, cascade)
+        for branch in image_branches
+        if plugin in (ui.ALL_OPTION, branch.plugin)
+        for cascade in cascades
+        if attack in (ui.ALL_OPTION, storage_mgr.cascade_label(cascade))
+    ]
+    if not shown:
+        st.info("Brak obrazów ze znakiem wybranego algorytmu dla tego obrazu.")
     columns = _row_columns(cascades)
     with ui.input_errors():
-        for cascade in cascades:
+        for branch, cascade in ui.paginated(shown, RESULT_PAGE_KEY, "Łańcuchy"):
             attacked = ui.attacked_file(branch.path, cascade)
             _render_chain_tile(branch.path, ui.ROLE_EMBEDDED, branch.badges, cascade, attacked, columns)
     return True
 
 
 def _render_own_file_builder() -> OwnFileRequest | None:
-    """Krok 1: obraz własny; krok 2: lista ataków; krok 3: folder zapisu; siatka kaskad pod wierszem; „Wykonaj i zapisz”."""
-    image_column, attacks_column, output_column = st.columns([1, 2, 1])
-    attack_grid = st.container()
-    with image_column, ui.tile(ui.TILE_INPUT, "attack-own-image", fill_row=True):
-        source = ui.own_image_step(
-            "1. Obraz własny", OWN_IMPORT_KEY, OWN_IMAGE_KEY, "Wczytaj obraz przyciskiem „Wczytaj z dysku…”."
-        )
-    with attacks_column, ui.tile(ui.TILE_INPUT, "attack-own-attacks", fill_row=True):
-        st.markdown("**2. Lista ataków i kaskad**")
+    """Lewa kolumna: krok 1 lista ataków, krok 2 obraz własny, krok 3 folder zapisu; prawa: kafelki kaskad; „Wykonaj i zapisz”."""
+    steps_column, attack_grid = st.columns([1, 2])
+    with steps_column:
+        attacks_tile = ui.tile(ui.TILE_INPUT, "attack-own-attacks")
+        with ui.tile(ui.TILE_INPUT, "attack-own-image"):
+            source = ui.own_image_step(
+                "2. Obraz własny", OWN_IMPORT_KEY, OWN_IMAGE_KEY, "Wczytaj obraz przyciskiem „Wczytaj z dysku…”."
+            )
+        with ui.tile(ui.TILE_INPUT, "attack-own-output"):
+            output = _render_own_output_step()
+    with attacks_tile:
+        st.markdown("**1. Lista ataków i kaskad**")
         preview = ui.PreviewSource(source, ui.ROLE_OWN_IMAGE) if source is not None else None
-        choice = ui.attack_steps(preview, grid=attack_grid)
-    with output_column, ui.tile(ui.TILE_INPUT, "attack-own-output", fill_row=True):
-        output = _render_own_output_step()
+        choice = ui.attack_steps(preview, grid=attack_grid, columns=ui.ATTACK_PANEL_GRID_COLUMNS)
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     clicked = st.button(
@@ -197,9 +232,9 @@ def _render_own_file_builder() -> OwnFileRequest | None:
 
 
 def _own_file_missing(source: Path | None, cascades: Sequence[ui.AttackCascade], output: Path | None) -> list[str]:
-    missing = [] if source is not None else ["obrazu własnego (krok 1)"]
+    missing = [] if source is not None else ["obrazu własnego (krok 2)"]
     if not cascades:
-        missing.append("ataku ani kaskady (krok 2)")
+        missing.append("ataku ani kaskady (krok 1)")
     if output is None:
         missing.append("folderu zapisu obrazów po ataku (krok 3)")
     return missing
@@ -233,7 +268,7 @@ def _render_own_file_result() -> None:
         return
     columns = _row_columns(result.cascades)
     with ui.input_errors():
-        for cascade in result.cascades:
+        for cascade in ui.paginated(result.cascades, OWN_RESULT_PAGE_KEY, "Łańcuchy"):
             saved = result.output / f"{storage_mgr.attacked_stem(result.source.stem, cascade)}{storage_mgr.IMAGE_SUFFIX}"
             _render_chain_tile(result.source, ui.ROLE_OWN_IMAGE, [], cascade, saved, columns)
     st.caption(f"Folder zapisu: `{result.output}`")
@@ -307,10 +342,10 @@ def _embedded_branches(manifest: Mapping[str, Any]) -> dict[Path, EmbeddedBranch
     return branches
 
 
-def _branch_control(branches: Mapping[Path, EmbeddedBranch], key: str, linked_key: str) -> EmbeddedBranch:
-    """Wybór obrazu ze znakiem zsynchronizowany między podglądem kreatora a wynikami."""
+def _branch_control(branches: Mapping[Path, EmbeddedBranch], key: str) -> EmbeddedBranch:
+    """Wybór obrazu ze znakiem do podglądu w edytorze kroku kreatora."""
     choices = {_branch_label(branch): path for path, branch in branches.items()}
-    return branches[ui.choice_control("Obraz ze znakiem", choices, key, linked_key=linked_key)]
+    return branches[ui.choice_control("Obraz ze znakiem", choices, key)]
 
 
 def _branch_label(branch: EmbeddedBranch) -> str:
