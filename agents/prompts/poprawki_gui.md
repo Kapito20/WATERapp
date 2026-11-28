@@ -39,7 +39,7 @@ Zamknięty harmonogram realizacji poprawek warstwy GUI (`Lab`, `Analiza`, pasek 
 
 ## Zadania
 
-### G.1. Specyfikacja kontraktów planów, 3-kolumnowego `Lab` i standardu wizualizacji w `gui.md`
+### G.1. [wykonane] Specyfikacja kontraktów planów, 3-kolumnowego `Lab` i standardu wizualizacji w `gui.md`
 Przeczytaj `gui.md` §2, §5, §6, §7.5, §7.6, §8 i §10 oraz `02_ARCHITECTURE.md` §4. Zmieniaj wyłącznie `agents/prompts/gui.md`:
 * (1) **Kontrakty planów (§7.5):** dopisz zamkniętą tabelę reguł 5 planów analizy (dozwolone kontrolki, izolacja zakresów między planami, walidacje przed uruchomieniem).
 * (2) **Kreator trzykolumnowy `Lab` – Wariant 2B (§7.5):** zastąp wymóg 4-kolumnowego wiersza układem 3 kolumn (`Nośnik | Profil i ładunek | Algorytmy + Ataki i kaskady w stosie pionowym`), z pełnoszerokościowymi siatkami kafelków (`Algorytmy`, a poniżej `Ataki i kaskady`) pod wierszem wyboru.
