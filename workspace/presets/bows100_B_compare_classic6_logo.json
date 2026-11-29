@@ -1,13 +1,13 @@
 {
-  "name": "bench100_A_classic_compare",
-  "description": "Pełny benchmark statystyczny 6 algorytmów klasycznych na 100 obrazach BOWS2 (Profil A, 8 ataków klasycznych + 2 ataki DL).",
+  "name": "bows100_B_compare_classic6_logo",
+  "description": "Porównanie pojemności Profilu B (4096 bitów) dla 6 algorytmów klasycznych (LSB, DCT-RDH, DWT, DWT-DCT, DWT-SVD, DCT-STDM) na tych samych 100 obrazach BOWS2, logo src/logo.png (64x64); ataki: JPEG 75, szum gaussowski sigma 5, sól i pieprz 1%, rozmycie gaussowskie 3, mediana 3, obrót 5°, skalowanie 0,5, wycięcie 10%, dl_regen 3, dl_adv epsilon 4. HiDDeN obsługuje tylko Profil A. Logo verified_badge (47,6% jedynek w 32x32, 46,1% w 64x64): BER zależy od proporcji bitów i obciążenia ekstraktora; wynik dla ładunku równomiernego odtwarza opcja random (seed 42).",
   "plan": "compare",
   "source": "workspace/datasets/bows2_100",
-  "profile": "A",
+  "profile": "B",
   "payload": {
-    "mode": "random",
-    "seed": 42,
-    "logo": null
+    "mode": "logo",
+    "seed": null,
+    "logo": "src/logo.png"
   },
   "plugins": [
     {

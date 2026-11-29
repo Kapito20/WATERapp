@@ -143,7 +143,7 @@ ETAP 3: Miękkie głosowanie trzech kopii
 
 ## 5. Miejsce na ocenę
 
-*(Do uzupełnienia po przeprowadzeniu osobnego benchmarku na 100 obrazach `bench100_A_hidden_dl` w etapie `19.1`)*
+*(Do uzupełnienia na podstawie sesji `bows100_A_compare_all7_logo` (HiDDeN `strength = 1.0` obok 6 algorytmów klasycznych, 100 obrazów, Profil A) z etapu `19.1`)*
 
 ### 5.1. Podsumowanie wyników liczbowych (100 obrazów, Profil A)
 

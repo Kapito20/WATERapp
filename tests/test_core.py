@@ -3138,7 +3138,7 @@ def test_gui_preset_attack_sweep_and_fpr_roundtrip(
         for name, params in cascade
     )
 
-    fpr_preset = storage_mgr.load_preset("bench100_A_fpr")
+    fpr_preset = storage_mgr.load_preset("bows100_A_fpr_all7_rand42")
     fpr_warnings = ui.apply_preset_to_state(
         fpr_preset,
         plugins,

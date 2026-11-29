@@ -1,13 +1,13 @@
 {
-  "name": "bench100_A_attack_sweep",
-  "description": "Pełny przekrój parametrów ataków (JPEG, szum gaussowski, obrót, skalowanie) na 100 obrazach BOWS2 (Profil A).",
+  "name": "bows100_A_attack-sweep_robust4_logo",
+  "description": "Odporność w funkcji parametru ataku dla DCT-STDM, DWT-SVD, DWT-DCT i DWT na 100 obrazach BOWS2, Profil A, logo verified_badge_32.png; JPEG quality 10..90..20, szum gaussowski sigma 2..20..6, obrót 1..13..4°, skalowanie 0,25..0,85..0,2. Logo verified_badge (47,6% jedynek w 32x32, 46,1% w 64x64): BER zależy od proporcji bitów i obciążenia ekstraktora; wynik dla ładunku równomiernego odtwarza opcja random (seed 42).",
   "plan": "attack_sweep",
   "source": "workspace/datasets/bows2_100",
   "profile": "A",
   "payload": {
-    "mode": "random",
-    "seed": 42,
-    "logo": null
+    "mode": "logo",
+    "seed": null,
+    "logo": "workspace/payloads/verified_badge_32.png"
   },
   "plugins": [
     {
@@ -51,7 +51,7 @@
       {
         "name": "jpeg",
         "params": {
-          "quality": "10..90..10"
+          "quality": "10..90..20"
         }
       }
     ],
@@ -59,7 +59,7 @@
       {
         "name": "gaussian_noise",
         "params": {
-          "sigma": "2.0..20.0..3.0",
+          "sigma": "2.0..20.0..6.0",
           "seed": 42
         }
       }
@@ -68,7 +68,7 @@
       {
         "name": "rotation",
         "params": {
-          "angle": "-15.0..15.0..5.0",
+          "angle": "1.0..13.0..4.0",
           "oracle_resync": false
         }
       }
@@ -77,7 +77,7 @@
       {
         "name": "scaling",
         "params": {
-          "factor": "0.25..1.0..0.25"
+          "factor": "0.25..0.85..0.2"
         }
       }
     ]
