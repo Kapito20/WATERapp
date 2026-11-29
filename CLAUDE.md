@@ -72,5 +72,5 @@ Nadrzędnym źródłem celów i zadań jest `agents/prompts/instrukcje.md`, a sz
 - [x] **CEL 17:** dodatek D1 – podpis tekstowy SHA3 z głosowaniem większościowym (`audyt_poprawki.md` §17).
 - [ ] **CEL 18:** końcowa regresja GUI ↔ CLI z trybem `signature` (`poprawki_gui.md` §18).
 - [x] **CEL 19:** pełny benchmark statystyczny na 100 obrazach (`19.1`), `README.md` (`19.2`) i `docs/dokumentacja.md` (`19.3`) (`audyt_poprawki.md` §19).
-- [ ] **CEL 20:** audyt końcowy przed oddaniem pracy promotorowi (po celach 17–19; `audyt_poprawki.md` §20).
+- [ ] **CEL 20:** audyt końcowy przed oddaniem pracy promotorowi (po celach 17–19; `20.1`–`20.2` wykonane, zamknięcie po `18.1`; `audyt_poprawki.md` §20).
 - **Dodatki opcjonalne i poza numeracją:** D2 opcjonalny; D3 (`HiDDeN`) wykonany.

@@ -1,6 +1,6 @@
 # WATERapp (WMBench-ET) – dokumentacja końcowa
 
-Dokumentacja opisuje cel, architekturę, protokół badawczy, zaimplementowane algorytmy, decyzje projektowe, ograniczenia, sposób odtworzenia eksperymentów oraz wyniki benchmarku statystycznego na 100 obrazach (etap `19.1`). Opisy pojedynczych algorytmów (teoria, pseudokod) zawierają pliki `docs/01_LSB.md` – `docs/06_HiDDeN.md`, a proces dostosowania HiDDeN – `docs/d3_HiDDeN.md`.
+Dokumentacja opisuje cel, architekturę, protokół badawczy, zaimplementowane algorytmy, decyzje projektowe, ograniczenia, sposób odtworzenia eksperymentów oraz wyniki benchmarku statystycznego na 100 obrazach (etap `19.1`). Opisy pojedynczych algorytmów (teoria, pseudokod) zawierają pliki `docs/01_LSB.md` – `docs/09_DWT_Haar_SVD.md` (spis: `docs/README.md`), a proces dostosowania HiDDeN – `docs/d3_HiDDeN.md`.
 
 ## Spis treści
 
@@ -504,7 +504,7 @@ Czasy i rozmiary przebiegów `19.1` (ataki DL na GPU RTX 3050, HiDDeN na CPU): S
 |---|---|---|---|---|---|---|
 | LSB | 57,87 ± 0,47 | 55,85–59,62 | 0,9995 (0,9982) | 0 (0) | 100/100 | 0,3 / 0,1 |
 | DCT-RDH | 39,27 ± 3,32 | 32,94–51,61 | 0,9869 (0,9756) | 0 (0) | 59/100 | 21,1 / 8,6 |
-| DWT | 40,56 ± 4,18 | 34,43–53,21 | 0,9855 (0,9701) | 0,0036 (0,2275) | 59/100 | 25,1 / 17,5 |
+| DWT | 40,55 ± 4,18 | 34,43–53,21 | 0,9855 (0,9701) | 0,0036 (0,2275) | 59/100 | 25,1 / 17,5 |
 | DWT-DCT | 43,39 ± 3,95 | 38,22–53,57 | 0,9961 (0,9881) | 0,0000 (0,0020) | 100/100 | 11,7 / 12,7 |
 | DWT-SVD | 42,87 ± 2,41 | 37,31–47,51 | 0,9759 (0,9218) | 0 (0) | 91/100 | 15,5 / 9,2 |
 | DCT-STDM | 40,28 ± 0,26 | 39,24–40,71 | 0,9692 (0,9259) | 0 (0) | 87/100 | 6,1 / 2,7 |
@@ -547,7 +547,7 @@ Siła ataku (średnia po wszystkich wierszach ataku):
 | | JPEG 75 | szum σ = 5 | sól i pieprz 1% | rozmycie 3 | mediana 3 | obrót 5° | skala 0,5 | wycięcie 10% | `dl_regen` 3 | `dl_adv` ε = 4 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `attack_psnr` [dB] | 32,00 | 34,30 | 24,70 | 29,73 | 28,34 | 14,33 | 27,43 | 15,30 | 27,24 | 39,49 |
-| `attack_ssim` | 0,921 | 0,888 | 0,814 | 0,887 | 0,835 | 0,338 | 0,806 | 0,906 | 0,784 | 0,980 |
+| `attack_ssim` | 0,921 | 0,888 | 0,814 | 0,887 | 0,835 | 0,338 | 0,805 | 0,906 | 0,784 | 0,980 |
 
 Źródło trzech tabel: [S1]. Łącznie zaliczono 1950 z 7000 wierszy z atakiem [S1].
 
@@ -566,10 +566,10 @@ Siła ataku (średnia po wszystkich wierszach ataku):
 | DWT-DCT (nieślepa) | 43,39 | 0,156 [0,153; 0,160] | 0,000–0,475 | 0,101 [0,090; 0,112] |
 | DCT-STDM | 40,28 | 0,217 [0,216; 0,219] | 0,000–0,520 | 0,244 [0,241; 0,247] |
 | HiDDeN | 40,28 | 0,263 [0,252; 0,274] | 0,100–0,382 | 0,287 [0,279; 0,295] |
-| DWT | 40,56 | 0,272 [0,262; 0,282] | 0,006–0,501 | 0,479 [0,466; 0,493] |
-| DCT-RDH | 39,27 | 0,290 [0,287; 0,293] | 0,000–0,480 | 0,247 [0,246; 0,248] |
+| DWT | 40,55 | 0,272 [0,262; 0,281] | 0,006–0,501 | 0,479 [0,466; 0,493] |
+| DCT-RDH | 39,27 | 0,290 [0,287; 0,293] | 0,000–0,480 | 0,247 [0,245; 0,248] |
 | DWT-SVD | 42,87 | 0,325 [0,321; 0,328] | 0,000–0,641 | 0,252 [0,250; 0,254] |
-| LSB | 57,87 | 0,351 [0,349; 0,353] | 0,002–0,497 | 0,490 [0,474; 0,506] |
+| LSB | 57,87 | 0,351 [0,349; 0,353] | 0,002–0,497 | 0,490 [0,473; 0,506] |
 
 Źródło: scenariusz kompromisu `report_mgr` dla [S1] (8 kategorii klasycznych, 2 kategorie DL, `n = 100` obrazów).
 
@@ -581,7 +581,7 @@ Najniższy średni BER po atakach klasycznych ma nieślepa DWT-DCT przy najwyżs
 |---|---|---|---|---|---|
 | LSB | 57,87 → 51,74 | 100 → 100 | 0,351 → 0,352 | 0,472 → 0,471 | 0,408 → 0,396 |
 | DCT-RDH | 39,27 → 33,38 | 59 → 4 | 0,290 → 0,287 | 0,000 → 0,000 | 0,057 → 0,059 |
-| DWT | 40,56 → 40,57 | 59 → 41 | 0,272 → 0,330 | 0,257 → 0,366 | 0,158 → 0,265 |
+| DWT | 40,55 → 40,57 | 59 → 41 | 0,272 → 0,330 | 0,257 → 0,366 | 0,158 → 0,265 |
 | DWT-DCT | 43,39 → 40,95 | 100 → 72 | 0,156 → 0,176 | 0,000 → 0,002 | 0,001 → 0,003 |
 | DWT-SVD | 42,87 → 36,60 | 91 → 24 | 0,325 → 0,323 | 0,121 → 0,121 | 0,000 → 0,000 |
 | DCT-STDM | 40,28 → 34,36 | 87 → 0 | 0,217 → 0,209 | 0,000 → 0,000 | 0,000 → 0,000 |
@@ -631,13 +631,13 @@ Najniższy średni BER po atakach klasycznych ma nieślepa DWT-DCT przy najwyżs
 | DCT-STDM Δ = 72 | 45,59 | 0,989 | 100 | 0,000 | 0,000 | 0,300 | 0,508 | 0,100 [0,096; 0,104] |
 | DCT-STDM Δ = 102 | 42,54 | 0,980 | 100 | 0,000 | 0,000 | 0,272 | 0,497 | 0,091 [0,088; 0,093] |
 | DCT-STDM Δ = 132 (domyślna) | 40,28 | 0,969 | 87 | 0,000 | 0,000 | 0,253 | 0,488 | 0,084 [0,082; 0,086] |
-| DCT-STDM Δ = 162 | 38,48 | 0,958 | 56 | 0,000 | 0,000 | 0,240 | 0,480 | 0,080 [0,079; 0,082] |
+| DCT-STDM Δ = 162 | 38,48 | 0,958 | 56 | 0,000 | 0,000 | 0,240 | 0,480 | 0,080 [0,078; 0,082] |
 | DCT-STDM Δ = 192 | 36,98 | 0,946 | 0 | 0,000 | 0,000 | 0,233 | 0,476 | 0,078 [0,076; 0,079] |
 | DWT-SVD Δ = 22 | 52,06 | 0,996 | 100 | 0,443 | 0,143 | 0,586 | 0,490 | 0,390 [0,383; 0,398] |
-| DWT-SVD Δ = 37 | 46,57 | 0,988 | 100 | 0,248 | 0,010 | 0,615 | 0,496 | 0,291 [0,284; 0,298] |
+| DWT-SVD Δ = 37 | 46,57 | 0,987 | 100 | 0,248 | 0,010 | 0,615 | 0,496 | 0,291 [0,284; 0,298] |
 | DWT-SVD Δ = 52 (domyślna) | 42,87 | 0,976 | 91 | 0,121 | 0,000 | 0,641 | 0,503 | 0,254 [0,248; 0,261] |
-| DWT-SVD Δ = 67 | 40,07 | 0,963 | 66 | 0,053 | 0,000 | 0,665 | 0,517 | 0,240 [0,234; 0,245] |
-| DWT-SVD Δ = 82 | 37,79 | 0,949 | 38 | 0,020 | 0,000 | 0,686 | 0,530 | 0,236 [0,231; 0,241] |
+| DWT-SVD Δ = 67 | 40,07 | 0,963 | 66 | 0,053 | 0,000 | 0,665 | 0,517 | 0,239 [0,234; 0,245] |
+| DWT-SVD Δ = 82 | 37,79 | 0,949 | 38 | 0,020 | 0,000 | 0,686 | 0,530 | 0,236 [0,231; 0,240] |
 | DWT-DCT α = 0,07 | 51,15 | 0,999 | 100 | 0,006 | 0,005 | 0,362 | 0,352 | 0,125 [0,120; 0,129] |
 | DWT-DCT α = 0,14 | 46,59 | 0,998 | 100 | 0,001 | 0,002 | 0,260 | 0,260 | 0,088 [0,085; 0,091] |
 | DWT-DCT α = 0,21 (domyślna) | 43,39 | 0,996 | 100 | 0,000 | 0,001 | 0,171 | 0,186 | 0,058 [0,055; 0,060] |
@@ -649,7 +649,7 @@ Najniższy średni BER po atakach klasycznych ma nieślepa DWT-DCT przy najwyżs
 * **DCT-STDM:** JPEG 75 i szum σ = 5 dają BER 0 dla każdej Δ, więc wzrost siły poprawia tylko odporność na rozmycie (0,300 → 0,233) i `dl_regen` w znikomym stopniu (0,508 → 0,476) [S4]. Kosztem są progi jakości: przy Δ = 192 żaden obraz nie przechodzi kryterium bazowego (PSNR 36,98 dB) [S4]. Dla JPEG 75 i szumu σ = 5 już Δ = 72 daje tę samą odporność przy 45,59 dB [S4].
 * **DWT-SVD:** większa Δ obniża BER po JPEG (0,443 → 0,020), ale podnosi BER po rozmyciu (0,586 → 0,686) i `dl_regen` (0,490 → 0,530) – większy krok kraty nie chroni przed tłumieniem amplitudy [S4], [D dwt_svd].
 * **DWT-DCT:** BER maleje monotonicznie dla wszystkich ataków (rozmycie 0,362 → 0,074, `dl_regen` 0,352 → 0,101), a kryterium bazowe ogranicza PSNR (50 obrazów przy α = 0,35) [S4].
-* Krzywe potwierdzają, że ranking metod zależy od wybranego punktu kompromisu: przy PSNR ok. 40 dB (DCT-STDM Δ = 132, DWT-SVD Δ = 67, DWT-DCT α = 0,28) `ber_mean` wynosi 0,084, 0,240 i 0,038 [S4].
+* Krzywe potwierdzają, że ranking metod zależy od wybranego punktu kompromisu: przy PSNR ok. 40 dB (DCT-STDM Δ = 132, DWT-SVD Δ = 67, DWT-DCT α = 0,28) `ber_mean` wynosi 0,084, 0,239 i 0,038 [S4].
 
 ### 8.8. HiDDeN (dodatek D3) – raportowany osobno
 

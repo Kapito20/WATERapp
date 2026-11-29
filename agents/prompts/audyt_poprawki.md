@@ -8,7 +8,7 @@ Szczegółowy harmonogram celów **9, 11, 13, 14, 16, 17, 19 i 20** z `instrukcj
 3. **Podwójne oznaczanie wykonania:** po zaliczeniu etapu agent oznacza go `[wykonane]` w tym pliku (`audyt_poprawki.md`), a po zamknięciu odpowiadającego punktu głównego (lub podpunktu) – także `[wykonane]` w `instrukcje.md` (oraz w `CLAUDE.md` §5 po zamknięciu całego celu).
 4. Po każdym etapie agent dopisuje wpis w `logs/dev_journal.md` w formacie z `CLAUDE.md` §4 (w tym wszystkie decyzje, odrzucone warianty i kalibracje).
 5. Sekcje `plik.md §n` czytaj narzędziem `python agents/tool/doc_section.py`, wtyczki sprawdzaj zbiorczo przez `python agents/tool/check_plugins.py --calibration`, a spójność dokumentacji przez `python agents/tool/check_docs.py`.
-6. **Kolejność wykonawcza** odpowiada numeracji (tabela dawny → nowy numer: `instrukcje.md`, sekcja „Numeracja”). Etapy wykonane: `9.1`–`16.1` z wyjątkiem przeglądu `8.9`. Pozostają: `8.9` (przegląd celu 8, otwarty) oraz `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 18.1 → 19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`. 
+6. **Kolejność wykonawcza** odpowiada numeracji (tabela dawny → nowy numer: `instrukcje.md`, sekcja „Numeracja”). Etapy wykonane: `9.1`–`20.2` z wyjątkiem `18.1` (część `signature` przebiegu 2) i przeglądu `8.9`; kolejność wykonania: `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`. Pozostają: `18.1` (po nim zamknięcie celów 18 i 20) oraz `8.9` (przegląd celu 8, otwarty). 
 Dodatek D1 (cel 17, zlecony 2026-11-28) poprzedza `18.1`, aby regresja GUI ↔ CLI objęła tryb `signature`; poprawki poaudytowe `19.0a–19.0c` (zlecone 2026-11-29) zmieniają liczby benchmarku, więc poprzedzają `19.1`; benchmark `19.1` dostarcza liczb do `19.3`, a na końcu następuje audyt (cel 20).
 
 ---
@@ -397,7 +397,7 @@ Weryfikacja: wypisz spis sekcji i potwierdź liczbę wystąpień `[BRAK ŹRÓDŁ
 * Zweryfikuj spójność `.venv` z `requirements.txt` (w tym obecność `pypdf` lub aktualizację wpisu narzędziowego, oraz brak nieudokumentowanych zależności).
 * Wyczyść ciężkie pliki tymczasowe z `agents/scratchpad/` (w szczególności profile przeglądarki `edge_profile_*`).
 * Zweryfikuj `git status` (brak niezatwierdzonych zmian roboczych); wyeksportuj lub skopiuj `logs/dev_journal.md` (ignorowany przez `.gitignore`) do pakietu materiałów przekazywanych promotorowi.
-Weryfikacja: komplet logów wyjścia powyższych komend z kodem 0 oraz czyste `git status`.
+Weryfikacja: komplet logów wyjścia powyższych komend z kodem 0 oraz czyste `git status`. [wykonane]
 
 20.2. Ostateczny przegląd akademicki i zamknięcie list zadań.
 * Zweryfikuj wszystkie 5 wymagań celu pracy inżynierskiej (tabela: wymaganie | status | dowód w kodzie i w sesjach `19.1`):
@@ -408,4 +408,5 @@ Weryfikacja: komplet logów wyjścia powyższych komend z kodem 0 oraz czyste `g
   5. zautomatyzowany potok na 100 obrazach z analizą statystyczną i kompromisem trwałość–niedostrzegalność (`19.1`).
 * Przejrzyj wygenerowane raporty PDF z `19.1` (brak uciętych linii, czytelne wykresy, poprawne polskie znaki, spójność liczb z `docs/dokumentacja.md`).
 * Potwierdź, że wszystkie wykonane punkty mają status `[wykonane]` zarówno w `audyt_poprawki.md`, jak i w `instrukcje.md` oraz zaznaczone cele w `CLAUDE.md` §5.
-Weryfikacja: końcowy wpis podsumowujący w `logs/dev_journal.md` i raport gotowości do oddania promotorowi.
+* **Poprawki z przeglądu (decyzja użytkownika 2026-11-29):** (1) `core/report_mgr.py` – legenda pod tabelą tekstową nie nachodzi na stopkę strony (strony tabel FPR i weryfikacji podpisu), a etykieta linii odniesienia (np. „odczyt losowy”) przy górnej granicy osi nie nachodzi na tytuł panelu; test w `tests/test_report.py`; ponowne wygenerowanie 7 raportów PDF z `19.1` (`agents/scratchpad/raporty_19_1/`, kopia w `D:\INZ\Materialy_promotor\`) i przebudowa wydań (`python deployment.py --force`); (2) `docs/dokumentacja.md` – 11 wartości z podwójnym zaokrągleniem (ostatnia cyfra) zastąpione wartościami równymi raportom i sesjom; (3) zamknięcie statusów: `20.2` [wykonane], cel `20` w `CLAUDE.md` §5 pozostaje otwarty do wykonania `18.1` (część `signature`), `8.9` otwarty; sesja użytkownika `workspace/saved/TEST_wersja_bazowa/` zostaje.
+Weryfikacja: końcowy wpis podsumowujący w `logs/dev_journal.md` i raport gotowości do oddania promotorowi. [wykonane]

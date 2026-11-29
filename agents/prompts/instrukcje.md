@@ -19,6 +19,9 @@ Jedyne źródło celów i zadań projektu.
 14. Ataki DL `dl_regen` i `dl_adv` (`14.1`–`14.8`, w tym dodatek D4).
 15. Wizualizacje, raport PDF i presety analizy (`15.1`–`15.6`).
 16. Wydania `WMBench` i `WATERapp_SDK` (`16.1`; przebudowa po `19.3`).
+17. Dodatek D1 – podpis tekstowy SHA3 z głosowaniem większościowym (`17.1`–`17.5`).
+19. Poprawki poaudytowe, benchmark na 100 obrazach, `README.md` i dokumentacja końcowa (`19.0a`–`19.3`).
+20. Audyt końcowy (`20.1`–`20.2`); zamknięcie celu po `18.1`.
 
 Poza numeracją wykonano dodatek D3 (HiDDeN).
 
@@ -44,7 +47,7 @@ Numery odpowiadają kolejności realizacji (przenumerowanie 2026-11-28). `logs/d
 | E.3, E.1, E.2 | 19.1, 19.2, 19.3 | benchmark, `README.md`, dokumentacja | `audyt_poprawki.md` §19 |
 | 14.1, 14.2 | 20.1, 20.2 | audyt końcowy | `audyt_poprawki.md` §20 |
 
-Do wykonania, w kolejności: `8.9` (przegląd celu 8, otwarty) oraz `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 18.1 → 19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`.
+Do wykonania: `18.1` (część `signature` przebiegu 2; po niej zamknięcie celów 18 i 20) oraz `8.9` (przegląd celu 8, otwarty). Wykonano w kolejności: `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`.
 
 **Reguły pracy:**
 1. Wykonywane jest jedno zadanie na raz, w kolejności numerów. Po weryfikacji agent zatrzymuje się i czeka na potwierdzenie.
@@ -173,13 +176,14 @@ cel15 (wizualizacje, PDF i presety – szczegóły: `poprawki_gui.md` §15)
 15.8. Układ i symetria kafelków (przyciski przypięte do dołu), kreator `Atak` 1:2 i stronicowanie siatek z obrazami `Lab` i `Atak` (`poprawki_gui.md` §15). [wykonane]
 15.9. Filtry siatek jak w `Lab` (`Osadzanie`, `Atak`, `Ekstrakcja`), nazwa algorytmu w tytule gałęzi i okno „Styl” z wielkością czcionki (`poprawki_gui.md` §15). [wykonane]
 15.10. Pasek stron pod siatką, „Wszystkie” w wyborze obrazu i limit wielkości obrazów w oknie „Styl” (`poprawki_gui.md` §15). [wykonane]
+15.11. Znaki odzyskane w `Analiza`: jeden wiersz na algorytm, kolumna na atak, wspólny suwak (`poprawki_gui.md` §15; przed `18.1`).
 
 cel16 (wydania aplikacji – szczegóły: `audyt_poprawki.md` §16)
 16.1. Wydania aplikacji `WMBench` i `WATERapp_SDK` (`deployment.py`). [wykonane]
  Zlecone przez użytkownika 2026-11-28. Opisy w plikach `.py` bez odwołań do dokumentacji projektowej i planu; `deployment.py` buduje w katalogu nadrzędnym wersję czystą `WMBench` (silnik, GUI, CLI, wtyczki, `workspace/` z datasetami, presetami analizy i niezapisanymi sesjami `current/`, `previous/`) i minimalny zestaw `WATERapp_SDK` (kontrakt, szablon, wtyczki wzorcowe, `test.py`, `test_plugin.py`) z kontrolą śladów pracy. Po `19.2`–`19.3` przebuduj wydania (`python deployment.py --force`; przebudowa po `19.3`: [wykonane] 2026-11-29). Szczegóły i weryfikacja: `audyt_poprawki.md` §16. Oznacz `[wykonane]` w obu plikach.
 
 cel17 (dodatek D1 – wykonać po celu 14, przed `18.1`; szczegóły: `audyt_poprawki.md` §17 oraz `aplikacja.md` §D1)
-17. Dodatek D1 – ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym (szczegóły: `audyt_poprawki.md` §17 oraz `aplikacja.md` §D1).
+17. Dodatek D1 – ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym (szczegóły: `audyt_poprawki.md` §17 oraz `aplikacja.md` §D1). [wykonane]
  Tryb ładunku `signature`: SHA3-256 tekstu po normalizacji NFC obcięty do `L` bitów, powtórzony na nośniku profilu A lub B i dekodowany głosowaniem większościowym; wtyczki i 18 kolumn `results.csv` bez zmian. Przed `17.1` zatwierdzenie otwartych decyzji projektu (domyślne `L`, podpis bez klucza, rezygnacja z dawnego Profilu C).
  1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie większościowe i miary weryfikacji (`audyt_poprawki.md` §17 – etap `17.1`). [wykonane]
  2) Tryb `signature` w silniku, zapis `signature_results.csv` i opcje CLI (`audyt_poprawki.md` §17 – etap `17.2`). [wykonane]
@@ -192,7 +196,7 @@ cel18 (końcowa regresja – wykonać po celu 17; szczegóły: `poprawki_gui.md`
 18.1. Drugi przebieg weryfikacji regresyjnej i równoważności GUI ↔ CLI.
 
 cel19 (finalizacja, dokumentacja i pełny benchmark na 100 obrazach – kolejność: `19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3`, przebudowa wydań `16.1`, następnie cel 20; szczegóły: `audyt_poprawki.md` §19)
-19.0. Poprawki poaudytowe protokołu (audyt backendu 2026-11-29; zmieniają liczby benchmarku, więc poprzedzają `19.1`).
+19.0. Poprawki poaudytowe protokołu (audyt backendu 2026-11-29; zmieniają liczby benchmarku, więc poprzedzają `19.1`). [wykonane]
  a) Scalanie luminancji addytywne z korektą gamy: `RGB + δY` (odwrotna macierz BT.601) z rzutowaniem pikseli poza gamą (`audyt_poprawki.md` §19.0 – etap `19.0a`). [wykonane]
  b) Spójny próg `NCC_MIN = 1 − 2·BER_MAX_ATTACKED = 0,70` (Kundur i Hatzinakos 1998) i opis różnicy SSIM względem Wanga i in. 2004 (`audyt_poprawki.md` §19.0 – etap `19.0b`). [wykonane]
  c) Górna granica Wilsona dla empirycznego FPR i notka o regule trzech (`audyt_poprawki.md` §19.0 – etap `19.0c`). [wykonane]
@@ -205,8 +209,8 @@ cel19 (finalizacja, dokumentacja i pełny benchmark na 100 obrazach – kolejno�
  Wykonać po `19.1`. Opracuj kompletny opis pracy (cel, architektura, protokół badawczy, algorytmy z nową wtyczką z celu 13, decyzje i poprawki poaudytowe z dziennika, ograniczenia w tym wykluczenie `Visible/`, instrukcja odtworzenia, wyniki 100-obrazowych sesji `19.1` z osobnym raportowaniem HiDDeN, ataków DL i FPR; każda liczba ze źródłem). Szczegóły i weryfikacja: `audyt_poprawki.md` §19.3. Oznacz `[wykonane]` w obu plikach. [wykonane]
 
 cel20 (audyt końcowy – wykonać po celach 9–19; szczegóły: `audyt_poprawki.md` §20)
-20. Audyt końcowy przed oddaniem pracy promotorowi.
- Przeczytaj `audyt_poprawki.md` §20. Realizuj po kolei: (20.1) pełną weryfikację automatyczną (`pytest`, `check_plugins.py --calibration`, `check_docs.py`, `pre-commit`), kontrolę `.venv`/`requirements.txt`, czystość `agents/scratchpad/` i Git oraz przygotowanie eksportu `logs/dev_journal.md`; (20.2) końcowy przegląd zgodności z 5 wymaganiami celu pracy, kontrolę raportów PDF z `19.1` i zamknięcie statusów w obu plikach planistycznych. Wykonanie oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md`.
+20. Audyt końcowy przed oddaniem pracy promotorowi (`20.1`–`20.2` wykonane; cel zamykany po `18.1`).
+ Przeczytaj `audyt_poprawki.md` §20. Realizuj po kolei: (20.1) pełną weryfikację automatyczną (`pytest`, `check_plugins.py --calibration`, `check_docs.py`, `pre-commit`), kontrolę `.venv`/`requirements.txt`, czystość `agents/scratchpad/` i Git oraz przygotowanie eksportu `logs/dev_journal.md` [wykonane]; (20.2) końcowy przegląd zgodności z 5 wymaganiami celu pracy, kontrolę raportów PDF z `19.1` i zamknięcie statusów w obu plikach planistycznych [wykonane]. Wykonanie oznacz `[wykonane]` w `audyt_poprawki.md` i w `instrukcje.md`.
 
 dodatki opcjonalne i poza numeracją (D2 wyłącznie na wyraźne polecenie użytkownika; D3 wykonany)
 D2. Scrambling ładunku.

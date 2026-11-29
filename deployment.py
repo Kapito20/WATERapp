@@ -13,7 +13,8 @@ oraz ``workspace/`` z datasetami, logo ładunku, wtyczkami użytkownika, preseta
 sesjami ``current/`` i ``previous/``; ``saved/``, ``uploads/`` i dziennik błędów są puste.
 ``WATERapp_SDK`` zawiera kontrakt i szablon wtyczki, wtyczki wzorcowe (klasyczne i HiDDeN),
 moduły ``core`` wymagane przez ``test.py`` i ``test_plugin.py`` oraz obrazy testowe – bez GUI, CLI
-i ataków DL.
+i ataków DL. Oba wydania mają ``docs/`` z opisami algorytmów wtyczek bazowych i użytkownika,
+kopiowanymi bez końcowej sekcji odwołań wewnętrznych repozytorium (``INTERNAL_SECTION``).
 
 Pliki są wybierane z listy dozwolonych wzorców (nic spoza listy nie trafia do wydania), a README
 wydania pochodzi z katalogu ``deploy/``. Wydanie powstaje w folderze tymczasowym ``../.<nazwa>.build``
@@ -50,14 +51,17 @@ SDK_REQUIREMENTS: frozenset[str] = frozenset(
 
 TEXT_SUFFIXES: frozenset[str] = frozenset({".py", ".md", ".txt", ".toml", ".css", ".json", ".yaml", ".yml"})
 TRACE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?!README\.md\b)[\w-]+\.md\b"),
     re.compile(r"agents/|CLAUDE|AGENTS|dev_journal|scratchpad"),
     re.compile(r"\b[Dd]odat(?:ek|ku|kiem) D\d"),
     re.compile(r"\b[Cc]el(?:u|em)? (?:\d{1,2}|E)\b"),
     re.compile(r"\bD[1-4]\.\d\b|\bE\.[1-4]\b"),
-    re.compile(r"\b(?:[Ee]tap(?:u|ie)?|[Zz]adani(?:e|a|u)) \d"),
+    re.compile(r"\b(?:[Ee]tap(?:u|ie)?|[Zz]adani(?:e|a|u)) `?\d(?! —|:)"),
 )
-"""Ślady pracy: dokumenty ``.md`` poza README, katalogi agenta, dziennik oraz cele, dodatki i etapy planu."""
+"""Ślady pracy: katalogi agenta, dziennik oraz cele, dodatki i etapy planu (kroki „Etap 1 —” opisów algorytmów to nie ślad)."""
+DOCUMENT_REFERENCE: re.Pattern[str] = re.compile(r"\b[\w-]+\.md\b")
+"""Odwołanie do dokumentu ``.md``; śladem jest dokument, którego nie ma w wydaniu."""
+INTERNAL_SECTION: str = "\n---\n\n## 6. Odwołania wewnętrzne repozytorium\n"
+"""Początek końcowej sekcji opisu algorytmu (dziennik, plan, dokumenty projektowe) pomijanej w wydaniach."""
 
 
 class BuildError(RuntimeError):
@@ -99,6 +103,7 @@ PLUGIN_SOURCES: tuple[str, ...] = (
     "plugins/deep_learning/checkpoints/hidden64.pt",
 )
 PLUGIN_TEST_SOURCES: tuple[str, ...] = ("LICENSE", "test.py", "test_plugin.py", "src/example.png", "src/logo.png")
+ALGORITHM_DOCS: tuple[str, ...] = ("docs/README.md", "docs/0[1-9]_*.md")
 DOWNLOADED_HIDDEN_WEIGHTS: str = "plugins/deep_learning/checkpoints/hidden_replicate.pth"
 
 RELEASES: dict[str, Release] = {
@@ -115,6 +120,7 @@ RELEASES: dict[str, Release] = {
             "gui/.streamlit/config.toml",
             "gui/views/*.py",
             *PLUGIN_SOURCES,
+            *ALGORITHM_DOCS,
         ),
         optional=(
             "core/checkpoints/bmshj2018-factorized-prior-*.pth.tar",
@@ -150,6 +156,7 @@ RELEASES: dict[str, Release] = {
             "core/payload_mgr.py",
             "core/storage_mgr.py",
             *PLUGIN_SOURCES,
+            *ALGORITHM_DOCS,
         ),
         optional=(DOWNLOADED_HIDDEN_WEIGHTS,),
         trees=(),
@@ -246,16 +253,23 @@ def release_requirements(selected: frozenset[str] | None) -> str:
 
 
 def find_traces(root: Path) -> list[str]:
-    """Wiersze plików tekstowych wydania z dopasowaniem któregoś z ``TRACE_PATTERNS``."""
+    """Wiersze plików tekstowych wydania z dokumentem spoza wydania albo dopasowaniem któregoś z ``TRACE_PATTERNS``."""
+    documents = tuple(path.name for path in root.rglob("*.md"))
     findings: list[str] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for number, line in enumerate(text.splitlines(), start=1):
-            if any(pattern.search(line) for pattern in TRACE_PATTERNS):
+            if _has_unknown_document(line, documents) or any(pattern.search(line) for pattern in TRACE_PATTERNS):
                 findings.append(f"{path.relative_to(root).as_posix()}:{number}: {line.strip()[:160]}")
     return findings
+
+
+def _has_unknown_document(line: str, documents: tuple[str, ...]) -> bool:
+    # Nazwa dokumentu ze spacją daje dopasowanie tylko końcówki, stąd porównanie przyrostka.
+    references = DOCUMENT_REFERENCE.findall(line)
+    return any(not any(document.endswith(reference) for document in documents) for reference in references)
 
 
 def build(release: Release, force: bool) -> Manifest:
@@ -300,9 +314,18 @@ def _copy_files(manifest: Manifest, destination: Path) -> None:
     for index, (relative, source) in enumerate(manifest.files.items(), start=1):
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        if relative.startswith("docs/"):
+            _copy_document(source, target)
+        else:
+            shutil.copy2(source, target)
         if index % 1000 == 0 or index == total:
             print(f"  skopiowano {index}/{total} plików", flush=True)
+
+
+def _copy_document(source: Path, target: Path) -> None:
+    """Kopiuje opis algorytmu bez końcowej sekcji ``INTERNAL_SECTION``."""
+    text = source.read_text(encoding="utf-8")
+    target.write_text(text.partition(INTERNAL_SECTION)[0].rstrip() + "\n", encoding="utf-8", newline="\n")
 
 
 def _remove_tree(path: Path) -> None:

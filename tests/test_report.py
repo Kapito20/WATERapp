@@ -16,6 +16,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.backend_bases import RendererBase
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.text import Annotation, Text
@@ -905,6 +907,42 @@ def test_table_legends_fit_below_table_box(legend_name: str) -> None:
     lines = textwrap.wrap(getattr(report_mgr, legend_name), report_mgr.TABLE_LEGEND_WIDTH_CHARACTERS)
 
     assert len(lines) <= 3
+
+
+def _drawn_renderer(page: Figure) -> RendererBase:
+    canvas = FigureCanvasAgg(page)
+    canvas.draw()
+    return canvas.get_renderer()
+
+
+@pytest.mark.parametrize("legend_name", ["COMPARISON_LEGEND", "FPR_LEGEND", "TPR_LEGEND", "SIGNATURE_LEGEND"])
+def test_table_legend_clears_page_footer_and_full_table(legend_name: str) -> None:
+    widths = {"plugin": 0.5, "params": 0.5}
+    full_table = pd.DataFrame({"plugin": ["DCT-STDM"] * 80, "params": ['{"delta": 132.0}'] * 80})
+    with report_mgr.matplotlib.rc_context(dict(report_mgr.PDF_RC_PARAMS)):
+        page = report_mgr._text_table_pages("Tabela", full_table, widths, {"plugin", "params"}, getattr(report_mgr, legend_name))[0]
+        report_mgr._add_footers([page], "bows100_A_plugin-sweep_stdm-svd-dwtdct_logo")
+        renderer = _drawn_renderer(page)
+    legend_text = textwrap.fill(getattr(report_mgr, legend_name), report_mgr.TABLE_LEGEND_WIDTH_CHARACTERS)
+    legend = next(text for text in page.texts if text.get_text() == legend_text).get_window_extent(renderer)
+    footer = next(text for text in page.texts if text.get_text().startswith("WATERapp · sesja")).get_window_extent(renderer)
+    cells = [text.get_window_extent(renderer) for text in page.axes[0].texts if text.get_text().strip()]
+
+    assert not legend.overlaps(footer)
+    assert legend.y0 > footer.y1
+    assert not any(legend.overlaps(cell) for cell in cells)
+
+
+def test_reference_line_label_at_axis_top_stays_inside_axes() -> None:
+    page = Figure(figsize=report_mgr.A4_LANDSCAPE)
+    axis = page.add_subplot()
+    axis.plot([0, 1], [0.0, 0.5])
+    axis.set_ylim(0.0, 0.501)
+    report_mgr._finish_axis(axis, "ber", "Algorytm")
+    renderer = _drawn_renderer(page)
+    label = next(text for text in axis.texts if text.get_text() == report_mgr.RANDOM_GUESS_LABEL)
+
+    assert label.get_window_extent(renderer).y1 <= axis.get_window_extent(renderer).y1
 
 
 @pytest.mark.parametrize(
@@ -2408,26 +2446,36 @@ def test_analysis_matrix_heights_short_ticks_colorbar_and_missing_cells(results:
     assert any(annotation.text == report_mgr.MISSING_VALUE for annotation in tpr_matrix.figure.layout.annotations)
 
 
-def test_analysis_mark_grid_balanced_rows_and_grid_size() -> None:
+def test_analysis_mark_grid_one_column_per_attack_and_grid_size() -> None:
     from gui.views import analysis
 
     assert analysis.MARK_GRID_SIZE == 128
-    assert analysis.MARK_GRID_COLUMNS == 6
+    assert analysis.MARK_COLUMN_WIDTH >= analysis.MARK_GRID_SIZE
+    assert analysis.MARK_GRID_MAX_COLUMNS == 24
 
-    def grid_columns(*counts: int) -> int:
-        labels = [f"S{index}" for index, count in enumerate(counts) for _ in range(count)]
-        return analysis._mark_grid_columns(pd.DataFrame({analysis.SERIES_COLUMN: labels}))
+    rows = pd.DataFrame(
+        [
+            ("LSB", "jpeg", "jpeg:quality=50"),
+            ("LSB", "none", "none"),
+            ("DCT", "none", "none"),
+            ("DCT", "rotation", "rotation:angle=5.0"),
+            ("DCT", "jpeg", "jpeg:quality=50"),
+            ("DCT", "jpeg", "jpeg:quality=90"),
+        ],
+        columns=[analysis.SERIES_COLUMN, "attack", analysis.ATTACK_COLUMN],
+    )
+    attacks = analysis._mark_attacks(rows)
+    assert attacks[:3] == ["none", "jpeg:quality=50", "jpeg:quality=90"]
+    assert sorted(attacks) == sorted(set(rows[analysis.ATTACK_COLUMN]))
 
-    assert {count: grid_columns(count) for count in (1, 5, 6, 7, 11, 12, 13)} == {1: 1, 5: 5, 6: 6, 7: 4, 11: 6, 12: 6, 13: 5}
-    assert grid_columns(3, 11) == 6
-    assert analysis._mark_row_lengths(11, grid_columns(11)) == [6, 5]
-    for count in range(1, 41):
-        columns = grid_columns(count)
-        lengths = analysis._mark_row_lengths(count, columns)
-        assert sum(lengths) == count
-        assert len(lengths) == math.ceil(count / analysis.MARK_GRID_COLUMNS)
-        assert max(lengths) <= columns <= analysis.MARK_GRID_COLUMNS
-        assert max(lengths) - min(lengths) <= 1
+    for count in (1, 11, 18, 24, 25, 49):
+        labels = [f"A{index}" for index in range(count)]
+        pages = analysis._mark_attack_pages(labels)
+        assert [label for page in pages for label in page] == labels
+        assert len(pages) == math.ceil(count / analysis.MARK_GRID_MAX_COLUMNS)
+        assert max(len(page) for page in pages) <= analysis.MARK_GRID_MAX_COLUMNS
+    assert analysis._mark_grid_width(1) == analysis.MARK_COLUMN_WIDTH
+    assert analysis._mark_grid_width(11) == 11 * analysis.MARK_COLUMN_WIDTH + 10 * analysis.MARK_COLUMN_GAP
 
     for side in (32, 64):
         logo = (np.indices((side, side)).sum(axis=0) % 2 * 255).astype(np.uint8)

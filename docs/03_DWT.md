@@ -41,9 +41,9 @@ Metoda Kundur i Hatzinakosa (1998) to jedna z klasycznych, ślepych metod znakow
 ### Zalety
 * **Ślepa ekstrakcja (`Blind`) bez sztucznych krawędzi blokowych:** transformata falkowa obejmuje cały obraz, więc nie powstaje „kratka” $8 \times 8$.
 * **Naturalne maskowanie percepcyjne:** szerokość przedziału $\Delta$ jest proporcjonalna do $f_{k_3} - f_{k_1}$ — w obszarach z silnymi krawędziami i teksturą znak jest osadzany silniej (tam oko mniej widzi zmiany), a na gładkich powierzchniach delikatniej.
-* **Duża odporność na przycinanie (`cropping`) i szum dzięki powielaniu bitów:** ponieważ kopie każdego bitu są rozproszone losowo po całym obrazie i wszystkich poziomach (w Profilu A 84 głosy na bit), zniszczenie fragmentu obrazu nie usuwa znaku.
+* **Duża odporność na przycinanie (`cropping`) i szum sól i pieprz dzięki powielaniu bitów:** ponieważ kopie każdego bitu są rozproszone losowo po całym obrazie i wszystkich poziomach (w Profilu A 84 głosy na bit), zniszczenie fragmentu obrazu nie usuwa znaku (na 100 obrazach BOWS2: BER 0,006 po wycięciu 10% i 0,048 po szumie sól i pieprz 1%).
 * **Sterowalny tryb ekstrakcji `extraction_levels = "coarsest"`:** pozwala odrzucić najdrobniejsze, najbardziej zaszumione poziomy falkowe przy odczycie, co skokowo poprawia odporność na JPEG, rozmycie gaussowskie, filtr medianowy i skalowanie.
-* **Stały PSNR niezależny od profilu:** oznaczane są wszystkie pozycje szczegółów, więc Profil A i Profil B mają niemal identyczną jakość wizualną ($\approx 39{,}7$ dB).
+* **Stały PSNR niezależny od profilu:** oznaczane są wszystkie pozycje szczegółów, więc Profil A i Profil B mają niemal identyczną jakość wizualną ($\approx 39{,}9$ dB na `src/example.png`).
 
 ### Wady
 * **Gęsta siatka w gładkich obszarach:** tam, gdzie $f_{k_3} \approx f_{k_1}$, krok $\Delta$ jest bardzo mały (często $< 1$), przez co już zwykły błąd zaokrąglenia do `uint8` albo lekki szum przestawia $f_{k_2}$ na sąsiedni węzeł — na poziomie 1 aż ponad 60% pozycji ma $\Delta < 1$.
@@ -159,12 +159,12 @@ ETAP 3: Decyzja większościowa
 
 ## 4. Decyzje projektowe
 
-1. **Klucz jako osobna permutacja każdego poziomu (zamiast maski binarnej):** w artykule klucz wybierał podzbiór pozycji. Oznaczanie wszystkich pozycji z osobną cykliczną permutacją na każdym poziomie gwarantuje, że każdy poziom niesie komplet bitów i poprawnie działa tryb `"coarsest"` z Rys. 3 artykułu (`logs/dev_journal.md` wpis 7 i 25).
-2. **Kalibracja parametru `q`:** wartość $Q = 4$ z artykułu dawała na `src/example.png` PSNR = 42,46 dB (powyżej okna kalibracji 40 ± 1 dB), natomiast $Q = 2$ dawało 35,49 dB (SSIM = 0,920). Wybrano domyślnie **`q = 3`**, uzyskując **PSNR = 39,72 dB**, SSIM ≈ 0,961 i BER = 0 bez ataku dla Profilu A (`logs/dev_journal.md` wpis 26 i 226).
-3. **Udostępnienie `extraction_levels` jako parametru sterowalnego (`11.2`):** eksperymenty w `logs/dev_journal.md` (wpis 283) potwierdziły kluczową obserwację z Rys. 3 publikacji — przełączenie z `"all"` na `"coarsest"` drastycznie obniża średni BER po atakach (JPEG: 0,288 → 0,100; `gaussian_blur`: 0,287 → 0,066; `median`: 0,367 → 0,181; `scaling`: 0,413 → 0,227) kosztem niewielkiego BER bez ataku (0 → 0,0046). Domyślnie pozostawiono `"all"` (BER = 0 bez ataku).
-4. **Dynamiczna pojemność (`effective_capacity_bits`):** w etapie `9.1` pojemność powiązano z parametrem `level` (`(512 >> self.level) ** 2`), co naprawiło błąd zaniżonego/zawyżonego liczenia BER przy `level = 4` w Profilu B.
+1. **Klucz jako osobna permutacja każdego poziomu (zamiast maski binarnej):** w artykule klucz wybierał podzbiór pozycji. Oznaczanie wszystkich pozycji z osobną cykliczną permutacją na każdym poziomie gwarantuje, że każdy poziom niesie komplet bitów i poprawnie działa tryb `"coarsest"` z Rys. 3 artykułu.
+2. **Kalibracja parametru `q`:** wartość $Q = 4$ z artykułu dawała na `src/example.png` PSNR = 42,46 dB (powyżej okna kalibracji 40 ± 1 dB), natomiast $Q = 2$ dawało 35,49 dB (SSIM = 0,920). Wybrano domyślnie **`q = 3`**, uzyskując **PSNR = 39,86 dB**, SSIM = 0,9626 i BER = 0 bez ataku dla Profilu A (Profil B: 39,85 dB, SSIM = 0,9628, BER = 0,0078). Wartości dla odrzuconych $Q$ zmierzono przed wprowadzeniem addytywnego scalania luminancji, które nie zmienia wniosku.
+3. **Udostępnienie `extraction_levels` jako parametru sterowalnego:** pomiary na 6 obrazach (`src/example.png` i `classic`, ładunek `random`) potwierdziły kluczową obserwację z Rys. 3 publikacji — przełączenie z `"all"` na `"coarsest"` drastycznie obniża średni BER po atakach (JPEG: 0,288 → 0,100; `gaussian_blur`: 0,287 → 0,066; `median`: 0,367 → 0,181; `scaling`: 0,413 → 0,227) kosztem niewielkiego BER bez ataku (0 → 0,0046). Domyślnie pozostawiono `"all"` (BER = 0 bez ataku).
+4. **Dynamiczna pojemność (`effective_capacity_bits`):** pojemność powiązano z parametrem `level` (`(512 >> self.level) ** 2`), co naprawiło błąd zaniżonego/zawyżonego liczenia BER przy `level = 4` w Profilu B.
 5. **Obsługa przypadków brzegowych:** pozycje z $\Delta \le 10^{-9}$ nie przenoszą bitu i nie głosują; węzeł docelowy ograniczono do $[f_{k_1}, f_{k_3}]$ (zachowanie kolejności trójki); remisy w głosowaniu rozstrzyga deterministyczny `default_rng(seed)`.
-6. **Równe wagi głosów (bez ważenia przez $\Delta$):** mimo zaobserwowanego błędu zaokrąglenia na poziomie 1 w Profilu B (BER ≈ 0,0066 ≤ 0,01), pozostawiono równe wagi głosów wierne oryginalnemu równaniu artykułu (`logs/dev_journal.md` wpis 27).
+6. **Równe wagi głosów (bez ważenia przez $\Delta$):** mimo zaobserwowanego błędu zaokrąglenia na poziomie 1 w Profilu B (na `src/example.png` BER = 0,0078, a na 100 obrazach BOWS2 średnio 0,0128 i powyżej 0,01 na 20 obrazach), pozostawiono równe wagi głosów wierne oryginalnemu równaniu artykułu.
 
 ---
 

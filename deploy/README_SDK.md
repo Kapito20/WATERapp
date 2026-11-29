@@ -25,6 +25,7 @@ WATERapp_SDK/
 │   └── deep_learning/         wtyczka wzorcowa hidden (HiDDeN) z wagami w checkpoints/
 ├── core/                      moduły silnika używane przez testy: obraz 512x512, ładunek, ataki klasyczne, metryki, potok
 ├── src/                       example.png (obraz nośny kalibracji) i logo.png (logo ładunku)
+├── docs/                      opisy 9 algorytmów (spis: docs/README.md): teoria, pseudokod, decyzje projektowe, ocena
 ├── workspace/                 katalog roboczy testów (plugins/, logs/)
 ├── test.py                    szybka kontrola kontraktu i kalibracja siły
 └── test_plugin.py             pełna weryfikacja wtyczki (bramka wczytania do WMBench)
@@ -48,6 +49,10 @@ class WatermarkPlugin(BasePlugin):
 * **`embed()`** osadza pierwsze `effective_capacity_bits()` bitów i kończy się `np.clip(np.round(img), 0, 255).astype(np.uint8)`.
 * **`extract()`** zwraca `expected_length` bitów; bity ponad pojemność są zerami. Wtyczka nieślepa (`is_blind: False`) dostaje oryginalny nośnik w `reference_image`; danych pomocniczych wyprowadzonych z ładunku przechowywać nie wolno.
 * **Zero I/O:** wtyczka działa wyłącznie w pamięci – bez operacji na plikach, `print`, `eval`/`exec` i bibliotek GUI. Dozwolone importy: `numpy`, `cv2`, `pywt`, `scipy`, `skimage`, `torch`, `torchvision`, `plugins.base_plugin` oraz moduły biblioteki standardowej bez I/O (`abc`, `collections`, `dataclasses`, `enum`, `functools`, `itertools`, `math`, `numbers`, `typing`). Losowość wyłącznie z `np.random.default_rng(seed)`.
+
+## Opisy algorytmów
+
+Katalog `docs/` pokazuje, jak artykuły naukowe przeniesiono na wtyczki. Pliki 01–06 opisują wtyczki wzorcowe z tego zestawu, a 07–09 wtyczki użytkownika, których kod jest w wydaniu WMBench (`workspace/plugins/`): odporną DCT-STDM przyjętą bez zmian, widoczną COCOA przyjętą z ostrzeżeniami kalibracji oraz DWT-Haar-SVD odrzuconą przez `test_plugin.py` z powodu danych pomocniczych wyprowadzonych z ładunku.
 
 ## Przebieg pracy
 

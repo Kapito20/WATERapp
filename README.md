@@ -34,7 +34,7 @@ Ten sam silnik (`core/engine.py`) obsługują GUI (Streamlit, 7 zakładek) i CLI
 | `dct_stdm` | DCT-STDM (wtyczka użytkownika) | DCT | tak | A, B | Chen, Wornell, IEEE Trans. Inf. Theory 2001 |
 | `hidden` | HiDDeN (sieć neuronowa) | DL | tak | A | Zhu i in., ECCV 2018 |
 
-Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu; opisy teorii i decyzji zawiera `docs/`. Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
+Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu; opisy teorii, pseudokodu, decyzji i wyników zawiera `docs/` (plik na algorytm, spis: `docs/README.md`). Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
 
 Domyślna siła każdej wtyczki (poza LSB o stałej sile) daje PSNR 40 ± 1 dB na `src/example.png`, więc odporność porównuje się przy zbliżonej niewidoczności. Lista wtyczek z parametrami i źródłem (`bazowa` / `użytkownika`): `python -m cli.cli_app plugins`.
 

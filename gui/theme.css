@@ -82,3 +82,20 @@ div:has(> .st-key-header-tools) {
   max-width: calc(var(--image-max-width, 13rem) + 2rem + 4px);
   margin-inline: auto;
 }
+
+/* Znaki odzyskane: domyślny pasek przewijania Streamlit widać dopiero po najechaniu kursorem. */
+[class*="st-key-marks-grid-"] {
+  scrollbar-color: #64748B transparent;
+}
+
+/* Obwódka oddziela czarny znak od tła kafelka. */
+[class*="st-key-marks-grid-"] img {
+  outline: 1px solid #64748B;
+}
+
+[class*="st-key-marks-name-"] {
+  position: sticky;
+  left: 0;
+  /* Element nadrzędny ma szerokość wszystkich kolumn, więc wąska nazwa może się po nim przesuwać. */
+  width: fit-content;
+}

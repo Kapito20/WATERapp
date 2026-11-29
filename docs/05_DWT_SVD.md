@@ -5,7 +5,7 @@
 | **Plik wtyczki** | `plugins/classic/dwt_svd_plugin.py` (klucz: `dwt_svd`) |
 | **Źródło naukowe** | C.-C. Lai, C.-C. Tsai, *„Digital Image Watermarking Using Discrete Wavelet Transform and Singular Value Decomposition”*, IEEE Trans. Instrumentation and Measurement 59(11) (2010), s. 3060–3063, DOI: 10.1109/TIM.2010.2066770 |
 | **Domena** | Hybrydowa (`DWT-SVD`) — 1. poziom DWT Haar (`LH`/`HL`) + SVD bloków $4 \times 4$ kanału $Y$ |
-| **Typ ekstrakcji** | Ślepa (`Blind`, `is_blind = True`) — wariant QIM (`plugin.md` §4.5) |
+| **Typ ekstrakcji** | Ślepa (`Blind`, `is_blind = True`) — wariant QIM |
 | **Obsługiwane profile** | Profil A (1024 bity), Profil B (4096 bitów) |
 | **Pojemność domyślna** | 8192 bity (2 podpasma × 4096 bloków $4 \times 4$ × 1 bit/blok) |
 | **Parametry domyślne** | `seed = 42`, `delta = 52.0` (falka stała: `haar`) |
@@ -24,7 +24,7 @@ Metoda hybrydowa **DWT-SVD** (Lai i Tsai, 2010) łączy wielorozdzielczą dekomp
    $$A = U \cdot \operatorname{diag}(S_1, S_2, S_3, S_4) \cdot V^T$$
    gdzie $U, V$ są macierzami ortogonalnymi, a $S_1 \ge S_2 \ge S_3 \ge S_4 \ge 0$ to nieujemne wartości osobliwe posortowane malejąco.
 3. **Ślepa kwantyzacja indeksowa QIM (*Quantization Index Modulation*) wartości $S_1$:**
-   Aby zapewnić rzetelną, ślepą ekstrakcję bez użycia zakazanych macierzy znaku $U_w, V_w$ (`plugin.md` §1.4), największą wartość osobliwą $S_1$ kwantuje się na jednej z dwóch przeplatanych krat o kroku $\Delta$ (`delta`):
+   Aby zapewnić rzetelną, ślepą ekstrakcję bez użycia zakazanych macierzy znaku $U_w, V_w$, największą wartość osobliwą $S_1$ kwantuje się na jednej z dwóch przeplatanych krat o kroku $\Delta$ (`delta`):
    * dla bitu `0`: wielokrotności $m \cdot \Delta$ (czyli $0,\, \Delta,\, 2\Delta,\, \dots$),
    * dla bitu `1`: przesunięte o pół kroku $(m + \tfrac{1}{2})\cdot \Delta$ (czyli $\tfrac{\Delta}{2},\, \tfrac{3\Delta}{2},\, \tfrac{5\Delta}{2},\, \dots$).
    Dodatkowo pilnuje się warunku $S'_1 \ge S_2$ (gdy wybrany węzeł spadnie poniżej $S_2$, podnosi się go o $\Delta$, co zachowuje ten sam bit i nie zamienia kolejności $S_1$ z $S_2$).
@@ -44,7 +44,7 @@ Metoda hybrydowa **DWT-SVD** (Lai i Tsai, 2010) łączy wielorozdzielczą dekomp
 
 ### Wady
 * **Wrażliwość QIM na skalowanie amplitudy — anomalia przy rozmyciu (`gaussian_blur`):** krata o stałym kroku $\Delta$ nie jest niezmiennicza względem tłumienia energii sygnału. Filtr dolnoprzepustowy $3 \times 3$ tłumi wartości $S_1$ w podpasmach $LH/HL$ o czynnik $\gamma \approx 0{,}31\text{--}0{,}44$, co systematycznie **zamienia węzły** ($\Delta \to \Delta/2$, czyli bit `0` odczytuje się jako `1`, a $\Delta/2 \to 0$, czyli `1` jako `0`) — w efekcie BER przekracza $0{,}5$ (nawet $0{,}75$ na gładkich obrazach!).
-* **Wysoki koszt PSNR kompensacji obcinania i Profilu B:** kompensacja na `src/example.png` obniża PSNR o ok. 4 dB (44,5 → 40,4 dB w kanale $Y$), a w Profilu B (4× więcej bloków) PSNR spada do ≈ 33,8 dB (SSIM ≈ 0,858).
+* **Wysoki koszt PSNR kompensacji obcinania i Profilu B:** kompensacja na `src/example.png` obniża PSNR o ok. 4 dB (44,5 → 40,4 dB w kanale $Y$), a w Profilu B (4× więcej bloków) PSNR spada do 33,52 dB (SSIM = 0,8525).
 * **Brak odporności na ataki geometryczne:** przesunięcie siatki bloków $4 \times 4$ przy obrocie lub skalowaniu niszczy wartości osobliwe bloków.
 * **Falka ograniczona na stałe do Haara:** zastosowana kompensacja obcinania bez ingerencji w $LH/HL$ działa dokładnie wyłącznie dla falki Haara (nośnik $8 \times 8$ pikseli odpowiada dokładnie blokom $4 \times 4$ w podpasmach).
 
@@ -150,11 +150,11 @@ ETAP 3: Złożenie wyniku
 
 ## 4. Decyzje projektowe
 
-1. **Wariant ślepy QIM zamiast addytywnego $S + \alpha W$ z artykułu:** oryginalna metoda Lai i Tsai (2010) oraz pokrewne (Jane i in., 2014) wymagają przy ekstrakcji macierzy $U_w, V_w$ wyliczonych z ładunku, co jest zakazane (`plugin.md` §1.4 — atak niejednoznaczności). Zastosowano więc ślepy wariant QIM na blokach $4 \times 4$ (SVD całego podpasma $256 \times 256$ dałoby tylko 512 wartości osobliwych dla dwóch podpasm — mniej niż 1024 bity Profilu A; `logs/dev_journal.md` wpis 33).
-2. **Kompensacja obcinania na blokach $8 \times 8$ i stała falka Haar:** bez kompensacji obcięcie pikseli poza `[0, 255]` dawało BER = 0,0107 bez ataku. Przesunięcie bloku $8 \times 8$ o stałą zmienia wyłącznie `cA` przy falce Haara, zerując BER bez ataku kosztem ≈ 4 dB PSNR (`logs/dev_journal.md` wpis 34–35).
-3. **Kalibracja kroku `delta`:** testowano $\Delta \in \{40, 44, 48, 52, 56, 64, 96\}$; wybrano **`delta = 52.0`**, uzyskując na `src/example.png` (Profil A, po ujednoliceniu w `9.2`) **PSNR = 40,37 dB**, SSIM ≈ 0,956 i BER = 0 (`logs/dev_journal.md` wpis 36 i 226).
-4. **Celowe zachowanie nierówności nieostrej `quantized < second` (etap `11.2`):** sprawdzono zaostrzenie na `<=`, jednak równość $S'_1 = S_2$ zachodzi praktycznie wyłącznie w blokach całkowicie zerowych ($S = 0$, np. czarne tło). Zaostrzenie wymuszało podniesienie $S'_1$ do $\Delta$ i przesunięcie czarnych bloków o +26 poziomów jasności, obniżając PSNR Profilu A z 40,37 dB do **36,80 dB** bez żadnego zysku odporności. Za zgodą użytkownika pozostawiono warunek `<` (`logs/dev_journal.md` wpis 285).
-5. **Wyjaśnienie anomalii `gaussian_blur` (BER ≈ 0,747, etap `11.2`):** wykazano ilościowo, że nie jest to błąd kodu, lecz fundamentalna własność kwantyzacji QIM (brak niezmienniczości na skalowanie amplitudy $\gamma \in [1/4, 1/2)$ powodujący inwersję bitów z węzłów $\Delta$ i $\Delta/2$; `logs/dev_journal.md` wpis 284).
+1. **Wariant ślepy QIM zamiast addytywnego $S + \alpha W$ z artykułu:** oryginalna metoda Lai i Tsai (2010) oraz pokrewne (Jane i in., 2014) wymagają przy ekstrakcji macierzy $U_w, V_w$ wyliczonych z ładunku, co jest zakazane przez kontrakt wtyczki (atak niejednoznaczności). Zastosowano więc ślepy wariant QIM na blokach $4 \times 4$ (SVD całego podpasma $256 \times 256$ dałoby tylko 512 wartości osobliwych dla dwóch podpasm — mniej niż 1024 bity Profilu A). Wierną implementację artykułu z macierzami $U_w, V_w$ i pomiar ataku niejednoznaczności zawiera opis wtyczki DWT-Haar-SVD.
+2. **Kompensacja obcinania na blokach $8 \times 8$ i stała falka Haar:** bez kompensacji obcięcie pikseli poza `[0, 255]` dawało BER = 0,0107 bez ataku. Przesunięcie bloku $8 \times 8$ o stałą zmienia wyłącznie `cA` przy falce Haara, zerując BER bez ataku kosztem ≈ 4 dB PSNR.
+3. **Kalibracja kroku `delta`:** testowano $\Delta \in \{40, 44, 48, 52, 56, 64, 96\}$; wybrano **`delta = 52.0`**, uzyskując na `src/example.png` (Profil A) **PSNR = 40,14 dB**, SSIM = 0,9540 i BER = 0. Wartości z kalibracji (przed wprowadzeniem addytywnego scalania luminancji): 40 → 42,57 dB, 44 → 41,70 dB, 48 → 40,96 dB, 52 → 40,18 dB, 56 → 39,45 dB, 64 → 38,16 dB, 96 → 34,09 dB.
+4. **Celowe zachowanie nierówności nieostrej `quantized < second`:** sprawdzono zaostrzenie na `<=`, jednak równość $S'_1 = S_2$ zachodzi praktycznie wyłącznie w blokach całkowicie zerowych ($S = 0$, np. czarne tło). Zaostrzenie wymuszało podniesienie $S'_1$ do $\Delta$ i przesunięcie czarnych bloków o +26 poziomów jasności, obniżając PSNR Profilu A z 40,37 dB do **36,80 dB** bez żadnego zysku odporności. Pozostawiono warunek `<` (oba PSNR z tego samego pomiaru, wykonanego na wcześniejszym logo).
+5. **Wyjaśnienie anomalii `gaussian_blur` (BER do 0,747 na gładkim `4.2.01_splash`, średnio 0,641 na 100 obrazach BOWS2):** wykazano ilościowo, że nie jest to błąd kodu, lecz fundamentalna własność kwantyzacji QIM (brak niezmienniczości na skalowanie amplitudy $\gamma \in [1/4, 1/2)$ powodujący inwersję bitów z węzłów $\Delta$ i $\Delta/2$).
 
 ---
 

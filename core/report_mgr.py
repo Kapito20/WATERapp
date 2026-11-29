@@ -484,6 +484,8 @@ METRIC_THRESHOLDS: Mapping[str, tuple[Threshold, ...]] = MappingProxyType(
 ATTACKED_BER_THRESHOLDS: tuple[Threshold, ...] = METRIC_THRESHOLDS["ber"][:1]
 """Próg BER po ataku – jedyny próg BER wykresów z samymi wierszami z atakiem (degradacja, kompromis, FPR)."""
 THRESHOLD_LABEL_SIZE: float = 6.0
+REFERENCE_LABEL_HEADROOM: float = 0.08
+"""Zapas osi Y nad najwyższą linią odniesienia (ułamek rozpiętości), aby jej opis nad linią nie wchodził na tytuł panelu."""
 
 A4_PORTRAIT: tuple[float, float] = (8.27, 11.69)
 A4_LANDSCAPE: tuple[float, float] = (11.69, 8.27)
@@ -675,9 +677,11 @@ SIGNATURE_DIFF_MARK: str = "^"
 FPR_TEXT_LEFT_COLUMNS: frozenset[str] = frozenset({"plugin", "params", "attack", "attack_params"})
 FPR_JITTER_WIDTH: float = 0.25
 FPR_AXIS_MARGIN: float = 0.05
-TABLE_LEGEND_BOTTOM: float = 0.012
-"""Dolna krawędź legendy strony tabeli: legenda rośnie w górę, a do 3 linii mieści się pod ramką tabeli (0,06)."""
+TABLE_LEGEND_BOTTOM: float = FOOTER_HEIGHT
+"""Dolna krawędź legendy strony tabeli: nad stopką strony; legenda rośnie w górę i do 3 linii mieści się pod ``TABLE_WITH_LEGEND_BOX``."""
 TABLE_LEGEND_WIDTH_CHARACTERS: int = 210
+TABLE_WITH_LEGEND_BOX: tuple[float, float, float, float] = (0.03, 0.08, 0.94, 0.84)
+"""Ramka tabeli strony z legendą: górna krawędź jak ``SUMMARY_TABLE_BOX``, dolna nad trzema liniami legendy."""
 
 REGISTRY_CACHE_SIZE: int = 8
 """Najwięcej rejestrów nazw wtyczek w pamięci (``workspace/`` aplikacji i katalogi izolowane testów)."""
@@ -3022,7 +3026,7 @@ def _table_page(
     figure.text(0.03, 0.95, title, fontsize=12, weight="bold")
     if subtitle:
         figure.text(0.03, TABLE_LEGEND_BOTTOM, textwrap.fill(subtitle, TABLE_LEGEND_WIDTH_CHARACTERS), fontsize=6.5, va="bottom")
-    axis = figure.add_axes(SUMMARY_TABLE_BOX)
+    axis = figure.add_axes(TABLE_WITH_LEGEND_BOX if subtitle else SUMMARY_TABLE_BOX)
     axis.set_axis_off()
     axis.set_xlim(0, 1)
     axis.set_ylim(0, 1)
@@ -5064,13 +5068,10 @@ def _finish_axis(
         if ref_values:
             low_y, high_y = axis.get_ylim()
             new_low = min(low_y, *ref_values)
-            new_high = max(high_y, *ref_values)
-            span = max(new_high - new_low, 0.05)
-            if new_low < low_y or new_high > high_y:
-                axis.set_ylim(
-                    new_low - span * 0.06 if new_low < low_y else low_y,
-                    new_high + span * 0.08 if new_high > high_y else high_y,
-                )
+            span = max(max(high_y, *ref_values) - new_low, 0.05)
+            label_top = max(ref_values) + span * REFERENCE_LABEL_HEADROOM
+            if new_low < low_y or label_top > high_y:
+                axis.set_ylim(new_low - span * 0.06 if new_low < low_y else low_y, max(high_y, label_top))
     for threshold in active_thresholds:
         _labelled_hline(axis, threshold.value, threshold.label, THRESHOLD_LINE_STYLE)
     if metric == RANDOM_GUESS_METRIC:

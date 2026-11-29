@@ -1,4 +1,4 @@
-# Algorytm HiDDeN (Zhu i in., ECCV 2018 — Dodatek D3)
+# Algorytm HiDDeN (Zhu i in., ECCV 2018)
 
 | Atrybut | Wartość w `WATERapp` |
 |---|---|
@@ -37,10 +37,10 @@
 * **Niezależność architektury dekodera od rozmiaru kafla:** warstwa `AdaptiveAvgPool2d(1)` pozwala uruchomić model wytrenowany na $256 \times 256$ także na kaflach $64 \times 64$ bez zmiany wag.
 
 ### Wady
-* **Gorszy kompromis PSNR–BER przy 40 dB i 1024 bitach niż metody klasyczne:** w przeciwieństwie do artykułu (30 bitów na $128 \times 128$, gęstość $0{,}0018$ bitu/piksel), Profil A wymaga ponad dwukrotnie większej gęstości ($0{,}0039$ bitu/piksel). Zmusza to do cięcia obrazu na małe kafle $64 \times 64$, co czterokrotnie zmniejsza obszar uśredniania dekodera — przy kalibracji 40 dB (`strength = 1.0`) BER bez ataku wynosi ok. **0,043** na `src/example.png` (i średnio 0,125 na zbiorze `classic`), więc przy 40 dB nie przechodzi progu bazowego `BER ≤ 0,01` (dopiero przy `strength = 2.0` i PSNR ≈ 34,1 dB).
-* **Słaba odporność na ataki przy kalibracji 40 dB:** na 5 obrazach `classic` BER po JPEG, filtracji i obrocie rośnie do 0,33–0,39; obrót dodatkowo rozsuwa siatkę kafli $64 \times 64$.
+* **Gorszy kompromis PSNR–BER przy 40 dB i 1024 bitach niż metody klasyczne:** w przeciwieństwie do artykułu (30 bitów na $128 \times 128$, gęstość $0{,}0018$ bitu/piksel), Profil A wymaga ponad dwukrotnie większej gęstości ($0{,}0039$ bitu/piksel). Zmusza to do cięcia obrazu na małe kafle $64 \times 64$, co czterokrotnie zmniejsza obszar uśredniania dekodera — przy kalibracji 40 dB (`strength = 1.0`) BER bez ataku wynosi **0,037** na `src/example.png` (i średnio 0,086 na 100 obrazach BOWS2 oraz 0,115 na zbiorze `classic`), więc przy 40 dB nie przechodzi progu bazowego `BER ≤ 0,01` (dopiero przy `strength = 2.0` i PSNR ≈ 34,1 dB).
+* **Słaba odporność na ataki przy kalibracji 40 dB:** na 100 obrazach BOWS2 BER po JPEG, filtracji, obrocie i skalowaniu wynosi 0,30–0,38; obrót dodatkowo rozsuwa siatkę kafli $64 \times 64$.
 * **Brak obsługi Profilu B:** 4096 bitów wymagałoby kafli $32 \times 32$, dla których BER bez ataku sięga 0,30 przy 40 dB.
-* **Wysoki koszt obliczeniowy i zależność od ciężkich wag zewnętrznych:** inferencja na CPU trwa ok. 256 ms (`embed`) i 338 ms (`extract`) — o rzędy wielkości dłużej niż metody klasyczne; ponadto domyślny plik `hidden_replicate.pth` (5,5 MB, licencja CC-BY-NC 4.0) wymaga ręcznego pobrania spoza repozytorium.
+* **Wysoki koszt obliczeniowy i zależność od ciężkich wag zewnętrznych:** inferencja na CPU trwa ok. 270 ms (`embed`) i 395 ms (`extract`) — o rzędy wielkości dłużej niż metody klasyczne; ponadto domyślny plik `hidden_replicate.pth` (5,5 MB, licencja CC-BY-NC 4.0) wymaga ręcznego pobrania spoza repozytorium.
 * **Trudny i kosztowny własny trening:** próba własnego treningu `hidden64.pt` (400 epok, 10,7 h na GPU RTX 3050) zakończyła się wynikiem negatywnym (BER ≈ 0,29 bez ataku).
 
 ---
@@ -131,12 +131,12 @@ ETAP 3: Miękkie głosowanie trzech kopii
 
 ## 4. Decyzje projektowe
 
-1. **Dwuetapowy proces wdrożenia (udokumentowany w `docs/d3_HiDDeN.md`):**
-   * *Etap 1 — własny trening (`training/train_hidden.py`, `hidden64.pt`):* 16 kafli $128 \times 128 \times 64$ bity na 8000 obrazach treningowych + 1000 walidacyjnych COCO (400 epok, 10,7 h na RTX 3050, AMP float16) zakończył się wynikiem negatywnym (BER ≈ 0,29 bez ataku). Wagi zachowano w repozytorium jako wariant alternatywny i rzetelny wynik negatywny.
-   * *Etap 2 — adaptacja gotowych wag Meta (`hidden_replicate.pth`):* wybrano oficjalną replikację HiDDeN (48 bitów/kafel), przepisując klasy `MetaEncoder`, `MetaDecoder` i `jnd_heatmap` w pliku wtyczki (zero zależności od zewnętrznych repozytoriów).
-2. **Kafelkowanie $64 \times 64$ z potrójną redundancją i miękkim sumowaniem logitów:** jest to jedyny podział $512 \times 512$ mieszczący 1024 bity ($64 \times 48 = 3072$ miejsca); trzy kopie każdego bitu trafiają do odległych kafli, a miękka suma logitów obniżyła BER prawie o połowę względem twardego głosowania (`docs/d3_HiDDeN.md` §3.3).
+1. **Dwuetapowy proces wdrożenia:**
+   * *Własny trening (`hidden64.pt`):* 16 kafli $128 \times 128 \times 64$ bity na 8000 obrazach treningowych + 1000 walidacyjnych COCO (400 epok, 10,7 h na RTX 3050, AMP float16) zakończył się wynikiem negatywnym (BER ≈ 0,29 bez ataku). Wagi zachowano w repozytorium jako wariant alternatywny i rzetelny wynik negatywny.
+   * *Adaptacja gotowych wag Meta (`hidden_replicate.pth`):* wybrano oficjalną replikację HiDDeN (48 bitów/kafel), przepisując klasy `MetaEncoder`, `MetaDecoder` i `jnd_heatmap` w pliku wtyczki (zero zależności od zewnętrznych repozytoriów).
+2. **Kafelkowanie $64 \times 64$ z potrójną redundancją i miękkim sumowaniem logitów:** jest to jedyny podział $512 \times 512$ mieszczący 1024 bity ($64 \times 48 = 3072$ miejsca); trzy kopie każdego bitu trafiają do odległych kafli, a miękka suma logitów obniżyła BER prawie o połowę względem twardego głosowania.
 3. **Mapa JND liczona globalnie na całym obrazie $512 \times 512$:** obliczanie JND osobno na kaflach tworzyło sztuczne krawędzie przy dopełnianiu zerami i zawyżało gradient Sobela.
-4. **Kalibracja `strength = 1.0` do wspólnego PSNR ≈ 40 dB:** na `src/example.png` daje to **PSNR = 40,05 dB** (SSIM = 0,944, BER = 0,043; próg BER $\le 0{,}01$ osiąga dopiero `strength = 2.0` przy PSNR = 34,12 dB). Decyzją użytkownika przyjęto domyślnie `strength = 1.0`, aby porównanie odbywało się przy równej jakości obrazu, a wtyczkę DL raportuje się w osobnym benchmarku (`01_PROJECT_ASSUMPTIONS.md` §4.6).
+4. **Kalibracja `strength = 1.0` do wspólnego PSNR ≈ 40 dB:** na `src/example.png` daje to **PSNR = 40,14 dB** (SSIM = 0,9496, BER = 0,037; przy kalibracji, na wcześniejszym logo: 1,0 → 40,05 dB i BER 0,043, 1,25 → 38,13 dB i 0,027, 1,5 → 36,55 dB i 0,0127, 2,0 → 34,12 dB i 0,0039). Próg BER $\le 0{,}01$ osiąga dopiero `strength = 2.0`. Domyślnie przyjęto `strength = 1.0`, aby porównanie odbywało się przy równej jakości obrazu, a wyniki wtyczki DL raportuje się osobno.
 5. **Bezpieczeństwo, licencja i brak importu `torch` dla metod klasycznych:** wagi wczytywane są jednorazowo w `__init__()` przez `torch.load(..., weights_only=True)` z `safe_globals([argparse.Namespace])` (wymaga `torch >= 2.5`) i ścisłą walidacją metadanych checkpointu. Plik `hidden_replicate.pth` nie jest częścią repozytorium MIT (licencja CC-BY-NC 4.0) — weryfikowany jest sumą SHA-256 z `README.md`.
 
 ---

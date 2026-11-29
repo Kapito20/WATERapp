@@ -165,7 +165,10 @@ SIGNATURE_NOTES: Mapping[str, str] = {
     ),
 }
 SWEEP_SCENARIOS: frozenset[str] = frozenset({report_mgr.SCENARIO_ATTACK_PARAM, report_mgr.SCENARIO_PLUGIN_PARAM})
-MARK_GRID_COLUMNS: int = 6
+MARK_GRID_MAX_COLUMNS: int = 24
+"""Limit liczby kolumn ``st.grid``; większa liczba wariantów ataku daje kolejne siatki."""
+MARK_COLUMN_WIDTH: int = 148
+MARK_COLUMN_GAP: int = 8
 MARK_GRID_SIZE: int = 128
 MARK_DIALOG_SIZE: int = 384
 ZERO_WIDTH_SPACE: str = "​"
@@ -223,6 +226,8 @@ BER_COLORBAR_TICKS: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
 TPR_COLORBAR_TICKS: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 COLORBAR_THICKNESS: int = 14
 MARKS_PAGE_KEY_PREFIX: str = "analysis-marks-page"
+MARKS_GRID_KEY_PREFIX: str = "marks-grid-"
+MARKS_NAME_KEY_PREFIX: str = "marks-name-"
 COMPARISON_DODGE_OFFSET: float = 0.14
 COMPARISON_SYMBOLS: tuple[str, str] = ("circle", "diamond")
 COMPARISON_DASHES: tuple[str, str] = ("solid", "dash")
@@ -2995,30 +3000,73 @@ def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: Ch
     all_series = list(dict.fromkeys(rows[SERIES_COLUMN]))
     selected_series = _select_marks_series(rows, all_series, context.key)
     visible = rows[rows[SERIES_COLUMN].isin(selected_series)]
-    grid_columns = _mark_grid_columns(visible)
     short_labels = _attack_axis_labels(rows)
     manifest = storage_mgr.read_manifest(context.session)
     _reference_mark_tile(manifest, image, context.key)
-    for series_index, (series, points) in enumerate(visible.groupby(SERIES_COLUMN, sort=False)):
-        if series_index:
-            st.divider()
+    attacks = _mark_attacks(visible)
+    pages = _mark_attack_pages(attacks)
+    for page_index, page in enumerate(pages):
+        if len(pages) > 1:
+            start = page_index * MARK_GRID_MAX_COLUMNS
+            st.caption(f"Warianty ataku {start + 1}–{start + len(page)} z {len(attacks)}")
+        _marks_grid(visible, page, short_labels, manifest, image, context, f"{context.key}-page-{page_index}")
+
+
+def _marks_grid(
+    rows: pd.DataFrame,
+    attacks: Sequence[str],
+    short_labels: Mapping[str, str],
+    manifest: Mapping[str, Any],
+    image: str,
+    context: ChartContext,
+    key_prefix: str,
+) -> None:
+    """Siatka znaków bez zawijania: wiersz na wariant wtyczki, kolumna na wariant ataku, jeden wspólny suwak poziomy."""
+    grid = st.grid(
+        len(attacks),
+        wrap=False,
+        min_column_width=MARK_COLUMN_WIDTH,
+        gap=MARK_COLUMN_GAP,
+        width=_mark_grid_width(len(attacks)),
+        key=f"{MARKS_GRID_KEY_PREFIX}{key_prefix}",
+    )
+    for attack in attacks:
+        with grid.cell():
+            st.caption(_breakable_attack_label(short_labels[attack]), text_alignment="center")
+    for series_index, (series, points) in enumerate(rows.groupby(SERIES_COLUMN, sort=False)):
         series_label = str(series)
-        ui.badge_row([(series_label, "blue")])
-        records = points.sort_values("attack", key=report_mgr.attack_rank, kind="stable").to_dict("records")
-        start = 0
-        for length in _mark_row_lengths(len(records), grid_columns):
-            for offset, (column, row) in enumerate(zip(st.columns(grid_columns), records[start : start + length])):
-                with column:
-                    _recovered_mark_cell(
-                        context.session,
-                        manifest,
-                        image,
-                        series_label,
-                        row,
-                        short_labels[str(row[ATTACK_COLUMN])],
-                        f"{context.key}-mark-{series_index}-{start + offset}",
-                    )
-            start += length
+        with grid.cell(column_span="all"):
+            with st.container(key=f"{MARKS_NAME_KEY_PREFIX}{key_prefix}-{series_index}"):
+                st.badge(series_label, color="blue")
+        row_of_attack = {str(row[ATTACK_COLUMN]): row for row in points.to_dict("records")}
+        for attack_index, attack in enumerate(attacks):
+            with grid.cell():
+                _recovered_mark_cell(
+                    context.session,
+                    manifest,
+                    image,
+                    series_label,
+                    row_of_attack.get(attack),
+                    f"{key_prefix}-mark-{series_index}-{attack_index}",
+                )
+
+
+def _mark_attacks(rows: pd.DataFrame) -> list[str]:
+    """Kolumny siatki znaków: warianty ataku wszystkich pokazanych algorytmów w kolejności ``report_mgr.attack_rank``."""
+    ordered = rows.sort_values("attack", key=report_mgr.attack_rank, kind="stable")
+    return [str(attack) for attack in dict.fromkeys(ordered[ATTACK_COLUMN])]
+
+
+def _mark_attack_pages(attacks: Sequence[str]) -> list[list[str]]:
+    """Podział wariantów ataku na siatki po najwyżej ``MARK_GRID_MAX_COLUMNS`` kolumn."""
+    return [
+        list(attacks[start : start + MARK_GRID_MAX_COLUMNS]) for start in range(0, len(attacks), MARK_GRID_MAX_COLUMNS)
+    ]
+
+
+def _mark_grid_width(columns: int) -> int:
+    """Szerokość siatki [px]: kolumny ``MARK_COLUMN_WIDTH`` nie rozciągają się na szerokim ekranie."""
+    return columns * MARK_COLUMN_WIDTH + (columns - 1) * MARK_COLUMN_GAP
 
 
 def _select_marks_series(rows: pd.DataFrame, all_series: Sequence[str], key_prefix: str) -> list[str]:
@@ -3043,30 +3091,6 @@ def _select_marks_series(rows: pd.DataFrame, all_series: Sequence[str], key_pref
         help="Próbka przekrojowa pokazuje wtyczki odniesienia oraz równomiernie wybrane punkty przebiegu; strony dają pełną listę.",
     )
     return options[choice]
-
-
-def _mark_grid_columns(rows: pd.DataFrame) -> int:
-    """Liczba kolumn siatki znaków: wiersze po najwyżej ``MARK_GRID_COLUMNS`` komórek o wyrównanej długości.
-
-    Dla ``N`` wariantów ataku (najwięcej u jednego algorytmu) siatka ma ``ceil(N / MARK_GRID_COLUMNS)`` wierszy
-    i ``ceil(N / wiersze)`` kolumn, np. 11 wariantów → 6 + 5 zamiast 10 + 1.
-    """
-    variants = rows.groupby(SERIES_COLUMN, sort=False).size()
-    count = max(1, int(variants.max()) if not variants.empty else 1)
-    return math.ceil(count / math.ceil(count / MARK_GRID_COLUMNS))
-
-
-def _mark_row_lengths(count: int, columns: int) -> list[int]:
-    """Długości wierszy siatki ``count`` znaków jednego algorytmu, każdy najwyżej ``columns`` komórek.
-
-    Najmniejsza liczba wierszy, a długości różnią się najwyżej o 1 (np. 31 znaków w 6 kolumnach → 6 + 5 × 5
-    zamiast 5 × 6 + 1).
-    """
-    if count <= 0:
-        return []
-    rows = math.ceil(count / columns)
-    base, extra = divmod(count, rows)
-    return [base + 1] * extra + [base] * (rows - extra)
 
 
 def _reference_mark_tile(manifest: Mapping[str, Any], image: str, key_prefix: str) -> None:
@@ -3101,46 +3125,45 @@ def _recovered_mark_cell(
     manifest: Mapping[str, Any],
     image: str,
     series_label: str,
-    row: Mapping[str, Any],
-    short_label: str,
+    row: Mapping[str, Any] | None,
     button_key: str,
 ) -> None:
-    """Karta znaku odzyskanego: miniatura ``MARK_GRID_SIZE`` px, skrócony wariant ataku (przycisk okna) i linia BER."""
-    path = report_mgr.recovered_mark_path(session, row)
-    attack = str(row[ATTACK_COLUMN])
-    ber_line = f"BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
-    with st.container(border=True, horizontal_alignment="center", height="stretch", gap="xsmall"):
+    """Komórka znaku odzyskanego: miniatura ``MARK_GRID_SIZE`` px i przycisk „BER <wartość>” otwierający okno podglądu."""
+    with st.container(horizontal_alignment="center", gap=None):
+        if row is None:
+            st.caption(report_mgr.MISSING_VALUE, text_alignment="center")
+            return
+        path = report_mgr.recovered_mark_path(session, row)
+        attack = str(row[ATTACK_COLUMN])
+        ber_label = f"BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
         if not path.is_file():
             st.caption("Brak obrazu", text_alignment="center")
             st.caption(
-                _breakable_attack_label(short_label),
+                ber_label,
                 help=f"Wariant ataku: `{attack}`\n\n{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}",
                 text_alignment="center",
             )
-        else:
-            height, width = ui.session_logo(path, size=None).shape[:2]
-            st.image(
-                ui.session_logo(path, size=MARK_GRID_SIZE),
-                width="content",
-                alt=f"Znak odzyskany po ataku {attack} ({height}×{width} px)",
-            )
-            if st.button(
-                _breakable_attack_label(short_label),
-                key=button_key,
-                type="tertiary",
-                width="stretch",
-                help=(
-                    f"Wariant ataku: `{attack}`\n\nPowiększ w oknie dialogowym (rozmiar rzeczywisty "
-                    f"{height}×{width} px) · {ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}"
-                ),
-            ):
-                _open_recovered_mark_dialog(manifest, image, path, series_label, row, (height, width))
-        st.space("stretch")
-        st.caption(ber_line, text_alignment="center")
+            return
+        height, width = ui.session_logo(path, size=None).shape[:2]
+        st.image(
+            ui.session_logo(path, size=MARK_GRID_SIZE),
+            width="content",
+            alt=f"Znak odzyskany po ataku {attack} ({height}×{width} px)",
+        )
+        if st.button(
+            ber_label,
+            key=button_key,
+            type="tertiary",
+            help=(
+                f"{series_label} · wariant ataku: `{attack}`\n\nPowiększ w oknie dialogowym (rozmiar rzeczywisty "
+                f"{height}×{width} px) · {ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}"
+            ),
+        ):
+            _open_recovered_mark_dialog(manifest, image, path, series_label, row, (height, width))
 
 
 def _breakable_attack_label(label: str) -> str:
-    """Etykieta z miejscem łamania przed ``(`` (spacja zerowej szerokości): wąska karta łamie ``nazwa`` | ``(parametry)``.
+    """Etykieta z miejscem łamania przed ``(`` (spacja zerowej szerokości): wąska kolumna łamie ``nazwa`` | ``(parametry)``.
 
     Bez tego przeglądarka łamie etykietę bez spacji w środku słowa, np. ``gaussian_noise(s`` | ``igma=5.0)``.
     """

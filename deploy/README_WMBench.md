@@ -25,6 +25,7 @@ WMBench/
 ├── gui/             interfejs graficzny (7 zakładek, wyłącznie localhost)
 ├── cli/             interfejs wiersza poleceń
 ├── src/             domyślny obraz nośny example.png i logo logo.png
+├── docs/            opisy 9 algorytmów: teoria, pseudokod, decyzje, ocena na 100 obrazach (spis: docs/README.md)
 ├── workspace/       stan aplikacji: datasets/, payloads/, plugins/, presets/, uploads/, current/, previous/, saved/, logs/
 ├── test.py          szybka kontrola kontraktu jednej wtyczki
 └── test_plugin.py   pełna weryfikacja wtyczki przed wczytaniem do workspace/plugins/
@@ -41,10 +42,10 @@ WMBench/
 | `dwt_svd` | DWT-SVD | DWT-SVD | tak | Lai, Tsai, IEEE TIM 2010 |
 | `hidden` | HiDDeN (tylko profil A) | DL | tak | Zhu i in., ECCV 2018 |
 | `dct_stdm` | DCT-STDM (wtyczka użytkownika) | DCT | tak | Chen, Wornell, IEEE Trans. Inf. Theory 2001 |
-| `dwthaar_svd` | DWT-Haar-SVD (wtyczka użytkownika) | DWT-SVD | nie | Lai, Tsai, IEEE TIM 2010 |
-| `cocoa` | COCOA (wtyczka użytkownika) | DWT | nie | Tsai, JVCIR 2009 |
+| `dwthaar_svd` | DWT-Haar-SVD (wtyczka użytkownika, demonstracja: `extract` zgłasza błąd) | DWT-SVD | nie | Lai, Tsai, IEEE TIM 2010 |
+| `cocoa` | COCOA (wtyczka użytkownika, znak widoczny) | DWT | nie | Tsai, JVCIR 2009 |
 
-Wtyczki bazowe leżą w `plugins/`, wtyczki użytkownika w `workspace/plugins/`. Docstring każdej wtyczki opisuje mapowanie pseudokodu artykułu na metody, kalibrację siły i odstępstwa od artykułu. Wtyczki nieślepe odczytują znak z udziałem oryginalnego nośnika.
+Wtyczki bazowe leżą w `plugins/`, wtyczki użytkownika w `workspace/plugins/`. Docstring każdej wtyczki opisuje mapowanie pseudokodu artykułu na metody, kalibrację siły i odstępstwa od artykułu, a pełny opis z pseudokodem i wynikami zawiera katalog `docs/` (plik na algorytm). Wtyczka DWT-Haar-SVD osadza znak, ale jej ekstrakcja wymaga kluczy zależnych od ładunku i w silniku zawsze zgłasza błąd (`docs/09_DWT_Haar_SVD.md`), więc nie należy jej dodawać do badań. Wtyczki nieślepe odczytują znak z udziałem oryginalnego nośnika.
 
 Profile ładunku: **A** – 1024 bity (logo binarne 32x32), **B** – 4096 bitów (logo binarne 64x64). Ładunek pochodzi z logo (`--payload logo`), z generatora bitów z ziarnem (`--payload random --seed 42`) albo z podpisu tekstowego (`--payload signature --text "<tekst>"`): pierwsze `L ∈ {32, 64, 128, 256}` bitów SHA3-256 tekstu (Unicode NFC, `--signature-bits`, domyślnie 64) powtórzone `r = N / L` razy na nośniku profilu i dekodowane głosowaniem większościowym. Podpis jest potwierdzony, gdy odległość Hamminga po głosowaniu nie przekracza progu dwumianowego `τ_L` (6/19/46/102 bity dla `L` = 32/64/128/256), a odczytany dokładnie przy odległości 0. Wtyczki w skali szarości dostają kanał Y obrazu (pomost YCbCr), a obraz ze znakiem powstaje po scaleniu Y' z kanałami Cb i Cr.
 
