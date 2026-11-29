@@ -15,7 +15,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from core import engine, metrics, report_mgr, storage_mgr
+from core import engine, metrics, payload_mgr, report_mgr, storage_mgr
 from gui import views as ui
 
 PANEL_KEY: str = "extraction-panel"
@@ -31,6 +31,21 @@ OWN_LOGO_IMPORT_KEY: str = "extraction-own-logo-import"
 OWN_LOGO_KEY: str = "extraction-own-logo"
 OWN_OUTPUT_KEY: str = "extraction-own-output"
 OWN_RESULT_KEY: str = "extraction-own-result"
+OWN_REFERENCE_KIND_KEY: str = "extraction-own-reference-kind"
+OWN_TEXT_KEY: str = "extraction-own-signature-text"
+OWN_SIGNATURE_BITS_KEY: str = "extraction-own-signature-bits"
+REFERENCE_LOGO: str = "Logo wzorcowe"
+REFERENCE_SIGNATURE: str = "Podpis tekstowy"
+REFERENCE_KINDS: tuple[str, ...] = (REFERENCE_LOGO, REFERENCE_SIGNATURE)
+REFERENCE_KIND_HELP: str = (
+    "Logo wzorcowe – odczyt znaku z opcjonalnym BER i NCC; Podpis tekstowy – weryfikacja podpisu SHA3 tekstu "
+    "deklarowanego głosowaniem większościowym kopii (HD ≤ τ_L)."
+)
+ACTION_READ: str = "Odczytaj znak"
+ACTION_VERIFY: str = "Zweryfikuj podpis"
+CHANNEL_METRICS_HELP: str = (
+    "Metryki results.csv sesji podpisu dotyczą kanału: nośnika powtórzonego podpisu przed głosowaniem większościowym."
+)
 FILTER_PLUGIN_KEY: str = "extraction-filter-plugin"
 FILTER_ATTACK_KEY: str = "extraction-filter-attack"
 FILTER_IMAGE_KEY: str = "extraction-filter-image"
@@ -44,7 +59,10 @@ ROW_COLUMNS: int = 3
 
 @dataclass(frozen=True)
 class OwnFileRequest:
-    """Argumenty ``engine.extract_file()`` z kroków panelu i formularza."""
+    """Argumenty ``engine.extract_file()`` z kroków panelu i formularza.
+
+    ``text`` – tekst deklarowany weryfikacji podpisu (wyklucza ``logo``), ``signature_bits`` – jego długość ``L``.
+    """
 
     source: Path
     plugin: ui.PluginRequest
@@ -52,6 +70,18 @@ class OwnFileRequest:
     cover: Path | None
     logo: Path | None
     output: Path
+    text: str | None = None
+    signature_bits: int = payload_mgr.DEFAULT_SIGNATURE_BITS
+
+
+@dataclass(frozen=True)
+class OwnReference:
+    """Krok 3 pliku własnego: logo wzorcowe albo tekst podpisu (``None`` – tryb logo) z długością ``L`` i folder zapisu."""
+
+    logo: Path | None
+    output: Path | None
+    text: str | None
+    signature_bits: int
 
 
 @dataclass(frozen=True)
@@ -61,6 +91,7 @@ class OwnFileResult:
     extraction: engine.FileExtraction
     source: Path
     logo: Path | None
+    text: str | None = None
 
 
 def render() -> None:
@@ -163,9 +194,15 @@ def _render_session_results() -> None:
     image_name, rows = _filtered_rows(manifest, results)
     if not rows:
         st.info("Brak kombinacji wybranego obrazu, algorytmu i ataku.")
+    signature = report_mgr.is_signature_session(manifest)
+    capacities = ui.signature_capacities(storage_mgr.current_dir()) if signature else {}
     with ui.input_errors(), ui.paginated(rows, RESULT_PAGE_KEY, "Kombinacje") as shown:
         for row in shown:
-            _render_result_tile(manifest, row, ui.image_chips(manifest, image_name, row["image"]))
+            image_badges = ui.image_chips(manifest, image_name, row["image"])
+            if signature:
+                _render_signature_tile(manifest, row, image_badges, capacities)
+            else:
+                _render_result_tile(manifest, row, image_badges)
     ui.lazy_expander("Tabela wyników (results.csv)", RESULTS_TABLE_KEY, partial(ui.results_table, results))
     ui.stage_links(
         [
@@ -237,6 +274,56 @@ def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any], ima
         )
 
 
+def _render_signature_tile(
+    manifest: Mapping[str, Any],
+    row: Mapping[str, Any],
+    image_badges: Sequence[ui.Badge],
+    capacities: Mapping[tuple[str, ...], int],
+) -> None:
+    """Kafelek wiersza sesji podpisu: obraz weryfikowany | panel podpisu (bez obrazu znaku odzyskanego i wzorcowego)."""
+    verified = ui.row_attacked_file(row)
+    extracted = ui.extracted_file(row)
+    verified_role = ui.ROLE_EMBEDDED if row["attack"] == metrics.NO_ATTACK else ui.ROLE_ATTACKED
+    readout = ui.session_signature_readout(manifest, row, capacities)
+    plugin_params = json.loads(row["params"])
+    params = ui.format_plugin_params(row["plugin"], plugin_params)
+    passed = ui.yes_no(row[ui.PASSED_COLUMN])
+    identifier = f"extraction-{extracted.stem}"
+    with ui.tile(ui.TILE_NEUTRAL, identifier):
+        ui.badge_row(
+            [*image_badges, *ui.plugin_badges(row["plugin"], plugin_params), ui.attack_chip(ui.row_cascade(row))]
+        )
+        ui.image_row(
+            [
+                ui.ImageCell(ui.TILE_INPUT, verified_role, verified),
+                ui.ImageCell(
+                    ui.TILE_RESULT,
+                    ui.ROLE_DECODED_SIGNATURE,
+                    None,
+                    ui.display_path(extracted),
+                    panel=partial(ui.signature_panel, readout),
+                ),
+            ],
+            key=identifier,
+            columns=ROW_COLUMNS,
+        )
+        ui.badge_row(
+            [
+                (f"NCC kanału {ui.format_metric('ncc', row['ncc'])}", "gray", CHANNEL_METRICS_HELP),
+                (f"passed (kanał): {passed}", "green" if passed == ui.YES else "red", CHANNEL_METRICS_HELP),
+            ]
+        )
+        ui.details(
+            [
+                f"{verified_role} → `{ui.display_path(verified)}`",
+                f"{ui.ROLE_DECODED_SIGNATURE}: głosowanie kopii nośnika `{ui.display_path(extracted)}`",
+                f"{ui.ROLE_REFERENCE_SIGNATURE} → `{ui.format_payload(manifest['payload'])}`",
+                f"Algorytm {ui.plugin_label(row['plugin'])} · params `{params}` · profil `{row['profile']}`",
+                f"Atak `{ui.attack_label(row)}` · obraz źródłowy `{row['image']}`",
+            ]
+        )
+
+
 def _render_own_file_controls() -> OwnFileRequest | None:
     plugins = engine.discover_plugins()
     if not plugins:
@@ -253,7 +340,7 @@ def _render_own_file_controls() -> OwnFileRequest | None:
     with plugin_column, ui.tile(ui.TILE_INPUT, "extraction-own-plugin", fill_row=True):
         info, profile, cover = _render_own_plugin_step(plugins)
     with output_column, ui.tile(ui.TILE_INPUT, "extraction-own-output", fill_row=True):
-        logo, output = _render_own_output_step(profile)
+        reference = _render_own_output_step(profile)
 
     with st.form("extraction-own-form", border=False):
         with ui.tile(ui.TILE_INPUT, "extraction-own-params"):
@@ -261,27 +348,38 @@ def _render_own_file_controls() -> OwnFileRequest | None:
             if not info.config["params"]:
                 st.caption("Wtyczka nie ma hiperparametrów.")
             params = ui.plugin_params_controls(info, f"extraction-own-{info.key}")
-        ready = ui.action_ready(_own_file_missing(source, info, cover, output))
+        ready = ui.action_ready(_own_file_missing(source, info, cover, reference))
         submitted = st.form_submit_button(
-            "Odczytaj znak",
+            ACTION_READ if reference.text is None else ACTION_VERIFY,
             type="primary",
             width="stretch",
             disabled=not ready,
             on_click=ui.collapse_panel,
             args=(PANEL_KEY,),
         )
-    if not submitted or source is None or output is None:
+    if not submitted or source is None or reference.output is None:
         return None
-    return OwnFileRequest(source, (info.key, params), profile, cover, logo, output)
+    return OwnFileRequest(
+        source,
+        (info.key, params),
+        profile,
+        cover,
+        reference.logo,
+        reference.output,
+        reference.text,
+        reference.signature_bits,
+    )
 
 
 def _own_file_missing(
-    source: Path | None, info: engine.PluginInfo, cover: Path | None, output: Path | None
+    source: Path | None, info: engine.PluginInfo, cover: Path | None, reference: OwnReference
 ) -> list[str]:
     missing = [] if source is not None else ["obrazu ze znakiem (krok 1)"]
     if not info.is_blind and cover is None:
         missing.append("obrazu oryginalnego dla wtyczki nieślepej (krok 2)")
-    if output is None:
+    if reference.text is not None and not reference.text:
+        missing.append(f"{ui.SIGNATURE_TEXT_MISSING} (krok 3)")
+    if reference.output is None:
         missing.append("folderu zapisu znaku odzyskanego (krok 3)")
     return missing
 
@@ -306,8 +404,29 @@ def _render_own_plugin_step(plugins: Mapping[str, engine.PluginInfo]) -> tuple[e
     return info, profile, cover
 
 
-def _render_own_output_step(profile: str) -> tuple[Path | None, Path | None]:
-    st.markdown("**3. Znak wzorcowy i zapis**")
+def _render_own_output_step(profile: str) -> OwnReference:
+    """Krok 3: wzorzec weryfikacji (opcjonalne logo albo tekst podpisu z ``L``) i folder zapisu odczytu."""
+    st.markdown("**3. Wzorzec i zapis**")
+    ui._seed(OWN_REFERENCE_KIND_KEY, REFERENCE_LOGO)
+    kind = st.segmented_control(
+        "Wzorzec weryfikacji", REFERENCE_KINDS, required=True, key=OWN_REFERENCE_KIND_KEY, help=REFERENCE_KIND_HELP
+    )
+    logo: Path | None = None
+    text: str | None = None
+    length = payload_mgr.DEFAULT_SIGNATURE_BITS
+    if kind == REFERENCE_SIGNATURE:
+        text, length = _render_own_signature(profile)
+        reference_line = f"{ui.ROLE_REFERENCE_SIGNATURE} → L = `{length}`, tekst `{text or 'brak'}`"
+    else:
+        logo = _render_own_logo(profile)
+        reference_line = f"{ui.ROLE_REFERENCE_MARK} → `{ui.display_path(logo) if logo else 'brak'}`"
+    output = ui.folder_choice_control(OWN_OUTPUT_KEY, "Folder zapisu znaku odzyskanego")
+    st.text_input("Folder zapisu znaku odzyskanego", value=str(output) if output else "", disabled=True)
+    ui.details([reference_line, f"Folder zapisu → `{output if output else 'nie wskazano'}`"])
+    return OwnReference(logo, output, text, length)
+
+
+def _render_own_logo(profile: str) -> Path | None:
     imported = ui.image_import_control(OWN_LOGO_IMPORT_KEY, logo=True, label="Wczytaj logo…")
     if imported:
         st.session_state[OWN_LOGO_KEY] = ui.display_path(imported[0])
@@ -320,24 +439,40 @@ def _render_own_output_step(profile: str) -> tuple[Path | None, Path | None]:
         with ui.input_errors():
             st.image(ui.payload_logo(logo, profile), width="stretch", alt=f"{ui.ROLE_REFERENCE_MARK}: {logo.name}")
             st.caption(ui.ROLE_REFERENCE_MARK, help=ui.display_path(logo))
-    output = ui.folder_choice_control(OWN_OUTPUT_KEY, "Folder zapisu znaku odzyskanego")
-    st.text_input("Folder zapisu znaku odzyskanego", value=str(output) if output else "", disabled=True)
-    ui.details(
-        [
-            f"{ui.ROLE_REFERENCE_MARK} → `{ui.display_path(logo) if logo else 'brak'}`",
-            f"Folder zapisu → `{output if output else 'nie wskazano'}`",
-        ]
-    )
-    return logo, output
+    return logo
+
+
+def _render_own_signature(profile: str) -> tuple[str, int]:
+    """Tekst deklarowany i długość ``L`` weryfikacji podpisu z kafelkiem podpisu wzorcowego (bez obrazu znaku)."""
+    text = ui.signature_text_control(OWN_TEXT_KEY)
+    length = ui.signature_bits_control(OWN_SIGNATURE_BITS_KEY)
+    preview: ui.SignaturePreview | None = None
+    with ui.input_errors():
+        preview = ui.signature_preview_values(text, length, profile)
+    ui.signature_preview(preview, "extraction-own-signature-preview")
+    return text, length
 
 
 def _run_own_file_extraction(request: OwnFileRequest) -> None:
-    with ui.input_errors(), st.spinner("Odczyt znaku"):
+    verify = request.text is not None
+    with ui.input_errors(), st.spinner("Weryfikacja podpisu" if verify else "Odczyt znaku"):
         extraction = engine.extract_file(
-            request.source, request.plugin, request.profile, request.logo, request.cover, request.output
+            request.source,
+            request.plugin,
+            request.profile,
+            request.logo,
+            request.cover,
+            request.output,
+            text=request.text,
+            signature_bits=request.signature_bits,
         )
-        st.session_state[OWN_RESULT_KEY] = OwnFileResult(extraction, request.source, request.logo)
-        st.success(f"Odczytano znak z pliku własnego: `{extraction.output}`")
+        st.session_state[OWN_RESULT_KEY] = OwnFileResult(extraction, request.source, request.logo, request.text)
+        if extraction.signature is None:
+            st.success(f"Odczytano znak z pliku własnego: `{extraction.output}`")
+        elif extraction.signature.verified:
+            st.success(f"Weryfikacja zakończona: podpis potwierdzony; odczytany nośnik w `{extraction.output}`")
+        else:
+            st.warning(f"Weryfikacja zakończona: podpis niepotwierdzony (HD > τ_L); odczytany nośnik w `{extraction.output}`")
 
 
 def _render_own_file_result() -> None:
@@ -346,10 +481,13 @@ def _render_own_file_result() -> None:
     if result is None:
         st.info(
             "Brak wyniku – wybierz obraz, algorytm i folder zapisu w panelu sterowania zakładki Ekstrakcja "
-            "i kliknij „Odczytaj znak”."
+            f"i kliknij „{ACTION_READ}” albo – przy wzorcu „{REFERENCE_SIGNATURE}” – „{ACTION_VERIFY}”."
         )
         return
     extraction = result.extraction
+    if extraction.signature is not None:
+        _render_own_signature_result(result)
+        return
     saved = ui.display_path(extraction.output) if extraction.output else ui.ROLE_RECOVERED_MARK
     cells = [
         ui.ImageCell(ui.TILE_INPUT, ui.ROLE_OWN_IMAGE, result.source),
@@ -385,6 +523,44 @@ def _render_own_file_result() -> None:
             )
     if extraction.output is not None:
         st.caption(f"Zapisany znak odzyskany: `{ui.display_path(extraction.output)}`")
+
+
+def _render_own_signature_result(result: OwnFileResult) -> None:
+    """Wynik weryfikacji podpisu pliku własnego: obraz weryfikowany | panel podpisu, bez obrazu znaku."""
+    extraction = result.extraction
+    check = extraction.signature
+    if check is None:
+        return
+    saved = ui.display_path(extraction.output) if extraction.output else ui.ROLE_DECODED_SIGNATURE
+    readout = ui.signature_readout_from_check(check, extraction.ber)
+    params = ui.format_plugin_params(extraction.plugin, extraction.params)
+    with ui.tile(ui.TILE_NEUTRAL, "extraction-own-result"):
+        ui.badge_row(
+            [
+                *ui.plugin_badges(extraction.plugin, extraction.params),
+                (f"profil {extraction.profile}", "gray"),
+                (f"r = {check.copies}", "gray", ui.SIGNATURE_COPIES_HELP),
+            ]
+        )
+        ui.image_row(
+            [
+                ui.ImageCell(ui.TILE_INPUT, ui.ROLE_OWN_IMAGE, result.source),
+                ui.ImageCell(
+                    ui.TILE_RESULT, ui.ROLE_DECODED_SIGNATURE, None, saved, panel=partial(ui.signature_panel, readout)
+                ),
+            ],
+            key="extraction-own-result",
+            columns=ROW_COLUMNS,
+        )
+        ui.details(
+            [
+                f"{ui.ROLE_OWN_IMAGE} → `{ui.display_path(result.source)}`",
+                f"{ui.ROLE_DECODED_SIGNATURE}: głosowanie kopii nośnika zapisanego w `{saved}`",
+                f"{ui.ROLE_REFERENCE_SIGNATURE} → L = `{check.signature_bits}`, tekst `{result.text or ''}`",
+                f"Algorytm {ui.plugin_label(extraction.plugin)} · params `{params}` · "
+                f"profil `{extraction.profile}` · pojemność [bit] `{ui.format_value(extraction.capacity_bits)}`",
+            ]
+        )
 
 
 render()

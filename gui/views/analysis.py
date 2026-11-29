@@ -6,20 +6,24 @@ funkcje ``report_mgr.detect_scenarios()``, ``report_mgr.scenario_table()``, ``re
 wyników jest slot ``current``, ``previous`` albo sesja zapisana; widok nie wywołuje silnika – badania
 planuje i uruchamia zakładka Lab. „Źródło wyników” pokazuje konfigurację sesji z ``manifest.json`` i opcjonalne zestawienie z drugą
 sesją (``report_mgr.compare_sessions``). „Konfiguracja wykresów” wybiera widok (porównanie
-algorytmów albo wpływ parametru), metrykę odporności, miarę niepewności (``95% CI``, ``IQR [Q1–Q3]``,
+algorytmów, wpływ parametru albo – w sesji podpisu – weryfikację podpisu z ``signature_results.csv``,
+``report_mgr.detect_signature_scenarios``), metrykę odporności, miarę niepewności (``95% CI``, ``IQR [Q1–Q3]``,
 ``min–max``), warianty algorytmów i ataki (``report_mgr.select_results``). Wykresy prezentują wyłącznie
 wartości ``report_mgr`` (bez LOESS na osiach kategorycznych i z dokładnymi łamanymi na przekrojach);
 GUI nie liczy statystyk.
 """
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+import math
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
+import plotly.colors
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -56,6 +60,7 @@ CI_PLUS_SUFFIX: str = "_ci_plus"
 SERIES_AXIS_TITLE: str = report_mgr.SERIES_AXIS_TITLE
 ATTACK_AXIS_TITLE: str = "Wariant ataku"
 ATTACK_LEGEND_TITLE: str = "Atak (znacznik)"
+ATTACK_MARKER_LEGEND: str = "legend2"
 PASSED_SHARE_TITLE: str = f"Udział {ui.PASSED_COLUMN} = {ui.YES}"
 PASSED_SHARE_DECIMALS: int = 2
 COUNT_HELP: str = (
@@ -87,8 +92,15 @@ ROBUSTNESS_ATTACK_KEY: str = "analysis-robustness-attack"
 ROBUSTNESS_ALL_TITLE: str = f"{report_mgr.TITLE_ROBUSTNESS_PREFIX} ataki"
 VIEW_COMPARE: str = "Porównanie algorytmów"
 VIEW_PARAMETER: str = "Wpływ parametru"
+VIEW_SIGNATURE: str = "Weryfikacja podpisu"
 CHART_VIEWS: tuple[str, ...] = (VIEW_COMPARE, VIEW_PARAMETER)
+SIGNATURE_CHART_VIEWS: tuple[str, ...] = (*CHART_VIEWS, VIEW_SIGNATURE)
 VIEW_DESCRIPTIONS: Mapping[str, str] = {
+    VIEW_SIGNATURE: (
+        "Podpis tekstowy SHA3 po głosowaniu większościowym kopii: macierz podpisów potwierdzonych i odczytów dokładnych, "
+        "zysk z głosowania względem teorii, rozkład odległości Hamminga, weryfikacja w funkcji parametru ataku "
+        "i fałszywa weryfikacja na obrazach nieznakowanych."
+    ),
     VIEW_COMPARE: (
         "Algorytmy obok siebie: niewidoczność, odporność znakowania na wybrany atak (BER i NCC), odporność a degradacja obrazu po ataku, "
         "kompromis niewidoczność–odporność, macierz średniego BER, znaki odzyskane i koszt obliczeniowy."
@@ -98,7 +110,10 @@ VIEW_DESCRIPTIONS: Mapping[str, str] = {
         "(z liniami referencyjnymi), degradacja obrazu po ataku (WAVES) i kompromis z frontierą Pareto."
     ),
 }
-VIEW_HELP: str = "Porównanie algorytmów – kafelki porównujące algorytmy; Wpływ parametru – przebiegi parametru ataku i algorytmu."
+VIEW_HELP: str = (
+    "Porównanie algorytmów – kafelki porównujące algorytmy; Wpływ parametru – przebiegi parametru ataku i algorytmu; "
+    "Weryfikacja podpisu (wyłącznie sesja z ładunkiem podpisu tekstowego) – kafelki weryfikacji podpisu z signature_results.csv."
+)
 UNCERTAINTY_HELP: str = (
     "Miara niepewności dla wąsów i pasm na wykresach: 95% przedział ufności (t-Studenta), "
     "rozstęp międzykwartylowy IQR [Q1–Q3] albo pełny zakres min–max; dla n = 1 wąsy są ukryte."
@@ -119,10 +134,41 @@ VIEW_SCENARIOS: Mapping[str, tuple[str, ...]] = {
         report_mgr.SCENARIO_ATTACK_PARAM,
         report_mgr.SCENARIO_PLUGIN_PARAM,
     ),
+    VIEW_SIGNATURE: (),
+}
+SIGNATURE_KPI_LABEL: str = "Podpisy potwierdzone"
+SIGNATURE_KPI_HELP: str = (
+    "Wiersze signature_results.csv obrazów podpisanych z HD ≤ τ_L (podpis potwierdzony) / wszystkie wiersze podpisane."
+)
+SIGNATURE_TILE_PREFIX: str = "analysis-signature"
+SIGNATURE_AXIS_SHARE: str = "Udział obrazów"
+SIGNATURE_AXIS_RAW_BER: str = "BER kanału przed głosowaniem"
+SIGNATURE_AXIS_SIGNATURE_BER: str = "BER podpisu po głosowaniu (HD / L)"
+SIGNATURE_AXIS_FALSE: str = "Udział fałszywych potwierdzeń (HD ≤ τ_L)"
+SIGNATURE_DIAGONAL_LABEL: str = "bez głosowania (y = x)"
+SIGNATURE_THEORY_DASHES: tuple[str, ...] = ("solid", "dash", "dot", "dashdot")
+SIGNATURE_HISTOGRAM_OPACITY: float = 0.55
+SIGNATURE_SHARE_RANGE: tuple[float, float] = (-0.03, 1.05)
+SIGNATURE_GAIN_RANGE: tuple[float, float] = (-0.01, metrics.RANDOM_GUESS_BER + 0.05)
+SIGNATURE_NOTES: Mapping[str, str] = {
+    report_mgr.SCENARIO_SIGNATURE_MATRIX: "Komórka: udział k/n obrazów; skala barw 0–1 z okna „Styl” (wyżej – lepiej).",
+    report_mgr.SCENARIO_SIGNATURE_GAIN: (
+        "Punkty: średnie grup z 95% CI po obrazach na obu osiach; krzywa: teoria P_rep(p, r) Darbona i in. (2001) dla "
+        "kanału z błędami niezależnymi. Odchylenie od krzywej (ataki geometryczne, cropping) wynika z błędów skorelowanych."
+    ),
+    report_mgr.SCENARIO_SIGNATURE_HAMMING: (
+        "Histogram udziału obrazów w grupie; obrazy nieznakowane powinny układać się wokół L/2 zgodnie z Bin(L, 1/2)."
+    ),
+    report_mgr.SCENARIO_SIGNATURE_PARAM: "Dokładne łamane punkt-do-punktu w kolejności parametru; wąsy: 95% CI Wilsona udziału.",
+    report_mgr.SCENARIO_SIGNATURE_FALSE: (
+        "Wąsy: 95% CI Wilsona udziału fałszywych potwierdzeń; linia przerywana: teoretyczne P_fa(τ_L) odczytu losowego."
+    ),
 }
 SWEEP_SCENARIOS: frozenset[str] = frozenset({report_mgr.SCENARIO_ATTACK_PARAM, report_mgr.SCENARIO_PLUGIN_PARAM})
-MARK_GRID_COLUMNS: int = 10
+MARK_GRID_COLUMNS: int = 6
+MARK_GRID_SIZE: int = 128
 MARK_DIALOG_SIZE: int = 384
+ZERO_WIDTH_SPACE: str = "​"
 
 VARIANT_SYMBOLS: tuple[str, ...] = report_mgr.PLOTLY_SERIES_MARKERS
 ATTACK_SYMBOLS: tuple[str, ...] = (
@@ -159,10 +205,19 @@ POINT_BORDER_COLOR: str = "#0F172A"
 REFERENCE_BORDER_COLOR: str = "#F8FAFC"
 PARETO_COLOR: str = "#22D3EE"
 BER_INVERSION_BORDER_COLOR: str = "#22D3EE"
-BER_MATRIX_ROW_HEIGHT: int = 26
+BER_MATRIX_ROW_HEIGHT: int = 42
 BER_MATRIX_PADDING: int = 120
+BER_MATRIX_MIN_PLOT_HEIGHT: int = 168
+BER_MATRIX_TICK_ANGLE: int = -35
+BER_MATRIX_TICK_CHAR_PX: float = 7.0
+BER_MATRIX_TICK_LINE_PX: int = 16
+BER_MATRIX_X_TITLE_PX: int = 40
 BER_MATRIX_SCROLL_ROWS: int = 18
 BER_MATRIX_VIEWPORT_HEIGHT: int = 580
+BER_COLORBAR_TITLE: str = "Średni BER"
+BER_COLORBAR_TICKS: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
+TPR_COLORBAR_TICKS: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+COLORBAR_THICKNESS: int = 14
 MARKS_PAGE_KEY_PREFIX: str = "analysis-marks-page"
 COMPARISON_DODGE_OFFSET: float = 0.14
 COMPARISON_SYMBOLS: tuple[str, str] = ("circle", "diamond")
@@ -174,10 +229,6 @@ TIMING_SCALE_LINEAR: str = "Liniowa"
 TIMING_SCALE_LOG: str = "Logarytmiczna (log10)"
 TIMING_SCALES: tuple[str, ...] = (TIMING_SCALE_LINEAR, TIMING_SCALE_LOG)
 SINGLE_IMAGE_NOTE: str = "n = 1 – dla pojedynczego obrazu przedział niepewności nie jest określony (wąsy ukryte)."
-DENSE_WHISKER_CAPTION: str = (
-    "Dla dużej liczby serii gęste wąsy ukryto na wykresie dla czytelności – pełne przedziały niepewności "
-    "są dostępne w dymku po najechaniu kursorem oraz w „Tabeli scenariusza”."
-)
 TRADEOFF_RIBBON_NOTE: str = (
     "Pasmo wokół łamanej obejmuje wyłącznie niepewność BER (oś Y); niepewność PSNR (oś X) punktów łamanej "
     "jest w dymku i w „Tabeli scenariusza”, a wąsy na obu osiach mają tylko serie jednopunktowe."
@@ -295,8 +346,11 @@ def render() -> None:
 
     results = ui.session_results(session)
     has_fpr = storage_mgr.fpr_results_path(session).is_file()
+    signature_results = ui.session_signature_results(session)
     if results is None and has_fpr:
         _render_fpr(session, None)
+        if not signature_results.empty:
+            _render_signature_view(session, None, None)
     elif results is None:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-empty"):
             st.info(
@@ -305,11 +359,11 @@ def render() -> None:
             )
             ui.stage_links([ui.StageLink(LAB_PAGE, "Przejdź do zakładki Lab", LAB_PLAN_QUERY, "Otwiera konfigurację analizy.")])
     else:
-        _render_kpis(results)
-        selection = _render_scenarios(session, results, has_fpr)
+        _render_kpis(results, signature_results)
+        selection = _render_scenarios(session, results, has_fpr, not signature_results.empty)
         if has_fpr and selection.view == VIEW_COMPARE and selection.series:
             _render_fpr(session, selection.series)
-        _render_summary(session, results)
+        _render_summary(session, results, signature_results)
 
     with actions:
         export_clicked = st.button(
@@ -670,32 +724,53 @@ def _comparison_dataframe(table: pd.DataFrame, measures: Sequence[str], alt: str
     st.dataframe(report_mgr.with_plugin_names(text), hide_index=True, alt=alt)
 
 
-def _render_kpis(results: pd.DataFrame) -> None:
-    passed_rows = int(results[ui.PASSED_COLUMN].map(ui.yes_no).eq(ui.YES).sum())
-    counts = (
-        (f"Wiersze {storage_mgr.RESULTS_NAME}", len(results)),
-        ("Obrazy", results["image"].nunique()),
-        ("Wtyczki", results[ui.PLUGIN_COLUMN].nunique()),
-        (f"Wiersze {ui.PASSED_COLUMN} = {ui.YES}", passed_rows),
+def _render_kpis(results: pd.DataFrame, signature_results: pd.DataFrame) -> None:
+    """Rząd 4 kart: wiersze, obrazy, wtyczki oraz ``passed = tak`` albo – w sesji podpisu – podpisy potwierdzone."""
+    marked = signature_results[signature_results["marked"].map(storage_mgr.as_bool)] if not signature_results.empty else signature_results
+    if marked.empty:
+        passed_rows = int(results[ui.PASSED_COLUMN].map(ui.yes_no).eq(ui.YES).sum())
+        last: tuple[str, int | str, str | None] = (f"Wiersze {ui.PASSED_COLUMN} = {ui.YES}", passed_rows, None)
+    else:
+        verified = int(marked["verified"].map(storage_mgr.as_bool).sum())
+        last = (SIGNATURE_KPI_LABEL, f"{verified} / {len(marked)}", SIGNATURE_KPI_HELP)
+    counts: tuple[tuple[str, int | str, str | None], ...] = (
+        (f"Wiersze {storage_mgr.RESULTS_NAME}", len(results), None),
+        ("Obrazy", results["image"].nunique(), None),
+        ("Wtyczki", results[ui.PLUGIN_COLUMN].nunique(), None),
+        last,
     )
-    for column, (label, value) in zip(st.columns(len(counts)), counts, strict=True):
-        column.metric(label, value, border=True)
+    for column, (label, value, help_text) in zip(st.columns(len(counts)), counts, strict=True):
+        column.metric(label, value, border=True, help=help_text)
 
 
-def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str]) -> ChartSelection:
-    """Kafelek „Konfiguracja wykresów”: widok, metryka, niepewność, filtry i obraz znaków."""
+def _render_chart_configuration(
+    results: pd.DataFrame, labels: Mapping[report_mgr.SeriesKey, str], signature: bool = False
+) -> ChartSelection:
+    """Kafelek „Konfiguracja wykresów”: widok, metryka, niepewność, filtry i obraz znaków.
+
+    ``signature`` – sesja z ``signature_results.csv``: trzecia opcja „Weryfikacja podpisu” (domyślna), bez listy
+    „Obraz macierzy znaków” (sesja podpisu nie ma kafelka znaków odzyskanych).
+    """
     series_options = report_mgr.series_keys(results)
     attack_options = report_mgr.attack_names(results)
     images = sorted(results["image"].unique())
+    views = SIGNATURE_CHART_VIEWS if signature else CHART_VIEWS
+    default_view = VIEW_SIGNATURE if signature else VIEW_COMPARE
     with ui.tile(ui.TILE_NEUTRAL, "analysis-chart-configuration"):
         st.subheader("Konfiguracja wykresów")
         view_column, metric_column, uncertainty_column = st.columns(3)
         with view_column:
             view = (
                 st.segmented_control(
-                    "Widok", CHART_VIEWS, default=VIEW_COMPARE, required=True, key=CHART_VIEW_KEY, help=VIEW_HELP
+                    "Widok",
+                    views,
+                    default=default_view,
+                    required=True,
+                    key=ui.options_key(CHART_VIEW_KEY, views),
+                    help=VIEW_HELP,
+                    wrap=True,
                 )
-                or VIEW_COMPARE
+                or default_view
             )
             st.caption(VIEW_DESCRIPTIONS[view])
         with metric_column:
@@ -727,7 +802,7 @@ def _render_chart_configuration(results: pd.DataFrame, labels: Mapping[report_mg
                 )
                 or report_mgr.DEFAULT_UNCERTAINTY_MODE
             )
-        multi_image = len(images) > 1
+        multi_image = len(images) > 1 and not signature
         series_column, attack_column, *image_column = st.columns(3 if multi_image else 2)
         with series_column:
             series = st.multiselect(
@@ -765,13 +840,19 @@ def _mark_image_control(images: Sequence[str]) -> str:
     )
 
 
-def _render_scenarios(session: Path, results: pd.DataFrame, has_fpr: bool) -> ChartSelection:
-    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności ``report_mgr.detect_scenarios``."""
+def _render_scenarios(session: Path, results: pd.DataFrame, has_fpr: bool, signature: bool = False) -> ChartSelection:
+    """„Konfiguracja wykresów” i kafelek każdego scenariusza wybranego widoku w kolejności ``report_mgr.detect_scenarios``.
+
+    Widok „Weryfikacja podpisu” pokazuje kafelki ``report_mgr.detect_signature_scenarios`` z ``signature_results.csv``.
+    """
     labels = report_mgr.series_labels(results)
-    selection = _render_chart_configuration(results, labels)
+    selection = _render_chart_configuration(results, labels, signature)
     if not selection.series:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-no-series"):
             st.info("Brak wybranych algorytmów – zaznacz co najmniej jeden w „Konfiguracji wykresów” (pole „Algorytmy”).")
+        return selection
+    if selection.view == VIEW_SIGNATURE:
+        _render_signature_view(session, selection.series, selection.attacks)
         return selection
     filtered_results = report_mgr.select_results(results, selection.series, selection.attacks)
     fpr_tables = _session_fpr_tables(session, selection.series) if has_fpr else None
@@ -1587,9 +1668,7 @@ def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, contex
         st.caption(
             f"Dokładne łamane punkt-do-punktu w kolejności parametru; pasmo niepewności: {report_mgr.UNCERTAINTY_MODES[context.uncertainty]}."
         )
-    elif dense_hidden:
-        st.caption(DENSE_WHISKER_CAPTION)
-    elif not single_variant:
+    elif not (single_variant or dense_hidden):
         st.caption(
             f"Wykres punktowy z przedziałem ({report_mgr.UNCERTAINTY_MODES[context.uncertainty]}, bez linii łączących kategorie); "
             "przebieg ciągły w funkcji parametru dostępny w widoku „Wpływ parametru”."
@@ -1793,12 +1872,11 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
         attack: ATTACK_SYMBOLS[index % len(ATTACK_SYMBOLS)] for index, attack in enumerate(report_mgr.attack_names(work_frame))
     }
     columns = st.columns(len(groups)) if len(groups) > 1 else [st.container()]
-    whiskers_hidden = False
     for index, (column, (group_title, group_frame)) in enumerate(zip(columns, groups, strict=True)):
         with column:
             if len(groups) > 1:
                 st.caption(f"**{group_title}**")
-            figure, hidden = _degradation_series_figure(
+            figure = _degradation_series_figure(
                 group_frame,
                 x_metric,
                 y_metric,
@@ -1806,7 +1884,6 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
                 symbols,
                 uncertainty=context.uncertainty,
             )
-            whiskers_hidden = whiskers_hidden or hidden
             attacked_only = report_mgr.ATTACKED_BER_THRESHOLDS if y_metric == BER_METRIC else ()
             _show_chart(
                 figure,
@@ -1828,8 +1905,6 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
 
     if _all_single_image(work_frame):
         st.caption(SINGLE_IMAGE_NOTE)
-    elif whiskers_hidden and y_metric != report_mgr.TPR_AT_FPR_METRIC:
-        st.caption(DENSE_WHISKER_CAPTION)
     note = report_mgr.geometric_note(work_frame["attack"])
     if note:
         st.caption(note)
@@ -1842,8 +1917,12 @@ def _degradation_series_figure(
     colors: Mapping[str, str],
     symbols: Mapping[str, str],
     uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
-) -> tuple[go.Figure, bool]:
-    """Panel degradacji WAVES: łamane punkt-do-punktu wyłącznie w kolejności parametru siły ataku (bez LOESS)."""
+) -> go.Figure:
+    """Panel degradacji WAVES: łamane punkt-do-punktu wyłącznie w kolejności parametru siły ataku (bez LOESS).
+
+    Legenda algorytmów stoi poziomo nad obszarem danych, a klucz znaczników ataków (``ATTACK_MARKER_LEGEND``)
+    pionowo po prawej stronie, więc żadna z nich nie dzieli miejsca z tytułem osi X; klucz nie przełącza śladów.
+    """
     x_column = f"{x_metric}{report_mgr.MEAN_SUFFIX}"
     y_column = f"{y_metric}{report_mgr.MEAN_SUFFIX}"
     figure = go.Figure()
@@ -1912,13 +1991,32 @@ def _degradation_series_figure(
                 mode="markers",
                 marker={"symbol": symbols[attack], "color": _chart_theme().legend_marker, "size": 10},
                 name=attack,
-                legendgroup=ATTACK_LEGEND_TITLE,
+                legend=ATTACK_MARKER_LEGEND,
             )
         )
     figure.update_layout(
-        legend={"orientation": "h", "yanchor": "top", "y": -0.24, "xanchor": "left", "x": 0.0}
+        {
+            "legend": {
+                "orientation": "h",
+                "yanchor": "bottom",
+                "y": 1.02,
+                "xanchor": "left",
+                "x": 0.0,
+                "title": {"text": f"{SERIES_AXIS_TITLE}: "},
+            },
+            ATTACK_MARKER_LEGEND: {
+                "orientation": "v",
+                "yanchor": "top",
+                "y": 1.0,
+                "xanchor": "left",
+                "x": 1.02,
+                "title": {"text": ATTACK_LEGEND_TITLE},
+                "itemclick": False,
+                "itemdoubleclick": False,
+            },
+        }
     )
-    return figure, not show_whiskers
+    return figure
 
 
 def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
@@ -2304,7 +2402,7 @@ def _sweep_caption(frame: pd.DataFrame, uncertainty: str, dense_hidden: bool) ->
     if _all_single_image(frame):
         st.caption(f"Dokładne łamane punkt-do-punktu w kolejności parametru. {SINGLE_IMAGE_NOTE}")
     elif dense_hidden:
-        st.caption(f"Dokładne łamane punkt-do-punktu w kolejności parametru. {DENSE_WHISKER_CAPTION}")
+        st.caption("Dokładne łamane punkt-do-punktu w kolejności parametru.")
     else:
         st.caption(
             f"Dokładne łamane punkt-do-punktu w kolejności parametru; niepewność: {report_mgr.UNCERTAINTY_MODES[uncertainty]}."
@@ -2548,10 +2646,111 @@ def _add_plugin_param_robustness_refs(
         )
 
 
+class MatrixFigure(NamedTuple):
+    """Mapa ciepła algorytm × atak z wysokością liczoną z liczby wierszy i długości etykiet osi X."""
+
+    figure: go.Figure
+    height: int
+    n_series: int
+    n_attacks: int
+    has_inversion: bool
+    has_missing: bool
+
+
+def _short_attack_label(attack: str, attack_params: str) -> str:
+    """Krótka etykieta prezentacyjna wariantu ataku (oś map ciepła, siatka znaków odzyskanych).
+
+    Pomija ``seed``, ``oracle_resync=False`` (``True`` zostaje) i nieaktywne pola ``cropping``: ``x``, ``y``,
+    ``width``, ``height`` w wariancie ``fraction`` albo ``fraction`` w wariancie obszaru. Krok bez pozostałych
+    parametrów to sama nazwa ataku, a kroki kaskady łączy `` + ``.
+    """
+    cascade = report_mgr.row_cascade({"attack": attack, "attack_params": attack_params})
+    if not cascade:
+        return metrics.NO_ATTACK
+    return ui.CASCADE_DISPLAY_SEPARATOR.join(_short_step_label(name, params) for name, params in cascade)
+
+
+def _short_step_label(name: str, params: Mapping[str, Any]) -> str:
+    shown = {param: value for param, value in params.items() if _is_presented_attack_param(name, params, param, value)}
+    return f"{name}({ui.format_params(shown)})" if shown else name
+
+
+def _is_presented_attack_param(name: str, params: Mapping[str, Any], param: str, value: Any) -> bool:
+    if param == ui.SEED_PARAM or (param == ui.CROP_RESYNC_PARAM and not value):
+        return False
+    if name != ui.CROP_ATTACK:
+        return True
+    region = int(params.get("width", 0)) > 0 and int(params.get("height", 0)) > 0
+    return param != ui.CROP_FRACTION_PARAM if region else param not in ui.REGION_FIELDS
+
+
+def _attack_axis_labels(frame: pd.DataFrame, label_column: str = ATTACK_COLUMN) -> dict[str, str]:
+    """Pełna etykieta wariantu ataku (``label_column``) → etykieta skrócona ``_short_attack_label``.
+
+    Warianty różniące się wyłącznie pominiętym parametrem (np. ``seed``) zachowują pełne etykiety,
+    bo wspólny skrót scaliłby ich kolumny mapy ciepła.
+    """
+    variants = frame.drop_duplicates(label_column)
+    short = {
+        str(full): _short_attack_label(str(attack), str(params))
+        for full, attack, params in zip(variants[label_column], variants["attack"], variants["attack_params"])
+    }
+    shared = {label for label, count in Counter(short.values()).items() if count > 1}
+    return {full: full if label in shared else label for full, label in short.items()}
+
+
+def _matrix_height(n_rows: int, tick_labels: Sequence[str]) -> int:
+    """Wysokość mapy ciepła [px]: wiersze ``BER_MATRIX_ROW_HEIGHT`` + górny margines + rezerwa na etykiety osi X.
+
+    Obszar wierszy ma co najmniej ``BER_MATRIX_MIN_PLOT_HEIGHT``, aby podziałki paska skali się nie nakładały.
+    """
+    rows_height = max(BER_MATRIX_ROW_HEIGHT * n_rows, BER_MATRIX_MIN_PLOT_HEIGHT)
+    return rows_height + CHART_MARGIN["t"] + _tick_label_reserve(tick_labels)
+
+
+def _tick_label_reserve(tick_labels: Sequence[str]) -> int:
+    """Pionowy zasięg etykiet osi X obróconych o ``BER_MATRIX_TICK_ANGLE`` razem z tytułem osi [px]."""
+    longest = max((len(label) for label in tick_labels), default=0)
+    angle = math.radians(abs(BER_MATRIX_TICK_ANGLE))
+    rotated = longest * BER_MATRIX_TICK_CHAR_PX * math.sin(angle) + BER_MATRIX_TICK_LINE_PX * math.cos(angle)
+    return math.ceil(rotated) + BER_MATRIX_X_TITLE_PX
+
+
+def _matrix_colorbar(title: str, ticks: Sequence[float]) -> dict[str, Any]:
+    """Pasek skali mapy ciepła: krótki tytuł z boku paska i stałe podziałki, które się nie nakładają."""
+    return {
+        "title": {"text": title, "side": "right"},
+        "tickmode": "array",
+        "tickvals": list(ticks),
+        "ticktext": [f"{tick:.1f}" for tick in ticks],
+        "thickness": COLORBAR_THICKNESS,
+        "outlinewidth": 0,
+    }
+
+
+def _matrix_axes(figure: go.Figure, series: Sequence[str], tick_labels: Sequence[str]) -> None:
+    """Osie mapy ciepła: skrócone warianty ataku pod stałym kątem ``BER_MATRIX_TICK_ANGLE`` i warianty wtyczek."""
+    figure.update_xaxes(
+        tickmode="array",
+        tickvals=list(range(len(tick_labels))),
+        ticktext=list(tick_labels),
+        tickangle=BER_MATRIX_TICK_ANGLE,
+        automargin=True,
+    )
+    figure.update_yaxes(
+        tickmode="array",
+        tickvals=list(range(len(series))),
+        ticktext=list(series),
+        autorange="reversed",
+        dtick=1,
+        automargin=True,
+    )
+
+
 def _ber_matrix_figure(
     frame: pd.DataFrame,
     colorscale: str = report_mgr.DEFAULT_HEATMAP_COLORSCALE,
-) -> tuple[go.Figure, int, int, bool]:
+) -> MatrixFigure:
     """Mapa ciepła średniego BER w wybranej percepcyjnej skali z automatycznym kontrastem tekstu i wyróżnieniem ``BER > 0.5``."""
     resolved_scale = report_mgr.resolve_heatmap_colorscale(colorscale)
     series = list(dict.fromkeys(frame[SERIES_COLUMN]))
@@ -2611,7 +2810,7 @@ def _ber_matrix_figure(
             y=list(range(len(series))),
             zmin=0.0,
             zmax=metrics.RANDOM_GUESS_BER,
-            colorscale=resolved_scale,
+            colorscale=_plotly_colorscale(resolved_scale),
             customdata=np.dstack(
                 [
                     np.broadcast_to(np.array(attacks, dtype=object)[None, :], z_values.shape),
@@ -2626,62 +2825,70 @@ def _ber_matrix_figure(
                 f"<br>{PASSED_SHARE_TITLE}: %{{customdata[2]:.{PASSED_SHARE_DECIMALS}f}}"
                 f"<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[3]:.0f}}<extra></extra>"
             ),
-            colorbar={"title": {"text": f"Średni BER (0 – {metrics.RANDOM_GUESS_BER}; > 0.5: inwersja)"}},
+            colorbar=_matrix_colorbar(BER_COLORBAR_TITLE, BER_COLORBAR_TICKS),
             hoverongaps=False,
         )
     )
-    _add_missing_cells(figure, z_values, series, attacks)
-    figure.update_xaxes(tickmode="array", tickvals=list(range(len(attacks))), ticktext=attacks, automargin=True)
-    figure.update_yaxes(
-        tickmode="array",
-        tickvals=list(range(len(series))),
-        ticktext=series,
-        autorange="reversed",
-        dtick=1,
-        automargin=True,
-    )
+    has_missing = _add_missing_cells(figure, z_values, series, attacks)
+    short_labels = _attack_axis_labels(frame)
+    tick_labels = [short_labels[attack] for attack in attacks]
+    _matrix_axes(figure, series, tick_labels)
     figure.update_layout(annotations=annotations, shapes=shapes)
-    return figure, len(series), len(attacks), has_inversion
+    return MatrixFigure(
+        figure, _matrix_height(len(series), tick_labels), len(series), len(attacks), has_inversion, has_missing
+    )
 
 
 def _ber_matrix_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
     """Mapa ciepła średniego BER w percepcyjnej skali z okna „Styl” (przewijana dla > 18 wariantów)."""
-    figure, n_series, n_attacks, has_inversion = _ber_matrix_figure(frame, context.heatmap_colorscale)
-    matrix_height = max(CHART_HEIGHT, BER_MATRIX_ROW_HEIGHT * n_series + BER_MATRIX_PADDING)
-    if n_series > BER_MATRIX_SCROLL_ROWS:
+    matrix = _ber_matrix_figure(frame, context.heatmap_colorscale)
+    alt = (
+        f"Mapa ciepła średniego BER ({context.heatmap_colorscale}) dla {matrix.n_series} wariantów "
+        f"i {matrix.n_attacks} ataków"
+    )
+    if matrix.n_series > BER_MATRIX_SCROLL_ROWS:
         st.caption(
-            f"Macierz obejmuje {n_series} wariantów algorytmów × {n_attacks} wariantów ataku – przewiń okno poniżej, "
-            "aby obejrzeć wszystkie wiersze."
+            f"Macierz obejmuje {matrix.n_series} wariantów algorytmów × {matrix.n_attacks} wariantów ataku – "
+            "przewiń okno poniżej, aby obejrzeć wszystkie wiersze."
         )
         with st.container(height=BER_MATRIX_VIEWPORT_HEIGHT, border=False):
-            _show_chart(
-                figure,
-                ATTACK_AXIS_TITLE,
-                None,
-                context.key,
-                y_title=SERIES_AXIS_TITLE,
-                height=matrix_height,
-                alt=f"Mapa ciepła średniego BER ({context.heatmap_colorscale}) dla {n_series} wariantów i {n_attacks} ataków",
-            )
+            _show_matrix(matrix, context.key, alt)
     else:
-        _show_chart(
-            figure,
-            ATTACK_AXIS_TITLE,
-            None,
-            context.key,
-            y_title=SERIES_AXIS_TITLE,
-            height=matrix_height,
-            alt=f"Mapa ciepła średniego BER ({context.heatmap_colorscale}) dla {n_series} wariantów i {n_attacks} ataków",
-        )
-    caption = f"Skala barw: `{context.heatmap_colorscale}` (zmiana w oknie „Styl” obok „Pomocy”)."
-    if has_inversion:
-        caption += (
-            " Komórki z gwiazdką `*` i cyjanowym obramowaniem oznaczają **inwersję bitów (`BER > 0.5`)** – "
-            "wartość nie jest zrównywana z odczytem losowym `0.50`."
-        )
-    if any(trace.name == MISSING_CELL_TRACE for trace in figure.data):
-        caption += f" {MISSING_CELL_NOTE}"
-    st.caption(caption)
+        _show_matrix(matrix, context.key, alt)
+    st.caption(" ".join(_ber_matrix_notes(matrix, context.heatmap_colorscale)))
+
+
+def _show_matrix(matrix: MatrixFigure, key: str, alt: str) -> None:
+    _show_chart(
+        matrix.figure, ATTACK_AXIS_TITLE, None, key, y_title=SERIES_AXIS_TITLE, height=matrix.height, alt=alt
+    )
+
+
+def _ber_matrix_notes(matrix: MatrixFigure, colorscale: str) -> list[str]:
+    """Podpis macierzy BER: skala barw z zakresem i inwersją ``BER > 0.5`` oraz komórki „—”."""
+    notes = [
+        f"Skala barw `{colorscale}` (zmiana w oknie „Styl” obok „Pomocy”) obejmuje średni BER od 0 do "
+        f"{metrics.RANDOM_GUESS_BER} (odczyt losowy); wartość powyżej {metrics.RANDOM_GUESS_BER} to inwersja bitów, "
+        "oznaczana gwiazdką `*` i cyjanowym obramowaniem komórki, bez zrównywania z `0.50`."
+    ]
+    if matrix.has_inversion:
+        notes.append("Macierz zawiera komórki z **inwersją bitów (`BER > 0.5`)**.")
+    if matrix.has_missing:
+        notes.append(MISSING_CELL_NOTE)
+    return notes
+
+
+def _plotly_colorscale(name: str) -> list[list[float | str]]:
+    """Skala barw map ciepła jako lista ``[pozycja, "rgb(…)"]`` zamiast nazwy.
+
+    Frontend Streamlit zamienia w JSON wykresu napisy ``#000001`` … ``#000010`` (kolory zastępcze motywu) na barwy
+    kategorii, a pierwszy kolor skali ``inferno`` to ``#000004``: komórka o wartości 0 stawała się czerwona (tło
+    ciemne) albo fioletowa (jasne). Zapis ``rgb(…)`` nie jest podmieniany.
+    """
+    return [
+        [float(position), f"rgb{plotly.colors.hex_to_rgb(color)}" if color.startswith("#") else color]
+        for position, color in plotly.colors.get_colorscale(name)
+    ]
 
 
 def _matrix(frame: pd.DataFrame, values: str, rows: Sequence[str], columns: Sequence[str]) -> pd.DataFrame:
@@ -2726,14 +2933,18 @@ def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: Ch
     selected_series = _select_marks_series(rows, all_series, context.key)
     visible = rows[rows[SERIES_COLUMN].isin(selected_series)]
     grid_columns = _mark_grid_columns(visible)
+    short_labels = _attack_axis_labels(rows)
     manifest = storage_mgr.read_manifest(context.session)
-    _reference_mark_row(manifest, image, grid_columns, context.key)
+    _reference_mark_tile(manifest, image, context.key)
     for series_index, (series, points) in enumerate(visible.groupby(SERIES_COLUMN, sort=False)):
+        if series_index:
+            st.divider()
         series_label = str(series)
         ui.badge_row([(series_label, "blue")])
         records = points.sort_values("attack", key=report_mgr.attack_rank, kind="stable").to_dict("records")
-        for start in range(0, len(records), grid_columns):
-            for offset, (column, row) in enumerate(zip(st.columns(grid_columns), records[start : start + grid_columns])):
+        start = 0
+        for length in _mark_row_lengths(len(records), grid_columns):
+            for offset, (column, row) in enumerate(zip(st.columns(grid_columns), records[start : start + length])):
                 with column:
                     _recovered_mark_cell(
                         context.session,
@@ -2741,8 +2952,10 @@ def _marks_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: Ch
                         image,
                         series_label,
                         row,
+                        short_labels[str(row[ATTACK_COLUMN])],
                         f"{context.key}-mark-{series_index}-{start + offset}",
                     )
+            start += length
 
 
 def _select_marks_series(rows: pd.DataFrame, all_series: Sequence[str], key_prefix: str) -> list[str]:
@@ -2770,29 +2983,54 @@ def _select_marks_series(rows: pd.DataFrame, all_series: Sequence[str], key_pref
 
 
 def _mark_grid_columns(rows: pd.DataFrame) -> int:
-    """Liczba kolumn siatki znaków: najwięcej wariantów ataku jednego algorytmu, najwyżej ``MARK_GRID_COLUMNS``."""
+    """Liczba kolumn siatki znaków: wiersze po najwyżej ``MARK_GRID_COLUMNS`` komórek o wyrównanej długości.
+
+    Dla ``N`` wariantów ataku (najwięcej u jednego algorytmu) siatka ma ``ceil(N / MARK_GRID_COLUMNS)`` wierszy
+    i ``ceil(N / wiersze)`` kolumn, np. 11 wariantów → 6 + 5 zamiast 10 + 1.
+    """
     variants = rows.groupby(SERIES_COLUMN, sort=False).size()
-    return min(MARK_GRID_COLUMNS, max(1, int(variants.max()) if not variants.empty else 1))
+    count = max(1, int(variants.max()) if not variants.empty else 1)
+    return math.ceil(count / math.ceil(count / MARK_GRID_COLUMNS))
 
 
-def _reference_mark_row(manifest: Mapping[str, Any], image: str, grid_columns: int, key_prefix: str) -> None:
-    """Znak wzorcowy obrazu w rozmiarze rzeczywistym z przyciskiem powiększenia w oknie dialogowym."""
-    with st.columns(grid_columns)[0]:
+def _mark_row_lengths(count: int, columns: int) -> list[int]:
+    """Długości wierszy siatki ``count`` znaków jednego algorytmu, każdy najwyżej ``columns`` komórek.
+
+    Najmniejsza liczba wierszy, a długości różnią się najwyżej o 1 (np. 31 znaków w 6 kolumnach → 6 + 5 × 5
+    zamiast 5 × 6 + 1).
+    """
+    if count <= 0:
+        return []
+    rows = math.ceil(count / columns)
+    base, extra = divmod(count, rows)
+    return [base + 1] * extra + [base] * (rows - extra)
+
+
+def _reference_mark_tile(manifest: Mapping[str, Any], image: str, key_prefix: str) -> None:
+    """Kafelek nagłówkowy siatki: znak wzorcowy ``MARK_GRID_SIZE`` px z metadanymi obok i podglądem w oknie dialogowym."""
+    with ui.tile(ui.TILE_REFERENCE, f"{key_prefix}-reference-mark"):
         try:
-            mark, source = ui.reference_mark(manifest, image, size=None)
+            actual, source = ui.reference_mark(manifest, image, size=None)
+            mark, _ = ui.reference_mark(manifest, image, size=MARK_GRID_SIZE)
         except (OSError, ValueError, KeyError):
             st.caption(f"{ui.ROLE_REFERENCE_MARK}: brak pliku logo")
             return
-        height, width = mark.shape[:2]
-        st.image(mark, width="content", alt=f"Znak wzorcowy ({height}×{width} px)")
-        if st.button(
-            ui.ROLE_REFERENCE_MARK,
-            key=f"{key_prefix}-ref-mark",
-            type="tertiary",
-            wrap=True,
-            help=f"Powiększ w oknie dialogowym ({height}×{width} px) · {source}",
-        ):
-            _open_reference_mark_dialog(manifest, image, source, (height, width))
+        height, width = actual.shape[:2]
+        with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+            st.image(mark, width="content", alt=f"Znak wzorcowy ({height}×{width} px)")
+            with st.container():
+                if st.button(
+                    ui.ROLE_REFERENCE_MARK,
+                    key=f"{key_prefix}-ref-mark",
+                    type="tertiary",
+                    help=f"Powiększ w oknie dialogowym ({height}×{width} px) · {source}",
+                ):
+                    _open_reference_mark_dialog(manifest, image, source, (height, width))
+                st.caption(f"Obraz `{image}` · profil {manifest['profile']} · źródło `{source}`")
+                st.caption(
+                    f"Rozmiar rzeczywisty `{height}×{width} px`; w siatce powiększenie ×{mark.shape[0] // height} "
+                    f"do `{mark.shape[0]}×{mark.shape[1]} px` bez interpolacji."
+                )
 
 
 def _recovered_mark_cell(
@@ -2801,25 +3039,49 @@ def _recovered_mark_cell(
     image: str,
     series_label: str,
     row: Mapping[str, Any],
+    short_label: str,
     button_key: str,
 ) -> None:
+    """Karta znaku odzyskanego: miniatura ``MARK_GRID_SIZE`` px, skrócony wariant ataku (przycisk okna) i linia BER."""
     path = report_mgr.recovered_mark_path(session, row)
-    caption = f"{row[ATTACK_COLUMN]} · BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
-    if path.is_file():
-        mark = ui.session_logo(path, size=None)
-        height, width = mark.shape[:2]
-        st.image(mark, width="content", alt=f"Znak odzyskany po ataku {row[ATTACK_COLUMN]} ({height}×{width} px)")
-        if st.button(
-            caption,
-            key=button_key,
-            type="tertiary",
-            wrap=True,
-            help=f"Powiększ w oknie dialogowym ({height}×{width} px) · {ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}",
-        ):
-            _open_recovered_mark_dialog(manifest, image, path, series_label, row, (height, width))
-    else:
-        st.caption("Brak obrazu")
-        st.caption(caption, help=f"{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}")
+    attack = str(row[ATTACK_COLUMN])
+    ber_line = f"BER {ui.format_metric(BER_METRIC, row[BER_METRIC])}"
+    with st.container(border=True, horizontal_alignment="center", height="stretch", gap="xsmall"):
+        if not path.is_file():
+            st.caption("Brak obrazu", text_alignment="center")
+            st.caption(
+                _breakable_attack_label(short_label),
+                help=f"Wariant ataku: `{attack}`\n\n{ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}",
+                text_alignment="center",
+            )
+        else:
+            height, width = ui.session_logo(path, size=None).shape[:2]
+            st.image(
+                ui.session_logo(path, size=MARK_GRID_SIZE),
+                width="content",
+                alt=f"Znak odzyskany po ataku {attack} ({height}×{width} px)",
+            )
+            if st.button(
+                _breakable_attack_label(short_label),
+                key=button_key,
+                type="tertiary",
+                width="stretch",
+                help=(
+                    f"Wariant ataku: `{attack}`\n\nPowiększ w oknie dialogowym (rozmiar rzeczywisty "
+                    f"{height}×{width} px) · {ui.ROLE_RECOVERED_MARK}: {ui.display_path(path)}"
+                ),
+            ):
+                _open_recovered_mark_dialog(manifest, image, path, series_label, row, (height, width))
+        st.space("stretch")
+        st.caption(ber_line, text_alignment="center")
+
+
+def _breakable_attack_label(label: str) -> str:
+    """Etykieta z miejscem łamania przed ``(`` (spacja zerowej szerokości): wąska karta łamie ``nazwa`` | ``(parametry)``.
+
+    Bez tego przeglądarka łamie etykietę bez spacji w środku słowa, np. ``gaussian_noise(s`` | ``igma=5.0)``.
+    """
+    return label.replace("(", f"{ZERO_WIDTH_SPACE}(")
 
 
 @st.dialog("Podgląd znaku wzorcowego", width="medium")
@@ -3198,11 +3460,12 @@ def _apply_font_scale(figure: go.Figure, scale: ui.FontScale, height: int) -> No
     """
     factor = scale.chart_scale
     base_size = CHART_FONT_SIZE * factor
+    legend_fonts = {"font": {"size": base_size}, "title": {"font": {"size": base_size}}}
     figure.update_layout(
+        {legend_name: legend_fonts for legend_name in _legend_names(figure)},
         height=round(height * (1.0 + (factor - 1.0) * CHART_HEIGHT_FONT_GROWTH)),
         margin={side: round(value * factor) for side, value in CHART_MARGIN.items()},
         font={"size": base_size},
-        legend={"font": {"size": base_size}, "title": {"font": {"size": base_size}}},
         hoverlabel={"font": {"size": round(HOVER_FONT_SIZE * scale.app_scale)}},
     )
     axis_fonts = {"tickfont": {"size": base_size}, "title": {"font": {"size": AXIS_TITLE_FONT_SIZE * factor}}}
@@ -3214,6 +3477,12 @@ def _apply_font_scale(figure: go.Figure, scale: ui.FontScale, height: int) -> No
     for annotation in figure.layout.annotations:
         if isinstance(annotation.font.size, int | float):
             annotation.font.size = annotation.font.size * factor
+
+
+def _legend_names(figure: go.Figure) -> list[str]:
+    """Legenda główna ``legend`` i dodatkowe legendy (``legend2``…) wskazane przez ślady figury."""
+    extra = {str(name) for name in (getattr(trace, "legend", None) for trace in figure.data) if name}
+    return ["legend", *sorted(extra - {"legend"})]
 
 
 SCENARIO_CHARTS: Mapping[str, Callable[[pd.DataFrame, report_mgr.Scenario, ChartContext], None]] = {
@@ -3306,7 +3575,19 @@ def _fpr_raw_table(rows: pd.DataFrame) -> None:
 
 
 def _tpr_matrix_chart(tpr: pd.DataFrame, colorscale: str) -> None:
-    """Mapa ciepła ``TPR@0.1%FPR`` w wybranej percepcyjnej skali barw z automatycznym kontrastem tekstu."""
+    """Mapa ciepła ``TPR@0.1%FPR`` w wybranej percepcyjnej skali barw z podpisem komórek bez wyniku."""
+    matrix = _tpr_matrix_figure(tpr, colorscale)
+    _show_matrix(
+        matrix,
+        "analysis-fpr-tpr-matrix",
+        f"Macierz {report_mgr.TPR_AT_FPR_AXIS_TITLE} ({report_mgr.resolve_heatmap_colorscale(colorscale)})",
+    )
+    if matrix.has_missing:
+        st.caption(MISSING_CELL_NOTE)
+
+
+def _tpr_matrix_figure(tpr: pd.DataFrame, colorscale: str) -> MatrixFigure:
+    """Mapa ciepła ``TPR@0.1%FPR`` z automatycznym kontrastem tekstu, komórkami „—” i skróconymi etykietami ataku."""
     resolved = report_mgr.resolve_heatmap_colorscale(colorscale)
     frame = tpr.assign(
         **{
@@ -3340,7 +3621,7 @@ def _tpr_matrix_chart(tpr: pd.DataFrame, colorscale: str) -> None:
             y=list(range(len(series))),
             zmin=0.0,
             zmax=1.0,
-            colorscale=resolved,
+            colorscale=_plotly_colorscale(resolved),
             customdata=np.dstack(
                 [
                     np.broadcast_to(np.array(attacks, dtype=object)[None, :], z_values.shape),
@@ -3351,24 +3632,16 @@ def _tpr_matrix_chart(tpr: pd.DataFrame, colorscale: str) -> None:
                 f"<b>%{{customdata[1]}}</b><br>%{{customdata[0]}}<br>"
                 f"<b>{report_mgr.TPR_AT_FPR_AXIS_TITLE}:</b> %{{z:.{report_mgr.RATE_DECIMALS}f}}<extra></extra>"
             ),
-            colorbar={"title": {"text": report_mgr.TPR_AT_FPR_AXIS_TITLE}},
+            colorbar=_matrix_colorbar(report_mgr.TPR_AT_FPR_AXIS_TITLE, TPR_COLORBAR_TICKS),
             hoverongaps=False,
         )
     )
     has_missing = _add_missing_cells(figure, z_values, series, attacks)
-    figure.update_xaxes(tickmode="array", tickvals=list(range(len(attacks))), ticktext=attacks, automargin=True)
-    figure.update_yaxes(tickmode="array", tickvals=list(range(len(series))), ticktext=series, autorange="reversed", dtick=1, automargin=True)
+    short_labels = _attack_axis_labels(frame)
+    tick_labels = [short_labels[attack] for attack in attacks]
+    _matrix_axes(figure, series, tick_labels)
     figure.update_layout(annotations=annotations)
-    _show_chart(
-        figure,
-        ATTACK_AXIS_TITLE,
-        None,
-        "analysis-fpr-tpr-matrix",
-        y_title=SERIES_AXIS_TITLE,
-        alt=f"Macierz {report_mgr.TPR_AT_FPR_AXIS_TITLE} ({resolved})",
-    )
-    if has_missing:
-        st.caption(MISSING_CELL_NOTE)
+    return MatrixFigure(figure, _matrix_height(len(series), tick_labels), len(series), len(attacks), False, has_missing)
 
 
 def _tpr_attack_chart(tpr: pd.DataFrame) -> None:
@@ -3548,8 +3821,419 @@ def _fpr_dataframe(text: pd.DataFrame, alt: str) -> None:
     st.dataframe(report_mgr.with_plugin_names(text), hide_index=True, alt=alt)
 
 
-def _render_summary(session: Path, results: pd.DataFrame) -> None:
-    """Raport zbiorczy na samym dole widoku z podziałem na podrodziny ataków i surowymi danymi ``results.csv``."""
+def _render_signature_view(
+    session: Path, series: tuple[report_mgr.SeriesKey, ...] | None, attacks: tuple[str, ...] | None
+) -> None:
+    """Widok „Weryfikacja podpisu”: kafelek każdego scenariusza ``detect_signature_scenarios`` wybranych wariantów.
+
+    ``series`` i ``attacks`` – filtry „Konfiguracji wykresów” (``None`` – sesja wyłącznie z planem FPR, bez filtrów).
+    """
+    path = storage_mgr.signature_results_path(session)
+    entries = _signature_scenario_tables(str(session), path.stat().st_mtime_ns, series, attacks) if path.is_file() else []
+    if not entries:
+        with ui.tile(ui.TILE_NEUTRAL, f"{SIGNATURE_TILE_PREFIX}-empty"):
+            st.info(f"Brak wierszy {storage_mgr.SIGNATURE_RESULTS_NAME} dla wybranych algorytmów i ataków.")
+        return
+    colorscale = ui.heatmap_colorscale()
+    for index, (scenario, table) in enumerate(entries):
+        _render_signature_scenario(scenario, table, f"{SIGNATURE_TILE_PREFIX}-{index}", colorscale)
+
+
+@st.cache_data(show_spinner=False, max_entries=SCENARIO_CACHE_ENTRIES)
+def _signature_scenario_tables(
+    session: str,
+    mtime_ns: int,
+    series: tuple[report_mgr.SeriesKey, ...] | None,
+    attacks: tuple[str, ...] | None,
+) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
+    """Scenariusze ``detect_signature_scenarios`` wierszy ``select_results`` z tabelami ``signature_scenario_table``."""
+    rows = report_mgr.select_results(storage_mgr.read_signature_results(Path(session)), series, attacks)
+    return [
+        (scenario, report_mgr.signature_scenario_table(rows, scenario)) for scenario in report_mgr.detect_signature_scenarios(rows)
+    ]
+
+
+@st.fragment
+def _render_signature_scenario(scenario: report_mgr.Scenario, table: pd.DataFrame, key: str, colorscale: str) -> None:
+    """Kafelek scenariusza podpisu: tytuł-zdanie, chipy (algorytmy, ``L``, ``r``, ``τ_L``, ``n``), wykres i tabela."""
+    frame = _signature_frame(table)
+    with ui.tile(ui.TILE_NEUTRAL, key):
+        st.markdown(f"**{scenario.title}**")
+        ui.badge_row(_signature_badges(table))
+        if frame.empty:
+            st.caption("Brak wierszy scenariusza.")
+        else:
+            SIGNATURE_CHARTS[scenario.kind](frame, scenario, key, colorscale)
+            st.caption(SIGNATURE_NOTES[scenario.kind])
+        ui.lazy_expander("Tabela scenariusza", f"{key}-table", partial(_signature_dataframe, table))
+
+
+def _signature_frame(table: pd.DataFrame) -> pd.DataFrame:
+    """Tabela scenariusza podpisu z etykietą wariantu (``SERIES_COLUMN``) i wariantu ataku z ``report_mgr``."""
+    if table.empty:
+        return table
+    labels = {SERIES_COLUMN: table[report_mgr.PLUGIN_LABEL_COLUMN]}
+    if report_mgr.ATTACK_LABEL_COLUMN in table.columns:
+        labels[ATTACK_COLUMN] = table[report_mgr.ATTACK_LABEL_COLUMN]
+    return table.assign(**labels)
+
+
+def _signature_badges(table: pd.DataFrame) -> list[ui.Badge]:
+    """Chipy kafelka podpisu jak w PDF: algorytmy, ``L``, ``r`` (pełne kopie w pojemności), ``τ_L`` i liczebność."""
+    if table.empty:
+        return []
+    badges: list[ui.Badge] = [ui.plugin_chip(plugin) for plugin in dict.fromkeys(table[ui.PLUGIN_COLUMN])]
+    lengths = ", ".join(str(value) for value in sorted(table["signature_bits"].astype(int).unique()))
+    badges.append((f"L = {lengths}", "gray", ui.SIGNATURE_BITS_HELP))
+    if "copies" in table.columns:
+        badges.append((f"r = {report_mgr.format_count_range(table['copies'])}", "gray", ui.SIGNATURE_COPIES_HELP))
+    taus = ", ".join(str(value) for value in sorted(table["tau_bits"].astype(int).unique()))
+    badges.append((f"τ_L = {taus}", "gray", ui.SIGNATURE_TAU_HELP))
+    if metrics.SUMMARY_COUNT_COLUMN in table.columns:
+        badges.append((f"{metrics.SUMMARY_COUNT_COLUMN} = {report_mgr.format_count_range(table[metrics.SUMMARY_COUNT_COLUMN])}", "gray", COUNT_HELP))
+    else:
+        badges.append((f"obrazy: {table[report_mgr.IMAGE_COLUMN].nunique()}", "gray"))
+    return badges
+
+
+def _share_columns(flag: str) -> tuple[str, str, str, str]:
+    """Kolumny udziału ``flag`` (``verified``/``exact``) w ``signature_summary``: liczba, udział, granice 95% CI Wilsona."""
+    share = f"{flag}{report_mgr.SIGNATURE_SHARE_SUFFIX}"
+    return (
+        f"{flag}{report_mgr.SIGNATURE_COUNT_SUFFIX}",
+        share,
+        f"{share}{report_mgr.CI_LOW_SUFFIX}",
+        f"{share}{report_mgr.CI_HIGH_SUFFIX}",
+    )
+
+
+def _signature_matrix_chart(frame: pd.DataFrame, _scenario: report_mgr.Scenario, key: str, colorscale: str) -> None:
+    """Dwie mapy ciepła algorytm × atak (udział potwierdzonych i dokładnych, zakres 0–1) z adnotacją ``k/n``.
+
+    Mapy leżą jedna pod drugą na pełną szerokość jak macierz średniego BER: obok siebie (układ PDF) etykiety
+    wariantów ataku i adnotacje ``k/n`` przestają się mieścić przy powiększonej czcionce z okna „Styl”.
+    """
+    series = list(dict.fromkeys(frame[SERIES_COLUMN]))
+    attacks = list(dict.fromkeys(frame.sort_values("attack", key=report_mgr.attack_rank, kind="stable")[ATTACK_COLUMN]))
+    height = max(CHART_HEIGHT, BER_MATRIX_ROW_HEIGHT * len(series) + BER_MATRIX_PADDING)
+    for flag in report_mgr.SIGNATURE_FLAGS:
+        st.markdown(f"**{report_mgr.SIGNATURE_SHARE_TITLES[flag]}**")
+        figure = _signature_share_heatmap(frame, flag, series, attacks, colorscale)
+        _show_chart(
+            figure,
+            ATTACK_AXIS_TITLE,
+            None,
+            f"{key}-{flag}",
+            y_title=SERIES_AXIS_TITLE,
+            height=height,
+            alt=f"Mapa ciepła: {report_mgr.SIGNATURE_SHARE_TITLES[flag]} dla {len(series)} wariantów i {len(attacks)} ataków",
+        )
+
+
+def _signature_share_heatmap(
+    frame: pd.DataFrame, flag: str, series: Sequence[str], attacks: Sequence[str], colorscale: str
+) -> go.Figure:
+    """Mapa ciepła udziału ``flag`` w skali barw z okna „Styl” z kontrastowym tekstem ``k/n`` w komórkach."""
+    resolved = report_mgr.resolve_heatmap_colorscale(colorscale)
+    count_column, share_column, _, _ = _share_columns(flag)
+    shares = _matrix(frame, share_column, series, attacks).to_numpy(dtype=float)
+    successes = _matrix(frame, count_column, series, attacks).to_numpy(dtype=float)
+    counts = _matrix(frame, metrics.SUMMARY_COUNT_COLUMN, series, attacks).to_numpy(dtype=float)
+    annotations = [
+        {
+            "x": col,
+            "y": row,
+            "text": f"{int(successes[row, col])}/{int(counts[row, col])}",
+            "showarrow": False,
+            "font": {"color": report_mgr.heatmap_cell_text_color(float(shares[row, col]), 0.0, 1.0, resolved), "size": 11},
+        }
+        for row, col in np.ndindex(shares.shape)
+        if np.isfinite(shares[row, col])
+    ]
+    figure = go.Figure(
+        go.Heatmap(
+            z=shares,
+            x=list(range(len(attacks))),
+            y=list(range(len(series))),
+            zmin=0.0,
+            zmax=1.0,
+            colorscale=_plotly_colorscale(resolved),
+            customdata=np.dstack(
+                [
+                    np.broadcast_to(np.array(attacks, dtype=object)[None, :], shares.shape),
+                    np.broadcast_to(np.array(series, dtype=object)[:, None], shares.shape),
+                    successes,
+                    counts,
+                ]
+            ),
+            hovertemplate=(
+                "<b>%{customdata[1]}</b><br>%{customdata[0]}<br><b>Udział:</b> %{z:.2f}"
+                "<br>k/n: %{customdata[2]:.0f}/%{customdata[3]:.0f}<extra></extra>"
+            ),
+            colorbar={"title": {"text": SIGNATURE_AXIS_SHARE}},
+            hoverongaps=False,
+        )
+    )
+    _add_missing_cells(figure, shares, series, attacks)
+    figure.update_xaxes(tickmode="array", tickvals=list(range(len(attacks))), ticktext=list(attacks), automargin=True)
+    figure.update_yaxes(tickmode="array", tickvals=list(range(len(series))), ticktext=list(series), autorange="reversed", automargin=True)
+    figure.update_layout(annotations=annotations)
+    return figure
+
+
+def _signature_gain_chart(frame: pd.DataFrame, _scenario: report_mgr.Scenario, key: str, _colorscale: str) -> None:
+    """BER podpisu po głosowaniu względem BER kanału: punkty grup z 95% CI, ``P_rep(p, r)``, ``y = x`` i ``τ_L / L``."""
+    theme = _chart_theme()
+    figure = go.Figure()
+    for index, copies in enumerate(sorted(frame["copies"].astype(int).unique())):
+        curve = report_mgr.repetition_curve(int(copies))
+        figure.add_trace(
+            go.Scatter(
+                x=curve[report_mgr.SIGNATURE_CHANNEL_COLUMN],
+                y=curve[report_mgr.SIGNATURE_THEORY_COLUMN],
+                mode="lines",
+                line={"color": theme.reference_border, "width": 1.6, "dash": SIGNATURE_THEORY_DASHES[index % len(SIGNATURE_THEORY_DASHES)]},
+                name=f"teoria P_rep(p, r = {copies})",
+                hovertemplate=f"<b>P_rep(p, r = {copies})</b><br>p: %{{x:.3f}}<br>P_rep: %{{y:.4f}}<extra></extra>",
+            )
+        )
+    figure.add_trace(
+        go.Scatter(
+            x=[0.0, metrics.RANDOM_GUESS_BER],
+            y=[0.0, metrics.RANDOM_GUESS_BER],
+            mode="lines",
+            line={"color": THRESHOLD_LINE_COLOR, "width": 1.2, "dash": "dashdot"},
+            name=SIGNATURE_DIAGONAL_LABEL,
+            hoverinfo="skip",
+        )
+    )
+    colors, _ = _series_styles(frame)
+    for series_index, label in enumerate(colors):
+        part = frame[frame[SERIES_COLUMN] == label]
+        symbol, _ = report_mgr.series_encoding(series_index, backend="plotly")
+        x_low, x_high = _ci_offsets(part, "raw_ber")
+        y_low, y_high = _ci_offsets(part, "signature_ber")
+        figure.add_trace(
+            go.Scatter(
+                x=part[f"raw_ber{report_mgr.MEAN_SUFFIX}"],
+                y=part[f"signature_ber{report_mgr.MEAN_SUFFIX}"],
+                mode="markers",
+                marker={"size": SWEEP_POINT_SIZE, "symbol": symbol, "color": colors[label], "line": {"color": theme.point_border, "width": 1}},
+                error_x={"type": "data", "array": x_high, "arrayminus": x_low, "color": colors[label], "thickness": 1.2},
+                error_y={"type": "data", "array": y_high, "arrayminus": y_low, "color": colors[label], "thickness": 1.2},
+                name=label,
+                customdata=np.column_stack([part[ATTACK_COLUMN], part["copies"], part[metrics.SUMMARY_COUNT_COLUMN]]),
+                hovertemplate=(
+                    f"<b>{label}</b><br>%{{customdata[0]}}<br>BER kanału: %{{x:.4f}}<br>BER podpisu: %{{y:.4f}}"
+                    f"<br>r: %{{customdata[1]}}<br>{metrics.SUMMARY_COUNT_COLUMN}: %{{customdata[2]}}<extra></extra>"
+                ),
+            )
+        )
+    length = int(frame["signature_bits"].iloc[0])
+    tau_bits = int(frame["tau_bits"].iloc[0])
+    figure.update_xaxes(range=[-0.01, metrics.RANDOM_GUESS_BER + 0.03])
+    figure.update_yaxes(range=list(SIGNATURE_GAIN_RANGE))
+    figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
+    _show_chart(
+        figure,
+        SIGNATURE_AXIS_RAW_BER,
+        BER_METRIC,
+        key,
+        y_title=SIGNATURE_AXIS_SIGNATURE_BER,
+        thresholds=[report_mgr.Threshold(tau_bits / length, f"τ_L / L = {tau_bits}/{length} (próg weryfikacji)")],
+        alt="BER podpisu po głosowaniu względem BER kanału z krzywą teorii P_rep i przekątną bez głosowania",
+    )
+
+
+def _ci_offsets(part: pd.DataFrame, metric: str) -> tuple[np.ndarray, np.ndarray]:
+    """Długości wąsów 95% CI (w dół, w górę) średniej ``metric`` grup; brak przedziału (``n = 1``) – zero."""
+    mean = part[f"{metric}{report_mgr.MEAN_SUFFIX}"].astype(float)
+    low = (mean - part[f"{metric}{report_mgr.CI_LOW_SUFFIX}"].astype(float)).fillna(0.0).clip(lower=0.0)
+    high = (part[f"{metric}{report_mgr.CI_HIGH_SUFFIX}"].astype(float) - mean).fillna(0.0).clip(lower=0.0)
+    return low.to_numpy(dtype=float), high.to_numpy(dtype=float)
+
+
+def _signature_hamming_chart(frame: pd.DataFrame, _scenario: report_mgr.Scenario, key: str, _colorscale: str) -> None:
+    """Histogram udziału obrazów według ``HD`` dla grup podpisanych i nieznakowanych z ``Bin(L, 1/2)`` i progiem ``τ_L``."""
+    palette = _chart_theme().plugin_palette
+    length = int(frame["signature_bits"].max())
+    tau_bits = int(frame["tau_bits"].iloc[0])
+    figure = go.Figure()
+    for index, group in enumerate(report_mgr.SIGNATURE_HAMMING_GROUPS):
+        values = frame.loc[frame[report_mgr.SIGNATURE_HAMMING_GROUP_COLUMN] == group, "hamming"].astype(int)
+        if values.empty:
+            continue
+        shares = values.value_counts(normalize=True).sort_index()
+        figure.add_trace(
+            go.Bar(
+                x=shares.index.to_numpy(),
+                y=shares.to_numpy(),
+                name=f"{group} (n = {len(values)})",
+                marker={"color": palette[index % len(palette)]},
+                opacity=SIGNATURE_HISTOGRAM_OPACITY,
+                hovertemplate=f"<b>{group}</b><br>HD: %{{x}}<br>{SIGNATURE_AXIS_SHARE}: %{{y:.3f}}<extra></extra>",
+            )
+        )
+    reference = report_mgr.hamming_reference(length)
+    figure.add_trace(
+        go.Scatter(
+            x=reference["hamming"],
+            y=reference[report_mgr.SIGNATURE_PROBABILITY_COLUMN],
+            mode="lines",
+            line={"color": BINOMIAL_LINE_COLOR, "dash": RANDOM_GUESS_LINE_DASH},
+            name=f"Bin(L = {length}, 1/2) – odczyt losowy",
+            hovertemplate="HD: %{x}<br>P: %{y:.4f}<extra></extra>",
+        )
+    )
+    figure.add_vline(
+        x=tau_bits,
+        line_dash=THRESHOLD_LINE_DASH,
+        line_color=THRESHOLD_LINE_COLOR,
+        annotation_text=f"τ_L = {tau_bits}",
+        annotation_position="top right",
+    )
+    figure.update_layout(barmode="overlay", bargap=0.0)
+    figure.update_xaxes(range=[-1.0, length + 1.0])
+    _show_chart(
+        figure,
+        f"Odległość Hamminga HD od podpisu wzorcowego [bity, L = {length}]",
+        None,
+        key,
+        y_title=SIGNATURE_AXIS_SHARE,
+        alt="Histogram odległości Hamminga podpisu dla obrazów podpisanych i nieznakowanych z rozkładem Bin(L, 1/2)",
+    )
+
+
+def _signature_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, key: str, _colorscale: str) -> None:
+    """Udział podpisów potwierdzonych i odczytów dokładnych w funkcji parametru ataku: łamane z 95% CI Wilsona."""
+    colors, _ = _series_styles(frame)
+    flags = report_mgr.SIGNATURE_FLAGS
+    figure = make_subplots(
+        rows=1,
+        cols=len(flags),
+        shared_yaxes=True,
+        subplot_titles=[report_mgr.SIGNATURE_SHARE_TITLES[flag] for flag in flags],
+    )
+    for column, flag in enumerate(flags, start=1):
+        count_column, share_column, low_column, high_column = _share_columns(flag)
+        for series_index, label in enumerate(colors):
+            part = frame[frame[SERIES_COLUMN] == label].sort_values(report_mgr.VALUE_COLUMN, key=pd.to_numeric)
+            symbol, dash = report_mgr.series_encoding(series_index, backend="plotly")
+            values = part[share_column].astype(float)
+            figure.add_trace(
+                go.Scatter(
+                    x=pd.to_numeric(part[report_mgr.VALUE_COLUMN]),
+                    y=values,
+                    mode="lines+markers",
+                    line={"color": colors[label], "width": LINE_WIDTH, "dash": dash},
+                    marker={"size": SWEEP_POINT_SIZE, "symbol": symbol, "color": colors[label]},
+                    error_y={
+                        "type": "data",
+                        "array": (part[high_column].astype(float) - values).clip(lower=0.0),
+                        "arrayminus": (values - part[low_column].astype(float)).clip(lower=0.0),
+                        "color": colors[label],
+                        "thickness": 1.2,
+                    },
+                    name=label,
+                    legendgroup=label,
+                    showlegend=column == 1,
+                    customdata=np.column_stack([part[count_column], part[metrics.SUMMARY_COUNT_COLUMN]]),
+                    hovertemplate=(
+                        f"<b>{label}</b><br>{scenario.attack}.{scenario.param}: %{{x}}<br>Udział: %{{y:.3f}}"
+                        "<br>k/n: %{customdata[0]}/%{customdata[1]}<extra></extra>"
+                    ),
+                ),
+                row=1,
+                col=column,
+            )
+        figure.update_xaxes(title_text=f"{scenario.attack}.{scenario.param}", row=1, col=column)
+    figure.update_yaxes(range=list(SIGNATURE_SHARE_RANGE))
+    _show_chart(
+        figure,
+        "",
+        None,
+        key,
+        y_title=SIGNATURE_AXIS_SHARE,
+        alt=f"Udział podpisów potwierdzonych i odczytów dokładnych w funkcji {scenario.attack}.{scenario.param}",
+    )
+
+
+def _signature_false_chart(frame: pd.DataFrame, _scenario: report_mgr.Scenario, key: str, _colorscale: str) -> None:
+    """Udział fałszywych potwierdzeń na obrazach nieznakowanych z 95% CI Wilsona względem ``P_fa(τ_L)``."""
+    colors, _ = _series_styles(frame)
+    count_column, share_column, low_column, high_column = _share_columns("verified")
+    figure = go.Figure()
+    for series_index, label in enumerate(colors):
+        part = frame[frame[SERIES_COLUMN] == label]
+        symbol, _ = report_mgr.series_encoding(series_index, backend="plotly")
+        values = part[share_column].astype(float)
+        figure.add_trace(
+            go.Scatter(
+                x=[label] * len(part),
+                y=values,
+                mode="markers+text",
+                marker={"size": LARGE_POINT_SIZE, "symbol": symbol, "color": colors[label]},
+                error_y={
+                    "type": "data",
+                    "array": (part[high_column].astype(float) - values).clip(lower=0.0),
+                    "arrayminus": (values - part[low_column].astype(float)).clip(lower=0.0),
+                    "color": colors[label],
+                    "thickness": 1.4,
+                },
+                text=[f"{int(k)}/{int(n)}" for k, n in zip(part[count_column], part[metrics.SUMMARY_COUNT_COLUMN])],
+                textposition="middle right",
+                textfont={"size": DIRECT_LABEL_FONT_SIZE},
+                name=label,
+                showlegend=False,
+                hovertemplate=f"<b>{label}</b><br>Udział: %{{y:.4f}}<extra></extra>",
+            )
+        )
+    probabilities = sorted(frame[report_mgr.P_FA_COLUMN].astype(float).unique())
+    highest = max(float(frame[high_column].astype(float).max()), *probabilities)
+    figure.update_yaxes(range=[0.0, highest * 1.15 + 1e-6])
+    _show_chart(
+        figure,
+        SERIES_AXIS_TITLE,
+        None,
+        key,
+        y_title=SIGNATURE_AXIS_FALSE,
+        thresholds=[
+            report_mgr.Threshold(value, f"P_fa(τ_L) = {value:.1e} (α = {metrics.FPR_TARGET:.1%})") for value in probabilities
+        ],
+        alt="Udział fałszywych potwierdzeń podpisu na obrazach nieznakowanych z teoretycznym P_fa",
+    )
+
+
+SIGNATURE_CHARTS: Mapping[str, Callable[[pd.DataFrame, report_mgr.Scenario, str, str], None]] = {
+    report_mgr.SCENARIO_SIGNATURE_MATRIX: _signature_matrix_chart,
+    report_mgr.SCENARIO_SIGNATURE_GAIN: _signature_gain_chart,
+    report_mgr.SCENARIO_SIGNATURE_HAMMING: _signature_hamming_chart,
+    report_mgr.SCENARIO_SIGNATURE_PARAM: _signature_param_chart,
+    report_mgr.SCENARIO_SIGNATURE_FALSE: _signature_false_chart,
+}
+
+
+def _signature_dataframe(table: pd.DataFrame) -> None:
+    """Tabela scenariusza podpisu: udziały i średnie w formacie CLI (``format_signature_summary``) albo wiersze ``HD``."""
+    if f"verified{report_mgr.SIGNATURE_SHARE_SUFFIX}" in table.columns:
+        text = report_mgr.with_plugin_names(report_mgr.format_signature_summary(table, line_separator=" "))
+        if report_mgr.P_FA_COLUMN in table.columns:
+            text[report_mgr.P_FA_COLUMN] = [f"{value:.2e}" for value in table[report_mgr.P_FA_COLUMN].astype(float)]
+        st.dataframe(text, hide_index=True, alt="Tabela scenariusza weryfikacji podpisu")
+        st.caption(report_mgr.SIGNATURE_LEGEND)
+        return
+    st.dataframe(
+        report_mgr.with_plugin_names(table) if not table.empty else table,
+        hide_index=True,
+        alt="Wiersze signature_results.csv scenariusza rozkładu odległości Hamminga",
+    )
+
+
+def _render_summary(session: Path, results: pd.DataFrame, signature_results: pd.DataFrame | None = None) -> None:
+    """Raport zbiorczy na samym dole widoku z podziałem na podrodziny ataków i surowymi danymi ``results.csv``.
+
+    Sesja podpisu dostaje pod raportem tabelę ``report_mgr.signature_summary`` (jak CLI ``report``).
+    """
     summary = ui.session_summary(session)
     subfamily_table = report_mgr.subfamily_summary_table(results)
     with ui.tile(ui.TILE_NEUTRAL, "analysis-summary"):
@@ -3572,6 +4256,15 @@ def _render_summary(session: Path, results: pd.DataFrame) -> None:
                 for metric in metrics.SUMMARY_VALUE_COLUMNS
             }
             st.dataframe(table, hide_index=True, column_config=column_config, alt="Raport zbiorczy: średnie metryk i przedziały ufności")
+        if signature_results is not None and not signature_results.empty:
+            st.markdown(f"**{report_mgr.TITLE_SIGNATURE_SUMMARY}**")
+            signature_text = report_mgr.format_signature_summary(report_mgr.signature_summary(signature_results), line_separator=" ")
+            st.dataframe(
+                report_mgr.with_plugin_names(signature_text),
+                hide_index=True,
+                alt="Weryfikacja podpisu: udziały podpisów potwierdzonych i odczytów dokładnych z 95% CI Wilsona",
+            )
+            st.caption(report_mgr.SIGNATURE_LEGEND)
         ui.lazy_expander(
             f"Surowe dane pomiarowe ({storage_mgr.RESULTS_NAME})", "analysis-summary-raw", partial(ui.results_table, results)
         )

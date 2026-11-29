@@ -816,8 +816,9 @@ def make_payload(
 ) -> PayloadSpec:
     """Specyfikacja ładunku: ``logo`` (domyślnie ``src/logo.png``), ``random`` z ziarnem albo ``signature`` z tekstem.
 
-    W trybie ``signature`` skrót SHA3-256 tekstu (po NFC) obcięty do ``signature_bits`` bitów trafia
-    do pola ``digest`` jako zapis szesnastkowy.
+    W trybie ``signature`` skrót SHA3-256 tekstu (po obcięciu białych znaków na brzegach i NFC) obcięty
+    do ``signature_bits`` bitów trafia do pola ``digest`` jako zapis szesnastkowy, a pole ``text`` – tekst
+    po obcięciu białych znaków (``payload_mgr.clean_signature_text``).
 
     Raises:
         ValueError: Nieznany tryb, ujemne ziarno, brak tekstu podpisu albo niepoprawny tekst lub ``signature_bits``.
@@ -838,7 +839,7 @@ def make_payload(
         digest = payload_mgr.signature_hex(payload_mgr.signature_bits(text, signature_bits))
         return PayloadSpec(
             mode=PAYLOAD_SIGNATURE,
-            text=text,
+            text=payload_mgr.clean_signature_text(text),
             hash=SIGNATURE_HASH_NAME,
             signature_bits=int(signature_bits),
             digest=digest,

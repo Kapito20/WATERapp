@@ -54,6 +54,27 @@
   font-size: 0.95rem;
 }
 
+/* Okna „Styl” i „Pomoc” przy prawej krawędzi paska nawigacji; z-index tuż nad nagłówkiem Streamlit (999990). */
+.st-key-header-tools {
+  position: fixed;
+  top: 0;
+  right: 1rem;
+  z-index: 999991;
+  height: 3.75rem;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+/* Pusty po przypięciu element nadrzędny nie zostawia odstępu w treści strony. */
+div:has(> .st-key-header-tools) {
+  position: absolute;
+}
+
+/* Rezerwa na te przyciski: zakładki, wskaźnik pracy i menu Streamlit kończą się przed nimi. */
+.stAppHeader .stAppToolbar {
+  padding-right: 15.5rem;
+}
+
 [class*="st-key-tile-"][class*="-image-cell-"] {
   width: 100%;
   max-width: calc(var(--image-max-width, 13rem) + 2rem + 4px);

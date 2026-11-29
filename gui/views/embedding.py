@@ -27,14 +27,12 @@ EXTRACTION_PAGE: str = "views/extraction.py"
 
 @dataclass(frozen=True)
 class EmbeddingRequest:
-    """Argumenty ``engine.embed()`` z konfiguracji wspólnej."""
+    """Argumenty ``engine.embed()`` z konfiguracji wspólnej (ładunek z treścią i długością podpisu trybu ``signature``)."""
 
     source: Path
     plugins: list[ui.PluginRequest]
-    profile: str
-    payload_mode: str
+    payload: ui.PayloadSettings
     logo: Path
-    seed: int
 
 
 def render() -> None:
@@ -69,7 +67,9 @@ def _render_configuration() -> EmbeddingRequest | None:
     choice = ui.plugin_queue_tiles(entries, plugins, ui.CONFIG_PREFIX)
     config = ui.shared_configuration(plugins)
     distinct = ui.queue_distinct(config.plugins)
-    ready = ui.action_ready(_missing_choices(source, choice))
+    ready = ui.action_ready(_missing_choices(source, choice, config.payload))
+    for warning in ui.payload_warnings(config.payload):
+        st.warning(warning)
     clicked = st.button(
         "Uruchom osadzanie",
         type="primary",
@@ -80,18 +80,12 @@ def _render_configuration() -> EmbeddingRequest | None:
     )
     if not clicked or config.embedding_source is None:
         return None
-    return EmbeddingRequest(
-        config.embedding_source,
-        config.plugins,
-        config.payload.profile,
-        config.payload.mode,
-        config.logo,
-        config.payload.seed,
-    )
+    return EmbeddingRequest(config.embedding_source, config.plugins, config.payload, config.logo)
 
 
-def _missing_choices(source: Path | None, choice: ui.PluginChoice) -> list[str]:
+def _missing_choices(source: Path | None, choice: ui.PluginChoice, payload: ui.PayloadSettings) -> list[str]:
     missing = [] if source is not None else ["folderu obrazów (krok 1. Obraz nośny)"]
+    missing.extend(ui.payload_missing(payload, "krok 2. Ładunek"))
     if not choice.entries:
         missing.append("algorytmu (krok 3. Algorytmy)")
     missing.extend(ui.plugin_range_missing(choice))
@@ -131,11 +125,12 @@ def _run_embedding(request: EmbeddingRequest) -> None:
         report = engine.embed(
             request.source,
             request.plugins,
-            profile=request.profile,
-            payload_mode=request.payload_mode,
+            profile=request.payload.profile,
+            payload_mode=request.payload.mode,
             logo=request.logo,
-            seed=request.seed,
+            seed=request.payload.seed,
             on_progress=on_progress,
+            **request.payload.signature_options,
         )
         st.success(f"Etap embed zakończony: {len(report.outputs)} obrazów ze znakiem.")
         ui.stage_errors(report.errors)

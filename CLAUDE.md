@@ -69,7 +69,7 @@ Nadrzędnym źródłem celów i zadań jest `agents/prompts/instrukcje.md`, a sz
 - [x] **CEL 14:** ataki DL – regeneracyjny (`dl_regen`) i adwersarialny (`dl_adv`, dodatek D4) (`audyt_poprawki.md` §14).
 - [x] **CEL 15:** wizualizacje, raport PDF i presety analizy (`poprawki_gui.md` §15).
 - [x] **CEL 16:** wydania `WMBench` i `WATERapp_SDK` – `deployment.py` (przebudowa po `19.3`; `audyt_poprawki.md` §16).
-- [ ] **CEL 17:** dodatek D1 – podpis tekstowy SHA3 z głosowaniem większościowym (`audyt_poprawki.md` §17).
+- [x] **CEL 17:** dodatek D1 – podpis tekstowy SHA3 z głosowaniem większościowym (`audyt_poprawki.md` §17).
 - [ ] **CEL 18:** końcowa regresja GUI ↔ CLI z trybem `signature` (`poprawki_gui.md` §18).
 - [ ] **CEL 19:** pełny benchmark statystyczny na 100 obrazach (`19.1`), `README.md` (`19.2`) i `docs/dokumentacja.md` (`19.3`) (`audyt_poprawki.md` §19).
 - [ ] **CEL 20:** audyt końcowy przed oddaniem pracy promotorowi (po celach 17–19; `audyt_poprawki.md` §20).

@@ -2268,8 +2268,9 @@ def test_g4_analysis_no_loess_ber_inversion_refs_and_timing_log(results: pd.Data
     inverted.loc[(inverted["plugin"] == "lsb") & (inverted["attack"] == "gaussian_noise"), "ber"] = 0.62
     ber_table = report_mgr.scenario_table(inverted, _scenario(inverted, report_mgr.SCENARIO_BER_MATRIX))
     ber_frame = analysis._chart_frame(ber_table, report_mgr.series_labels(inverted))
-    fig, _, _, has_inversion = analysis._ber_matrix_figure(ber_frame, colorscale="cividis")
-    assert has_inversion is True
+    matrix = analysis._ber_matrix_figure(ber_frame, colorscale="cividis")
+    fig = matrix.figure
+    assert matrix.has_inversion is True
     assert len(fig.layout.shapes) == 1
     assert any("0.6200*" in str(ann.text) for ann in fig.layout.annotations)
     assert "Inwersja bitów" in str(fig.data[0].customdata)
@@ -2279,6 +2280,164 @@ def test_g4_analysis_no_loess_ber_inversion_refs_and_timing_log(results: pd.Data
     timing_wide = pd.DataFrame({"embed_time_s_mean": [0.001, 0.5], "extract_time_s_mean": [0.002, 0.01]})
     assert report_mgr.should_use_log_timing(timing_small) is False
     assert report_mgr.should_use_log_timing(timing_wide) is True
+
+
+CROP_FRACTION_PARAMS: str = storage_mgr.canonical_json(
+    [{"x": 0, "y": 0, "width": 0, "height": 0, "oracle_resync": False, "fraction": 0.1}]
+)
+CROP_REGION_PARAMS: str = storage_mgr.canonical_json(
+    [{"x": 10, "y": 20, "width": 100, "height": 50, "oracle_resync": True, "fraction": 0.1}]
+)
+
+
+def _attack_variants(attacks: Sequence[tuple[str, list[dict[str, Any]]]]) -> pd.DataFrame:
+    from gui.views import analysis
+
+    frame = pd.DataFrame(
+        {"attack": [name for name, _ in attacks], "attack_params": [storage_mgr.canonical_json(params) for _, params in attacks]}
+    )
+    frame[analysis.ATTACK_COLUMN] = [analysis.ui.attack_label(row) for row in frame.to_dict("records")]
+    return frame
+
+
+def test_analysis_short_attack_labels_drop_inactive_params() -> None:
+    from gui.views import analysis
+
+    assert analysis._short_attack_label("cropping", CROP_FRACTION_PARAMS) == "cropping(fraction=0.1)"
+    assert (
+        analysis._short_attack_label("cropping", CROP_REGION_PARAMS)
+        == "cropping(height=50, oracle_resync=True, width=100, x=10, y=20)"
+    )
+    rotation = storage_mgr.canonical_json([{"angle": 5.0, "oracle_resync": False}])
+    assert analysis._short_attack_label("rotation", rotation) == "rotation(angle=5.0)"
+    noise = storage_mgr.canonical_json([{"seed": 42, "sigma": 5.0}])
+    assert analysis._short_attack_label("gaussian_noise", noise) == "gaussian_noise(sigma=5.0)"
+    cascade = storage_mgr.canonical_json([{"quality": 50}, {"seed": 42, "sigma": 5.0}])
+    assert analysis._short_attack_label("jpeg+gaussian_noise", cascade) == "jpeg(quality=50) + gaussian_noise(sigma=5.0)"
+    assert analysis._short_attack_label(metrics.NO_ATTACK, "[]") == metrics.NO_ATTACK
+    breakable = analysis._breakable_attack_label("gaussian_noise(sigma=5.0)")
+    assert breakable == f"gaussian_noise{analysis.ZERO_WIDTH_SPACE}(sigma=5.0)"
+    assert breakable.replace(analysis.ZERO_WIDTH_SPACE, "") == "gaussian_noise(sigma=5.0)"
+
+    full_crop = analysis.ui.attack_label({"attack": "cropping", "attack_params": CROP_FRACTION_PARAMS})
+    assert len(full_crop) > 60
+    assert len(analysis._short_attack_label("cropping", CROP_FRACTION_PARAMS)) < 25
+
+    # Warianty różniące się wyłącznie ziarnem zachowują pełne etykiety, aby kolumny mapy ciepła się nie scaliły.
+    variants = _attack_variants(
+        [
+            ("gaussian_noise", [{"seed": 1, "sigma": 5.0}]),
+            ("gaussian_noise", [{"seed": 2, "sigma": 5.0}]),
+            ("cropping", json.loads(CROP_FRACTION_PARAMS)),
+        ]
+    )
+    labels = analysis._attack_axis_labels(variants)
+    assert labels["gaussian_noise(seed=1, sigma=5.0)"] == "gaussian_noise(seed=1, sigma=5.0)"
+    assert labels["gaussian_noise(seed=2, sigma=5.0)"] == "gaussian_noise(seed=2, sigma=5.0)"
+    assert labels[full_crop] == "cropping(fraction=0.1)"
+    assert len(set(labels.values())) == len(labels)
+
+
+def test_analysis_matrix_heights_short_ticks_colorbar_and_missing_cells(results: pd.DataFrame) -> None:
+    from gui.views import analysis
+
+    assert 40 <= analysis.BER_MATRIX_ROW_HEIGHT <= 44
+    assert -40 <= analysis.BER_MATRIX_TICK_ANGLE <= -35
+    short_ticks = ["none", "cropping(fraction=0.1)"]
+    long_ticks = ["none", "cropping(height=50, oracle_resync=True, width=100, x=10, y=20)"]
+    reserve = analysis._tick_label_reserve(short_ticks)
+    assert analysis._matrix_height(6, short_ticks) == 6 * analysis.BER_MATRIX_ROW_HEIGHT + analysis.CHART_MARGIN["t"] + reserve
+    assert analysis._matrix_height(10, short_ticks) - analysis._matrix_height(6, short_ticks) == 4 * analysis.BER_MATRIX_ROW_HEIGHT
+    assert analysis._matrix_height(1, short_ticks) == analysis.BER_MATRIX_MIN_PLOT_HEIGHT + analysis.CHART_MARGIN["t"] + reserve
+    assert analysis._matrix_height(6, long_ticks) > analysis._matrix_height(6, short_ticks)
+
+    ber_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_BER_MATRIX))
+    frame = analysis._chart_frame(ber_table, report_mgr.series_labels(results))
+    gap = frame[~((frame["plugin"] == "lsb") & (frame["attack"] == "jpeg+gaussian_noise"))]
+    ber = analysis._ber_matrix_figure(gap)
+    ber_ticks = list(ber.figure.layout.xaxis.ticktext)
+    assert ber.figure.layout.xaxis.tickangle == analysis.BER_MATRIX_TICK_ANGLE
+    assert "gaussian_noise(sigma=5.0)" in ber_ticks
+    assert not any("seed" in tick for tick in ber_ticks)
+    assert "gaussian_noise(seed=42, sigma=5.0)" in str(ber.figure.data[0].customdata)
+    assert ber.height == analysis._matrix_height(ber.n_series, ber_ticks)
+    colorbar = ber.figure.data[0].colorbar
+    assert colorbar.title.text == analysis.BER_COLORBAR_TITLE
+    assert tuple(colorbar.tickvals) == analysis.BER_COLORBAR_TICKS
+    assert ber.has_missing is True
+    assert any(annotation.text == report_mgr.MISSING_VALUE for annotation in ber.figure.layout.annotations)
+
+    tpr = report_mgr.fpr_tables(_synthetic_fpr_results(), results).tpr
+    tpr_gap = tpr[~((tpr["plugin"] == "lsb") & (tpr["attack"] == "jpeg"))]
+    tpr_matrix = analysis._tpr_matrix_figure(tpr_gap, "inferno")
+    tpr_ticks = list(tpr_matrix.figure.layout.xaxis.ticktext)
+    assert tpr_matrix.figure.layout.xaxis.tickangle == analysis.BER_MATRIX_TICK_ANGLE
+    assert not any("seed" in tick for tick in tpr_ticks)
+    assert tpr_matrix.height == analysis._matrix_height(tpr_matrix.n_series, tpr_ticks)
+    assert tuple(tpr_matrix.figure.data[0].colorbar.tickvals) == analysis.TPR_COLORBAR_TICKS
+    assert tpr_matrix.has_missing is True
+    assert any(annotation.text == report_mgr.MISSING_VALUE for annotation in tpr_matrix.figure.layout.annotations)
+
+
+def test_analysis_mark_grid_balanced_rows_and_grid_size() -> None:
+    from gui.views import analysis
+
+    assert analysis.MARK_GRID_SIZE == 128
+    assert analysis.MARK_GRID_COLUMNS == 6
+
+    def grid_columns(*counts: int) -> int:
+        labels = [f"S{index}" for index, count in enumerate(counts) for _ in range(count)]
+        return analysis._mark_grid_columns(pd.DataFrame({analysis.SERIES_COLUMN: labels}))
+
+    assert {count: grid_columns(count) for count in (1, 5, 6, 7, 11, 12, 13)} == {1: 1, 5: 5, 6: 6, 7: 4, 11: 6, 12: 6, 13: 5}
+    assert grid_columns(3, 11) == 6
+    assert analysis._mark_row_lengths(11, grid_columns(11)) == [6, 5]
+    for count in range(1, 41):
+        columns = grid_columns(count)
+        lengths = analysis._mark_row_lengths(count, columns)
+        assert sum(lengths) == count
+        assert len(lengths) == math.ceil(count / analysis.MARK_GRID_COLUMNS)
+        assert max(lengths) <= columns <= analysis.MARK_GRID_COLUMNS
+        assert max(lengths) - min(lengths) <= 1
+
+    for side in (32, 64):
+        logo = (np.indices((side, side)).sum(axis=0) % 2 * 255).astype(np.uint8)
+        enlarged = report_mgr.enlarge_logo(logo, analysis.MARK_GRID_SIZE)
+        factor = analysis.MARK_GRID_SIZE // side
+        assert enlarged.shape == (analysis.MARK_GRID_SIZE, analysis.MARK_GRID_SIZE)
+        assert np.array_equal(enlarged[::factor, ::factor], logo)
+        assert set(np.unique(enlarged)) <= {0, 255}
+
+
+def test_analysis_degradation_legends_clear_of_x_axis_title(results: pd.DataFrame) -> None:
+    import plotly.graph_objects as go
+
+    from gui import views as ui
+    from gui.views import analysis
+
+    table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_DEGRADATION))
+    frame = analysis._chart_frame(table, report_mgr.series_labels(results))
+    colors = analysis._gui_variant_colors(frame)
+    attacks = report_mgr.attack_names(frame)
+    symbols = {attack: analysis.ATTACK_SYMBOLS[index % len(analysis.ATTACK_SYMBOLS)] for index, attack in enumerate(attacks)}
+    figure = analysis._degradation_series_figure(frame, "attack_psnr", "ber", colors, symbols)
+
+    series_legend = figure.layout.legend
+    assert series_legend.orientation == "h" and series_legend.yanchor == "bottom" and series_legend.y > 1.0
+    assert series_legend.title.text.startswith(analysis.SERIES_AXIS_TITLE)
+    marker_legend = figure.layout[analysis.ATTACK_MARKER_LEGEND]
+    assert marker_legend.orientation == "v" and marker_legend.xanchor == "left" and marker_legend.x > 1.0
+    assert marker_legend.title.text == analysis.ATTACK_LEGEND_TITLE
+    assert marker_legend.itemclick is False and marker_legend.itemdoubleclick is False
+    marker_names = [trace.name for trace in figure.data if trace.legend == analysis.ATTACK_MARKER_LEGEND]
+    assert marker_names == list(attacks)
+    series_names = {trace.name for trace in figure.data if trace.showlegend is not False and trace.legend is None}
+    assert series_names and not series_names & set(attacks)
+
+    analysis._apply_font_scale(figure, ui.FONT_SCALES[ui.FONT_SIZE_LARGE], analysis.DEGRADATION_SWEEP_HEIGHT)
+    assert figure.layout.legend.font.size == figure.layout[analysis.ATTACK_MARKER_LEGEND].font.size
+    assert figure.layout[analysis.ATTACK_MARKER_LEGEND].font.size > analysis.CHART_FONT_SIZE
+    assert analysis._legend_names(go.Figure()) == ["legend"]
 
 
 def _all_page_texts(pages: Sequence[Figure]) -> list[str]:

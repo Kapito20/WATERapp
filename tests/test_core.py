@@ -380,6 +380,19 @@ def test_signature_text_at_limit_is_accepted() -> None:
     assert payload_mgr.signature_bits(text).shape == (payload_mgr.DEFAULT_SIGNATURE_BITS,)
 
 
+def test_signature_text_is_trimmed_before_hashing() -> None:
+    padded = " \t WATERapp 2026 \n"
+
+    assert payload_mgr.clean_signature_text(padded) == "WATERapp 2026"
+    np.testing.assert_array_equal(payload_mgr.signature_bits(padded), payload_mgr.signature_bits("WATERapp 2026"))
+    assert payload_mgr.signature_hex(payload_mgr.signature_bits(" abc ", 256)) == SHA3_256_ABC_HEX
+    assert not np.array_equal(payload_mgr.signature_bits("a b"), payload_mgr.signature_bits("a  b"))
+    limit = " " + "x" * payload_mgr.SIGNATURE_TEXT_MAX_CHARS + " "
+    assert payload_mgr.signature_bits(limit).shape == (payload_mgr.DEFAULT_SIGNATURE_BITS,)
+    with pytest.raises(ValueError):
+        payload_mgr.clean_signature_text(None)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("n_bits", payload_mgr.SIGNATURE_LENGTHS)
 def test_signature_hex_round_trip(n_bits: int) -> None:
     bits = payload_mgr.signature_bits("WATERapp 2026", n_bits)
@@ -2681,6 +2694,14 @@ def test_make_payload_signature_describes_manifest_label_and_carrier() -> None:
         engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=48)
 
 
+def test_make_payload_signature_stores_trimmed_text_with_the_same_digest() -> None:
+    padded = engine.make_payload(engine.PAYLOAD_SIGNATURE, text=f"  {SIGNATURE_TEXT}\n", signature_bits=64)
+    plain = engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=64)
+
+    assert padded == plain
+    assert padded.manifest_entry()["text"] == SIGNATURE_TEXT
+
+
 def test_signature_capacity_is_validated_before_session_moves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace = tmp_path / "workspace"
     engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace)
@@ -3098,3 +3119,129 @@ def test_gui_preset_attack_sweep_and_fpr_roundtrip(
     storage_mgr.save_preset("saved_fpr", fpr_payload, workspace=tmp_path)
     loaded_fpr = storage_mgr.load_preset("saved_fpr", workspace=tmp_path)
     assert loaded_fpr["plan"] == "fpr" and loaded_fpr["with_attacks"] is False and loaded_fpr["attacks"] == []
+
+
+def _signature_preset(text: Any = f"  {SIGNATURE_TEXT} ", signature_bits: Any = 32) -> dict[str, Any]:
+    return {
+        **_sample_preset("podpis"),
+        "plan": "fpr",
+        "payload": {"mode": "signature", "seed": None, "logo": None, "text": text, "signature_bits": signature_bits},
+        "attacks": [],
+        "with_attacks": False,
+    }
+
+
+def test_signature_preset_validation_trims_text_and_checks_length() -> None:
+    normalized = storage_mgr.validate_preset(_signature_preset())
+
+    assert normalized["payload"] == {
+        "mode": "signature",
+        "seed": None,
+        "logo": None,
+        "text": SIGNATURE_TEXT,
+        "signature_bits": 32,
+    }
+    assert "text" not in storage_mgr.validate_preset(_sample_preset())["payload"]
+    for text, length in ((None, 32), ("   ", 32), (SIGNATURE_TEXT, 48), (SIGNATURE_TEXT, True), (SIGNATURE_TEXT, None)):
+        with pytest.raises(ValueError):
+            storage_mgr.validate_preset(_signature_preset(text, length))
+    random_with_text = {**_sample_preset(), "payload": {"mode": "random", "seed": 42, "logo": None, "text": SIGNATURE_TEXT}}
+    with pytest.raises(ValueError, match="text"):
+        storage_mgr.validate_preset(random_with_text)
+
+
+def test_cli_preset_save_and_run_signature_fpr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    folder = _clean_folder(tmp_path)
+    monkeypatch.setattr(storage_mgr, "load_preset", functools.partial(storage_mgr.load_preset, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "save_preset", functools.partial(storage_mgr.save_preset, workspace=workspace))
+    monkeypatch.setattr(engine, "evaluate_fpr", functools.partial(engine.evaluate_fpr, workspace=workspace))
+    runner = CliRunner()
+    base = ["preset", "save", "podpis_fpr", "--plan", "fpr", "--source", str(folder), "-p", "lsb", "--no-attacks"]
+
+    missing_text = runner.invoke(cli_app.app, [*base, "--payload", "signature"])
+    assert missing_text.exit_code != 0
+    saved = runner.invoke(cli_app.app, [*base, "--payload", "signature", "--text", f" {SIGNATURE_TEXT} ", "--signature-bits", "32"])
+    assert saved.exit_code == 0, saved.output
+    payload = storage_mgr.load_preset("podpis_fpr")["payload"]
+    assert payload["text"] == SIGNATURE_TEXT and payload["signature_bits"] == 32
+
+    run = runner.invoke(cli_app.app, ["preset", "run", "podpis_fpr"])
+    assert run.exit_code == 0, run.output
+    rows = storage_mgr.read_signature_results(storage_mgr.current_dir(workspace))
+    assert len(rows) == 3 and not rows["marked"].map(storage_mgr.as_bool).any()
+    assert set(rows["signature_bits"].astype(int)) == {32}
+    assert storage_mgr.read_manifest(storage_mgr.current_dir(workspace))["payload"]["text"] == SIGNATURE_TEXT
+
+
+def test_gui_signature_helpers_preview_panel_and_readiness() -> None:
+    from gui import views as ui
+
+    assert ui.signature_preview_values("   ", 64, "A") is None
+    preview = ui.signature_preview_values(" abc ", 32, "B")
+    assert preview is not None
+    assert preview.digest == SHA3_256_ABC_HEX[:8]
+    assert (preview.copies, preview.tau_bits) == (4096 // 32, metrics.signature_threshold(32))
+    assert preview.false_alarm == pytest.approx(metrics.binomial_fpr(32, preview.tau_bits / 32))
+    assert preview.false_alarm <= metrics.FPR_TARGET
+    assert [label.split(" =")[0] for label, *_ in ui.signature_preview_badges(preview)] == ["L", "r", "τ_L", "P_fa"]
+
+    differing = report_mgr.differing_digits("3a985da7", "3a98ffa7")
+    assert ui.digest_markdown("3a98ffa7", differing) == "3a98:red[**ff**]a7"
+    assert ui.digest_markdown(SHA3_256_ABC_HEX[:16]) == f"{SHA3_256_ABC_HEX[:8]} {SHA3_256_ABC_HEX[8:16]}"
+
+    signature = ui.PayloadSettings("A", engine.PAYLOAD_SIGNATURE, 42, "", 64)
+    assert ui.payload_missing(signature, "krok 2. Ładunek") == ["treść podpisu (krok 2. Ładunek)"]
+    assert ui.payload_missing(ui.PayloadSettings("A", engine.PAYLOAD_SIGNATURE, 42, SIGNATURE_TEXT, 64), "krok") == []
+    assert ui.payload_missing(ui.PayloadSettings("A", engine.PAYLOAD_RANDOM, 42), "krok") == []
+    assert ui.payload_warnings(ui.PayloadSettings("A", engine.PAYLOAD_SIGNATURE, 42, SIGNATURE_TEXT, 256)) == []
+    assert ui.PayloadSettings("A", engine.PAYLOAD_RANDOM, 42).signature_options == {}
+    assert ui.PayloadSettings("B", engine.PAYLOAD_SIGNATURE, 42, SIGNATURE_TEXT, 128).signature_options == {
+        "text": SIGNATURE_TEXT,
+        "signature_bits": 128,
+    }
+    entry = engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=64).manifest_entry()
+    assert ui.format_payload(entry) == f"signature, L=64, „{SIGNATURE_TEXT}”"
+
+    check = engine.SignatureCheck(64, "3a985da74fe225b2", "3a985da74fe225b3", 16, 1, 1, 1 / 64, 19, True, False)
+    readout = ui.signature_readout_from_check(check, 0.02)
+    assert readout.differing_digits == (False,) * 15 + (True,)
+    labels = [label for label, *_ in ui.signature_badges(readout)]
+    assert labels == ["HD/L 1/64", "τ_L 19", "podpis potwierdzony: tak", "odczyt dokładny: nie", "BER kanału 0.0200", "remisy 1"]
+
+
+def test_gui_signature_preset_roundtrip_and_trimmed_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    plugins = engine.discover_plugins()
+    fake_state: dict[str, Any] = {}
+    monkeypatch.setattr(st, "session_state", fake_state)
+    preset = storage_mgr.validate_preset(
+        {**_signature_preset(signature_bits=128), "source": "workspace/datasets/classic", "plugins": [{"plugin": "dwt", "params": {}}]}
+    )
+
+    warnings = ui.apply_preset_to_state(
+        preset,
+        plugins,
+        plan_label="Analiza FPR (obrazy nieznakowane)",
+        uses_folder=True,
+        allow_plugin_ranges=False,
+        allow_attack_ranges=False,
+    )
+    assert warnings == []
+    config = ui.shared_configuration(plugins, allow_plugin_ranges=False, allow_attack_ranges=False)
+    assert (config.payload.mode, config.payload.text, config.payload.signature_bits) == ("signature", SIGNATURE_TEXT, 128)
+    assert {ui.CONFIG_SIGNATURE_TEXT_KEY, ui.CONFIG_SIGNATURE_BITS_KEY} <= fake_state[ui.CONFIG_REGISTRY_KEY]
+
+    back = ui.build_preset_payload("podpis_gui", "", "fpr", config.folder or tmp_path, config, with_attacks=False)
+    storage_mgr.save_preset("podpis_gui", back, workspace=tmp_path)
+    assert storage_mgr.load_preset("podpis_gui", workspace=tmp_path)["payload"] == preset["payload"]
+
+    fake_state[ui.CONFIG_SIGNATURE_TEXT_KEY] = f"\t{SIGNATURE_TEXT}  "
+    ui._strip_text_state(ui.CONFIG_SIGNATURE_TEXT_KEY)
+    assert fake_state[ui.CONFIG_SIGNATURE_TEXT_KEY] == SIGNATURE_TEXT
+    manifest = {"payload": engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=64).manifest_entry()}
+    from_manifest = ui.build_preset_from_manifest("z_sesji", "", {**manifest, "mode": "fpr", "images": ["src/example.png"], "profile": "A", "plugins": []})
+    assert from_manifest["payload"]["text"] == SIGNATURE_TEXT and from_manifest["payload"]["signature_bits"] == 64

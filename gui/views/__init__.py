@@ -178,6 +178,8 @@ CONFIG_PROFILE_KEY: str = "config-profile"
 CONFIG_PAYLOAD_KEY: str = "config-payload"
 CONFIG_LOGO_KEY: str = "config-logo"
 CONFIG_SEED_KEY: str = "config-seed"
+CONFIG_SIGNATURE_TEXT_KEY: str = "config-signature-text"
+CONFIG_SIGNATURE_BITS_KEY: str = "config-signature-bits"
 CONFIG_PLUGIN_RANGE_KEY: str = "config-plugin-range"
 CONFIG_ATTACK_RANGE_KEY: str = "config-attack-range"
 CONFIG_PLAN_KEY: str = "config-plan"
@@ -248,10 +250,56 @@ CASCADE_DISPLAY_SEPARATOR: str = " + "
 CITATION_TWO_AUTHORS: str = " i "
 CITATION_ET_AL: str = " i in."
 NO_ATTACK_HELP: str = f"Wariant `{metrics.NO_ATTACK}`: ekstrakcja z obrazu ze znakiem, bez ataku."
+SIGNATURE_MODE_LABEL: str = "Podpis tekstowy (SHA3)"
 PAYLOAD_MODE_HELP: str = (
     f"`{engine.PAYLOAD_LOGO}` – bity z binaryzacji pliku logo w rozmiarze profilu; "
-    f"`{engine.PAYLOAD_RANDOM}` – bity pseudolosowe z ziarna i nazwy obrazu nośnego."
+    f"`{engine.PAYLOAD_RANDOM}` – bity pseudolosowe z ziarna i nazwy obrazu nośnego; "
+    f"{SIGNATURE_MODE_LABEL} (`{engine.PAYLOAD_SIGNATURE}`) – skrót SHA3-256 tekstu powtórzony na nośniku profilu, "
+    "odczytywany głosowaniem większościowym kopii."
 )
+SIGNATURE_TEXT_LABEL: str = "Treść podpisu"
+SIGNATURE_TEXT_HELP: str = (
+    f"Tekst deklarowany, do {payload_mgr.SIGNATURE_TEXT_MAX_CHARS} znaków: obraz podpisuje skrót SHA3-256 tekstu "
+    "po normalizacji Unicode NFC, więc z obrazu nie odczytuje się tekstu, tylko potwierdza tekst deklarowany. "
+    "Białe znaki na początku i końcu tekstu są obcinane."
+)
+SIGNATURE_TEXT_PLACEHOLDER: str = "np. WATERapp 2026"
+SIGNATURE_BITS_LABEL: str = "Długość podpisu L [bity]"
+SIGNATURE_BITS_HELP: str = (
+    "Pierwsze L bitów skrótu SHA3-256. Nośnik profilu (N bitów) mieści r = N / L kopii podpisu, a odczyt "
+    "rozstrzyga każdy bit większością głosów kopii: krótszy podpis ma więcej kopii, dłuższy – mniejsze ryzyko kolizji."
+)
+SIGNATURE_TEXT_MISSING: str = "treść podpisu"
+SIGNATURE_MIN_COPIES: int = 3
+SIGNATURE_PREVIEW_HEIGHT_REM: float = 13.5
+"""Stała wysokość kafelka podpisu wzorcowego [rem]: w pikselach rośnie z czcionką okna „Styl” jak tekst kafelka."""
+SIGNATURE_TEXT_PREVIEW_CHARS: int = 40
+SIGNATURE_DIGEST_GROUP: int = 8
+ROLE_REFERENCE_SIGNATURE: str = "Podpis wzorcowy"
+ROLE_DECODED_SIGNATURE: str = "Podpis odczytany"
+SIGNATURE_EXPECTED_CAPTION: str = "Skrót oczekiwany"
+SIGNATURE_DECODED_CAPTION: str = "Skrót odczytany"
+SIGNATURE_HAMMING_HELP: str = "Odległość Hamminga HD podpisu odczytanego od wzorcowego i długość podpisu L."
+SIGNATURE_TAU_HELP: str = (
+    f"Próg weryfikacji τ_L: największe e z P(Bin(L, 1/2) ≤ e) ≤ α = {metrics.FPR_TARGET:.1%}; "
+    "podpis jest potwierdzony, gdy HD ≤ τ_L."
+)
+SIGNATURE_COPIES_HELP: str = "Liczba kopii podpisu na nośniku profilu: r = N / L (N – liczba bitów profilu)."
+SIGNATURE_FALSE_ALARM_HELP: str = (
+    "Prawdopodobieństwo fałszywego potwierdzenia odczytu losowego: P_fa = P(Bin(L, 1/2) ≤ τ_L)."
+)
+SIGNATURE_VERIFIED_HELP: str = "Podpis potwierdzony: HD ≤ τ_L (obraz podpisano tekstem deklarowanym)."
+SIGNATURE_EXACT_HELP: str = "Odczyt dokładny: HD = 0 (podpis przetrwał bez błędu bitu)."
+SIGNATURE_RAW_BER_HELP: str = "BER kanału: nośnik powtórzonego podpisu przed głosowaniem większościowym."
+SIGNATURE_TIES_HELP: str = (
+    "Remisy: pozycje podpisu z równą liczbą głosów 0 i 1 przy parzystej liczbie kopii; rozstrzyga kopia pierwsza."
+)
+SIGNATURE_MISSING_READOUT: str = "Brak odczytu podpisu (plik 3_extracted/)."
+SIGNATURE_VERDICT_LABELS: Mapping[bool, tuple[str, str]] = {
+    False: ("podpis potwierdzony", "odczyt dokładny"),
+    True: ("potwierdzony", "dokładny"),
+}
+"""Etykiety chipów werdyktu panelu podpisu: pełne i krótkie (``compact`` – wąska kolumna siatki ``Lab``)."""
 PAYLOAD_SEED_HELP: str = (
     f"Ziarno generatora bitów trybu `{engine.PAYLOAD_RANDOM}`; ten sam obraz nośny i to samo ziarno dają ten sam ładunek."
 )
@@ -266,7 +314,12 @@ RANGE_BOUND_HELP: Mapping[str, str] = {
 }
 PASSED_COLUMN: str = "passed"
 PLUGIN_COLUMN: str = "plugin"
-PAYLOAD_MODES: tuple[str, ...] = (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)
+PAYLOAD_MODES: tuple[str, ...] = (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM, engine.PAYLOAD_SIGNATURE)
+PAYLOAD_MODE_LABELS: Mapping[str, str] = {
+    engine.PAYLOAD_LOGO: engine.PAYLOAD_LOGO,
+    engine.PAYLOAD_RANDOM: engine.PAYLOAD_RANDOM,
+    engine.PAYLOAD_SIGNATURE: SIGNATURE_MODE_LABEL,
+}
 RESULTS_CACHE_ENTRIES: int = 8
 
 USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
@@ -307,11 +360,40 @@ FONT_SCALES: Mapping[str, FontScale] = {
 
 @dataclass(frozen=True)
 class PayloadSettings:
-    """Profil i źródło ładunku konfiguracji wspólnej (argumenty ``profile``, ``payload_mode``, ``seed`` silnika)."""
+    """Profil i źródło ładunku konfiguracji wspólnej (argumenty ``profile``, ``payload_mode``, ``seed`` silnika).
+
+    ``text`` i ``signature_bits`` – treść podpisu (po obcięciu białych znaków) i długość ``L`` trybu ``signature``.
+    """
 
     profile: str
     mode: str
     seed: int
+    text: str = ""
+    signature_bits: int = payload_mgr.DEFAULT_SIGNATURE_BITS
+
+    @property
+    def is_signature(self) -> bool:
+        """Czy ładunek jest podpisem tekstowym (tryb ``signature``)."""
+        return self.mode == engine.PAYLOAD_SIGNATURE
+
+    @property
+    def signature_options(self) -> dict[str, Any]:
+        """Argumenty ``text`` i ``signature_bits`` funkcji silnika; poza trybem ``signature`` – pusty słownik."""
+        if not self.is_signature:
+            return {}
+        return {"text": self.text, "signature_bits": self.signature_bits}
+
+
+@dataclass(frozen=True)
+class SignaturePreview:
+    """Podgląd podpisu przed osadzeniem: skrót szesnastkowy, ``L``, liczba kopii ``r = N / L``, ``τ_L`` i ``P_fa``."""
+
+    digest: str
+    signature_bits: int
+    carrier_bits: int
+    copies: int
+    tau_bits: int
+    false_alarm: float
 
 
 @dataclass(frozen=True)
@@ -330,6 +412,7 @@ class ImageCell:
     dymku podpisu (dla pliku domyślnie jego ścieżka). ``scale_max`` – górna granica paska
     skali mapy różnic; ``None`` dla obrazów bez skali. ``placeholder`` – treść komórki
     zastępczej wyświetlanej zamiast obrazu celowo pominiętego (np. wariant ``none`` w Lab).
+    ``panel`` – zawartość tekstowa rysowana zamiast obrazu (panel podpisu sesji ``signature``).
     """
 
     tile_role: str
@@ -338,6 +421,7 @@ class ImageCell:
     source: str = ""
     scale_max: int | None = None
     placeholder: str = ""
+    panel: Callable[[], None] | None = None
 
     @property
     def help_text(self) -> str:
@@ -579,12 +663,12 @@ def page_header(title: str, description: str) -> DeltaGenerator:
         return st.container(horizontal=True, horizontal_alignment="right")
 
 
-def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
+def tile(role: str, identifier: str, fill_row: bool = False, height: int | None = None) -> DeltaGenerator:
     """Kafelek ``st.container(border=True)`` z kluczem ``tile-<rola>-<identyfikator>`` (rola z ``gui/theme.css``).
 
     Identyfikator jest sprowadzany do znaków ``[a-z0-9-]``, bo klucz staje się klasą CSS ``st-key-*``.
     ``fill_row`` – kafelek w kolumnie siatki dorównuje wysokością najwyższemu kafelkowi wiersza
-    (``height="stretch"``).
+    (``height="stretch"``); ``height`` – stała wysokość w pikselach (np. podgląd podpisu w kroku ładunku).
 
     Raises:
         ValueError: Nieznana rola kafelka.
@@ -592,8 +676,8 @@ def tile(role: str, identifier: str, fill_row: bool = False) -> DeltaGenerator:
     if role not in TILE_ROLES:
         raise ValueError(f"Nieznana rola kafelka {role!r}; dozwolone: {sorted(TILE_ROLES)}.")
     slug = TILE_KEY_INVALID_CHARACTERS.sub("-", identifier.lower()).strip("-")
-    height = TILE_HEIGHT_FILL_ROW if fill_row else TILE_HEIGHT_CONTENT
-    return st.container(border=True, key=f"tile-{role}-{slug}", height=height)
+    resolved: int | str = height if height is not None else TILE_HEIGHT_FILL_ROW if fill_row else TILE_HEIGHT_CONTENT
+    return st.container(border=True, key=f"tile-{role}-{slug}", height=resolved)
 
 
 def danger_key(key: str) -> str:
@@ -1430,9 +1514,13 @@ def all_or_one_mask(column: pd.Series, selected: str) -> pd.Series:
 
 
 def format_payload(payload: Mapping[str, Any]) -> str:
-    """Sekcja ``payload`` manifestu: tryb i ziarno albo plik logo."""
+    """Sekcja ``payload`` manifestu: tryb i ziarno, plik logo albo długość i (skrócony) tekst podpisu."""
     if payload.get("mode") == engine.PAYLOAD_RANDOM:
         return f"{engine.PAYLOAD_RANDOM}, seed={payload.get('seed')}"
+    if payload.get("mode") == engine.PAYLOAD_SIGNATURE:
+        text = str(payload.get("text") or "")
+        shown = text if len(text) <= SIGNATURE_TEXT_PREVIEW_CHARS else f"{text[:SIGNATURE_TEXT_PREVIEW_CHARS]}…"
+        return f"{engine.PAYLOAD_SIGNATURE}, L={payload.get('signature_bits')}, „{shown}”"
     return f"{engine.PAYLOAD_LOGO}, {payload.get('logo')}"
 
 
@@ -1500,9 +1588,227 @@ def profile_control(key: str) -> str:
 
 
 def payload_mode_control(key: str, default_mode: str = engine.PAYLOAD_LOGO) -> str:
-    """Wybór trybu ładunku ``logo`` / ``random`` z opisem w dymku."""
+    """Wybór trybu ładunku ``logo`` / ``random`` / „Podpis tekstowy (SHA3)” z opisem w dymku."""
     _seed(key, default_mode)
-    return st.segmented_control("Tryb ładunku", PAYLOAD_MODES, required=True, help=PAYLOAD_MODE_HELP, key=key)
+    return st.segmented_control(
+        "Tryb ładunku", PAYLOAD_MODES, format_func=PAYLOAD_MODE_LABELS.get, required=True, help=PAYLOAD_MODE_HELP, key=key
+    )
+
+
+def signature_text_control(key: str) -> str:
+    """Pole treści podpisu (``max_chars`` z ``payload_mgr``); białe znaki na brzegach obcina funkcja zwrotna pola.
+
+    Returns:
+        Treść podpisu po obcięciu białych znaków (pusta, gdy pole jest puste).
+    """
+    _seed(key, "")
+    st.text_input(
+        SIGNATURE_TEXT_LABEL,
+        key=key,
+        max_chars=payload_mgr.SIGNATURE_TEXT_MAX_CHARS,
+        placeholder=SIGNATURE_TEXT_PLACEHOLDER,
+        help=SIGNATURE_TEXT_HELP,
+        on_change=_strip_text_state,
+        args=(key,),
+    )
+    return signature_text(key)
+
+
+def signature_text(key: str) -> str:
+    """Treść podpisu ze stanu kontrolki ``key`` po obcięciu białych znaków (``payload_mgr.clean_signature_text``)."""
+    value = st.session_state.get(key, "")
+    return payload_mgr.clean_signature_text(value) if isinstance(value, str) else ""
+
+
+def signature_bits_control(key: str) -> int:
+    """Wybór długości podpisu ``L`` z ``payload_mgr.SIGNATURE_LENGTHS`` (domyślnie ``DEFAULT_SIGNATURE_BITS``)."""
+    _seed(key, payload_mgr.DEFAULT_SIGNATURE_BITS)
+    return int(
+        st.segmented_control(
+            SIGNATURE_BITS_LABEL,
+            payload_mgr.SIGNATURE_LENGTHS,
+            required=True,
+            help=SIGNATURE_BITS_HELP,
+            key=key,
+            width="stretch",
+        )
+    )
+
+
+def signature_preview_values(text: str, signature_bits: int, profile_name: str) -> SignaturePreview | None:
+    """Podgląd podpisu z ``core``: skrót SHA3-256 tekstu obcięty do ``L`` bitów, ``r = N / L``, ``τ_L`` i ``P_fa(τ_L)``.
+
+    Returns:
+        Podgląd albo ``None`` dla pustego tekstu (po obcięciu białych znaków).
+
+    Raises:
+        ValueError: Tekst ponad limit znaków albo ``L`` spoza ``payload_mgr.SIGNATURE_LENGTHS``.
+    """
+    if not payload_mgr.clean_signature_text(text):
+        return None
+    profile = payload_mgr.get_profile(profile_name)
+    tau_bits = metrics.signature_threshold(signature_bits)
+    return SignaturePreview(
+        digest=payload_mgr.signature_hex(payload_mgr.signature_bits(text, signature_bits)),
+        signature_bits=signature_bits,
+        carrier_bits=profile.n_bits,
+        copies=profile.n_bits // signature_bits,
+        tau_bits=tau_bits,
+        false_alarm=metrics.binomial_fpr(signature_bits, tau_bits / signature_bits),
+    )
+
+
+def signature_preview_badges(preview: SignaturePreview) -> list[Badge]:
+    """Chipy podglądu podpisu: ``L``, ``r = N/L``, ``τ_L`` i ``P_fa`` z opisami w dymkach."""
+    return [
+        (f"L = {preview.signature_bits}", "gray", SIGNATURE_BITS_HELP),
+        (f"r = {preview.carrier_bits}/{preview.signature_bits} = {preview.copies}", "gray", SIGNATURE_COPIES_HELP),
+        (f"τ_L = {preview.tau_bits}", "gray", SIGNATURE_TAU_HELP),
+        (f"P_fa = {preview.false_alarm:.1e}", "gray", SIGNATURE_FALSE_ALARM_HELP),
+    ]
+
+
+def signature_preview(preview: SignaturePreview | None, identifier: str) -> None:
+    """Kafelek podpisu wzorcowego o stałej wysokości (zamiast podglądu logo): skrót w ``st.code`` i chipy podglądu.
+
+    Stała wysokość (``SIGNATURE_PREVIEW_HEIGHT_REM`` w pikselach czcionki z okna „Styl”) nie zależy od tekstu ani ``L``,
+    więc wpisywanie tekstu i zmiana długości podpisu nie zmieniają wysokości kafelka ładunku i jego sąsiadów.
+    """
+    with tile(TILE_REFERENCE, identifier, height=round(SIGNATURE_PREVIEW_HEIGHT_REM * font_scale().root_px)):
+        st.caption(ROLE_REFERENCE_SIGNATURE, help="SHA3-256 tekstu po obcięciu białych znaków i NFC, pierwsze L bitów.")
+        if preview is None:
+            st.caption("Wpisz treść podpisu, aby zobaczyć skrót SHA3-256 obcięty do L bitów.")
+            return
+        st.code(preview.digest, language=None, wrap_lines=True)
+        badge_row(signature_preview_badges(preview))
+
+
+def payload_missing(payload: PayloadSettings, step: str) -> list[str]:
+    """Brakujący wybór kroku ładunku (W17): treść podpisu w trybie ``signature``; ``step`` – nazwa kroku w komunikacie."""
+    if payload.is_signature and not payload.text:
+        return [f"{SIGNATURE_TEXT_MISSING} ({step})"]
+    return []
+
+
+def payload_warnings(payload: PayloadSettings) -> list[str]:
+    """Nieblokujące ostrzeżenie trybu ``signature``: profil mieści mniej niż ``SIGNATURE_MIN_COPIES`` kopii podpisu."""
+    if not payload.is_signature:
+        return []
+    copies = payload_mgr.get_profile(payload.profile).n_bits // payload.signature_bits
+    if copies >= SIGNATURE_MIN_COPIES:
+        return []
+    return [
+        f"Profil {payload.profile} mieści r = {copies} kopii podpisu L = {payload.signature_bits}: przy r < "
+        f"{SIGNATURE_MIN_COPIES} głosowanie większościowe nie koryguje błędów kanału (wybierz krótszy podpis)."
+    ]
+
+
+def signature_panel(readout: report_mgr.SignatureReadout | None, compact: bool = False) -> None:
+    """Panel podpisu zamiast znaku odzyskanego: skróty oczekiwany i odczytany (różne cyfry na czerwono) i chipy werdyktu.
+
+    ``compact`` – wąska kolumna (siatka 5 kolumn ``Lab``): krótkie etykiety werdyktów, pełne nazwy w dymkach.
+    """
+    if readout is None:
+        st.caption(SIGNATURE_MISSING_READOUT)
+        return
+    st.caption(SIGNATURE_EXPECTED_CAPTION)
+    st.markdown(digest_markdown(readout.expected_digest))
+    st.caption(SIGNATURE_DECODED_CAPTION)
+    st.markdown(digest_markdown(readout.decoded_digest, readout.differing_digits))
+    badge_row(signature_badges(readout, compact))
+
+
+def digest_markdown(digest: str, differing: Sequence[bool] = ()) -> str:
+    """Skrót szesnastkowy w grupach po ``SIGNATURE_DIGEST_GROUP`` cyfr; cyfry różne od oczekiwanych jako ``:red[…]``."""
+    groups: list[str] = []
+    for start in range(0, len(digest), SIGNATURE_DIGEST_GROUP):
+        end = start + SIGNATURE_DIGEST_GROUP
+        runs = _digit_runs(digest[start:end], differing[start:end])
+        groups.append("".join(f":red[**{run}**]" if marked else run for marked, run in runs))
+    return " ".join(groups)
+
+
+def _digit_runs(digits: str, differing: Sequence[bool]) -> list[tuple[bool, str]]:
+    """Kolejne odcinki cyfr o tym samym oznaczeniu różnicy (brak oznaczenia – cyfra zgodna)."""
+    runs: list[tuple[bool, str]] = []
+    for index, digit in enumerate(digits):
+        marked = bool(differing[index]) if index < len(differing) else False
+        if runs and runs[-1][0] == marked:
+            runs[-1] = (marked, runs[-1][1] + digit)
+        else:
+            runs.append((marked, digit))
+    return runs
+
+
+def signature_badges(readout: report_mgr.SignatureReadout, compact: bool = False) -> list[Badge]:
+    """Chipy panelu podpisu: ``HD/L``, ``τ_L``, werdykty, BER kanału przed głosowaniem i liczba remisów.
+
+    ``compact`` – etykiety werdyktów bez rzeczownika („potwierdzony: tak”, „dokładny: tak”), które mieszczą się
+    w wąskiej kolumnie bez ucięcia wartości.
+    """
+    verified, exact = SIGNATURE_VERDICT_LABELS[compact]
+    return [
+        (f"HD/L {readout.hamming}/{readout.signature_bits}", "gray", SIGNATURE_HAMMING_HELP),
+        (f"τ_L {readout.tau_bits}", "gray", SIGNATURE_TAU_HELP),
+        (f"{verified}: {yes_no(readout.verified)}", "green" if readout.verified else "red", SIGNATURE_VERIFIED_HELP),
+        (f"{exact}: {yes_no(readout.exact)}", "green" if readout.exact else "red", SIGNATURE_EXACT_HELP),
+        (f"BER kanału {format_metric('ber', readout.raw_ber)}", "gray", SIGNATURE_RAW_BER_HELP),
+        (f"remisy {readout.ties}", "gray", SIGNATURE_TIES_HELP),
+    ]
+
+
+def signature_readout_from_check(check: engine.SignatureCheck, raw_ber: float | None) -> report_mgr.SignatureReadout:
+    """Panel podpisu pliku własnego z wyniku ``engine.extract_file(…, text=…)`` (BER kanału z ``FileExtraction.ber``)."""
+    return report_mgr.SignatureReadout(
+        expected_digest=check.expected_digest,
+        decoded_digest=check.decoded_digest,
+        signature_bits=check.signature_bits,
+        copies=check.copies,
+        ties=check.ties,
+        hamming=check.hamming,
+        tau_bits=check.tau_bits,
+        verified=check.verified,
+        exact=check.exact,
+        raw_ber=float("nan") if raw_ber is None else float(raw_ber),
+    )
+
+
+def session_signature_readout(
+    manifest: Mapping[str, Any], row: Mapping[str, Any], capacities: Mapping[tuple[str, ...], int]
+) -> report_mgr.SignatureReadout | None:
+    """Panel podpisu wiersza ``results.csv`` sesji ``signature`` z nośnika ``3_extracted/`` (``report_mgr.signature_readout``).
+
+    ``capacities`` – pojemność ``capacity_bits`` wierszy ``signature_results.csv`` (``signature_capacities``); brak
+    wiersza – długość profilu. Odczyt buforowany po czasie modyfikacji pliku nośnika.
+    """
+    extracted = extracted_file(row)
+    if not extracted.is_file():
+        return None
+    capacity = capacities.get(signature_row_key(row))
+    return _session_signature_readout(
+        str(extracted), extracted.stat().st_mtime_ns, storage_mgr.canonical_json(dict(manifest["payload"])), str(manifest["profile"]), capacity
+    )
+
+
+def signature_row_key(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """Klucz łączący wiersz ``results.csv`` z wierszem ``signature_results.csv`` (``engine.SIGNATURE_ROW_KEYS``)."""
+    return tuple(str(row[column]) for column in engine.SIGNATURE_ROW_KEYS)
+
+
+def signature_capacities(session: Path) -> dict[tuple[str, ...], int]:
+    """Pojemność ``capacity_bits`` wierszy podpisanych ``signature_results.csv`` sesji według ``signature_row_key``."""
+    path = storage_mgr.signature_results_path(session)
+    if not path.is_file():
+        return {}
+    return _signature_capacities(str(session), path.stat().st_mtime_ns)
+
+
+def session_signature_results(session: Path) -> pd.DataFrame:
+    """Wiersze ``signature_results.csv`` sesji buforowane po czasie modyfikacji; brak pliku – pusta ramka."""
+    path = storage_mgr.signature_results_path(session)
+    if not path.is_file():
+        return storage_mgr.read_signature_results(session)
+    return _session_signature_results(str(session), path.stat().st_mtime_ns)
 
 
 def payload_seed_control(label: str, key: str) -> int:
@@ -1554,9 +1860,10 @@ def image_source_step(view: str, kinds: Sequence[str]) -> Path | None:
 
 
 def payload_step(view: str) -> PayloadSettings:
-    """Krok ładunku konfiguracji wspólnej: profil, tryb, logo z wczytaniem i podglądem albo ziarno ``random``.
+    """Krok ładunku konfiguracji wspólnej: profil, tryb, logo z wczytaniem i podglądem, ziarno ``random`` albo podpis.
 
-    Podgląd pokazuje ładunek wybranego profilu (logo po binaryzacji w rozmiarze profilu).
+    Podgląd pokazuje ładunek wybranego profilu (logo po binaryzacji w rozmiarze profilu); w trybie ``signature``
+    – kafelek podpisu wzorcowego o stałej wysokości (skrót, ``L``, ``r``, ``τ_L``, ``P_fa``) bez obrazu.
     """
     profile = profile_control(CONFIG_PROFILE_KEY)
     mode = payload_mode_control(CONFIG_PAYLOAD_KEY)
@@ -1564,6 +1871,8 @@ def payload_step(view: str) -> PayloadSettings:
         seed = payload_seed_control("Ziarno trybu random (seed)", CONFIG_SEED_KEY)
         st.caption("Bity losowe zależą od ziarna i nazwy obrazu nośnego.")
         return PayloadSettings(profile, mode, seed)
+    if mode == engine.PAYLOAD_SIGNATURE:
+        return _signature_step(view, profile)
     imported = image_import_control(f"{view}-logo-import", logo=True, label="Wczytaj logo…")
     if imported:
         st.session_state[CONFIG_LOGO_KEY] = display_path(imported[0])
@@ -1579,6 +1888,24 @@ def payload_step(view: str) -> PayloadSettings:
             ]
         )
     return PayloadSettings(profile, mode, _stored(CONFIG_SEED_KEY, payload_mgr.DEFAULT_RANDOM_SEED))
+
+
+def _signature_step(view: str, profile: str) -> PayloadSettings:
+    """Tryb ``signature`` kroku ładunku: treść podpisu, długość ``L`` i kafelek podpisu wzorcowego."""
+    text = signature_text_control(CONFIG_SIGNATURE_TEXT_KEY)
+    length = signature_bits_control(CONFIG_SIGNATURE_BITS_KEY)
+    preview: SignaturePreview | None = None
+    with input_errors():
+        preview = signature_preview_values(text, length, profile)
+    signature_preview(preview, f"{view}-signature-preview")
+    details(
+        [
+            f"{ROLE_REFERENCE_SIGNATURE} → SHA3-256 tekstu (obcięte białe znaki, NFC), pierwsze `{length}` bitów",
+            f"Nośnik profilu {profile}: podpis powtórzony `r = N / L` razy, kopia `k` na pozycjach `k·L … k·L + L − 1`",
+            "Odczyt: głosowanie większościowe kopii, weryfikacja `HD ≤ τ_L`, odczyt dokładny `HD = 0`",
+        ]
+    )
+    return PayloadSettings(profile, engine.PAYLOAD_SIGNATURE, _stored(CONFIG_SEED_KEY, payload_mgr.DEFAULT_RANDOM_SEED), text, length)
 
 
 def logo_choices() -> dict[str, Path]:
@@ -1799,6 +2126,8 @@ def shared_configuration(
         _stored(CONFIG_PROFILE_KEY, engine.DEFAULT_PROFILE),
         _stored(CONFIG_PAYLOAD_KEY, engine.PAYLOAD_LOGO),
         int(_stored(CONFIG_SEED_KEY, payload_mgr.DEFAULT_RANDOM_SEED)),
+        signature_text(CONFIG_SIGNATURE_TEXT_KEY),
+        int(_stored(CONFIG_SIGNATURE_BITS_KEY, payload_mgr.DEFAULT_SIGNATURE_BITS)),
     )
     logos = logo_choices()
     return SharedConfiguration(
@@ -1812,6 +2141,15 @@ def shared_configuration(
     )
 
 
+def preset_payload_section(mode: str, *, seed: int, logo: str, text: str, signature_bits: int) -> dict[str, Any]:
+    """Sekcja ``payload`` presetu: plik logo, ziarno ``random`` albo tekst i długość podpisu (jak CLI ``preset save``)."""
+    if mode == engine.PAYLOAD_LOGO:
+        return {"mode": engine.PAYLOAD_LOGO, "seed": None, "logo": logo}
+    if mode == engine.PAYLOAD_SIGNATURE:
+        return {"mode": engine.PAYLOAD_SIGNATURE, "seed": None, "logo": None, "text": text, "signature_bits": int(signature_bits)}
+    return {"mode": engine.PAYLOAD_RANDOM, "seed": int(seed), "logo": None}
+
+
 def build_preset_payload(
     name: str,
     description: str,
@@ -1821,10 +2159,12 @@ def build_preset_payload(
     with_attacks: bool,
 ) -> dict[str, Any]:
     """Serializuje bieżącą konfigurację wspólną do słownika zgodnego ze schematem ``storage_mgr.save_preset``."""
-    payload_section = (
-        {"mode": engine.PAYLOAD_LOGO, "seed": None, "logo": display_path(config.logo)}
-        if config.payload.mode == engine.PAYLOAD_LOGO
-        else {"mode": engine.PAYLOAD_RANDOM, "seed": int(config.payload.seed), "logo": None}
+    payload_section = preset_payload_section(
+        config.payload.mode,
+        seed=config.payload.seed,
+        logo=display_path(config.logo),
+        text=config.payload.text,
+        signature_bits=config.payload.signature_bits,
     )
     attacks = (
         [[{"name": step_name, "params": dict(step_params)} for step_name, step_params in cascade] for cascade in config.attacks]
@@ -1886,19 +2226,12 @@ def build_preset_from_manifest(name: str, description: str, manifest: Mapping[st
     ]
     with_attacks = True if plan_key != "fpr" else bool(attacks)
     raw_payload = manifest.get("payload", {})
-    payload_mode = str(raw_payload.get("mode", engine.PAYLOAD_RANDOM))
-    payload_section = (
-        {
-            "mode": engine.PAYLOAD_LOGO,
-            "seed": None,
-            "logo": display_path(project_path(raw_payload["logo"])) if raw_payload.get("logo") else display_path(engine.DEFAULT_LOGO),
-        }
-        if payload_mode == engine.PAYLOAD_LOGO
-        else {
-            "mode": engine.PAYLOAD_RANDOM,
-            "seed": int(raw_payload.get("seed", payload_mgr.DEFAULT_RANDOM_SEED)),
-            "logo": None,
-        }
+    payload_section = preset_payload_section(
+        str(raw_payload.get("mode", engine.PAYLOAD_RANDOM)),
+        seed=int(raw_payload.get("seed") if raw_payload.get("seed") is not None else payload_mgr.DEFAULT_RANDOM_SEED),
+        logo=display_path(project_path(raw_payload["logo"])) if raw_payload.get("logo") else display_path(engine.DEFAULT_LOGO),
+        text=str(raw_payload.get("text") or ""),
+        signature_bits=int(raw_payload.get("signature_bits") or payload_mgr.DEFAULT_SIGNATURE_BITS),
     )
     return {
         "name": name,
@@ -1986,6 +2319,9 @@ def _apply_preset_payload(profile: str, payload: Mapping[str, Any]) -> list[str]
         _set_config_key(CONFIG_PAYLOAD_KEY, mode)
     seed = payload.get("seed")
     _set_config_key(CONFIG_SEED_KEY, int(seed) if seed is not None else payload_mgr.DEFAULT_RANDOM_SEED)
+    if mode == engine.PAYLOAD_SIGNATURE:
+        _set_config_key(CONFIG_SIGNATURE_TEXT_KEY, payload_mgr.clean_signature_text(str(payload.get("text") or "")))
+        _set_config_key(CONFIG_SIGNATURE_BITS_KEY, int(payload.get("signature_bits") or payload_mgr.DEFAULT_SIGNATURE_BITS))
     if mode == engine.PAYLOAD_LOGO:
         stored_logo = payload.get("logo")
         logos = logo_choices()
@@ -3130,7 +3466,9 @@ def _region_chart(
 
 
 def _render_image_cell(cell: ImageCell) -> None:
-    if cell.placeholder:
+    if cell.panel is not None:
+        cell.panel()
+    elif cell.placeholder:
         st.info(cell.placeholder)
     elif cell.available:
         st.image(str(cell.image) if isinstance(cell.image, Path) else cell.image, width="stretch", alt=cell.role)
@@ -3333,6 +3671,33 @@ def _session_results(session: str, mtime_ns: int) -> pd.DataFrame:
 @st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
 def _session_summary(session: str, mtime_ns: int) -> pd.DataFrame:
     return metrics.summarize_results(_session_results(session, mtime_ns))
+
+
+@st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
+def _session_signature_results(session: str, mtime_ns: int) -> pd.DataFrame:
+    return storage_mgr.read_signature_results(Path(session))
+
+
+@st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
+def _signature_capacities(session: str, mtime_ns: int) -> dict[tuple[str, ...], int]:
+    rows = _session_signature_results(session, mtime_ns)
+    marked = rows[rows["marked"].map(storage_mgr.as_bool)] if not rows.empty else rows
+    return {signature_row_key(row): int(row["capacity_bits"]) for row in marked.to_dict(orient="records")}
+
+
+@st.cache_data(show_spinner=False)
+def _session_signature_readout(
+    path: str, mtime_ns: int, payload_json: str, profile_name: str, capacity: int | None
+) -> report_mgr.SignatureReadout | None:
+    manifest = {"payload": json.loads(payload_json), "profile": profile_name}
+    return report_mgr.signature_readout(Path(path), manifest, capacity)
+
+
+def _strip_text_state(key: str) -> None:
+    """Funkcja zwrotna pola tekstu podpisu: obcięcie białych znaków na brzegach przed przebiegiem skryptu."""
+    value = st.session_state.get(key)
+    if isinstance(value, str):
+        st.session_state[key] = payload_mgr.clean_signature_text(value)
 
 
 def cascade_grid(

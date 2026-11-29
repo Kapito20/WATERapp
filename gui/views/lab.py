@@ -12,6 +12,7 @@ bieżącej sesji.
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -334,7 +335,7 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
         args=(PANEL_KEY,),
     )
     if engine_source is not None and config.plugins:
-        st.caption(f"Odpowiednik CLI: `{_cli_command(plan, engine_source, config, with_attacks)}`")
+        st.caption(f"Odpowiednik CLI: {_inline_code(_cli_command(plan, engine_source, config, with_attacks))}")
     if not clicked or engine_source is None:
         return None
     return AnalysisRequest(plan, engine_source, config, with_attacks)
@@ -380,6 +381,7 @@ def _render_preset_loader(plugins: Mapping[str, engine.PluginInfo]) -> None:
             [
                 (plan_label, "blue"),
                 (f"profil {preview['profile']}", "gray"),
+                (ui.format_payload(preview["payload"]), "gray"),
                 (preview["source"], "gray"),
                 (f"algorytmy: {len(preview['plugins'])}", "gray"),
                 (attacks_text, "gray"),
@@ -497,6 +499,7 @@ def _missing_choices(
         elif contract.is_fpr:
             missing.extend(_fpr_non_blind_missing(plugin_choice.entries, count, registry))
 
+    missing.extend(ui.payload_missing(config.payload, "kolumna „Profil i ładunek”"))
     entries = len(plugin_choice.entries)
     if entries < contract.min_plugins:
         if contract.min_plugins > 1:
@@ -569,9 +572,13 @@ def _plan_warnings(
     config: ui.SharedConfiguration,
     registry: Mapping[str, engine.PluginInfo],
 ) -> list[str]:
-    """Nieblokujące ostrzeżenia kontraktu planu: logo w FPR, gęstość zakresu, wtyczka widoczna/stanowa."""
+    """Nieblokujące ostrzeżenia kontraktu planu: logo w FPR, liczba kopii podpisu, gęstość zakresu, wtyczka widoczna/stanowa.
+
+    Podpis (``signature``) jest w planie FPR ładunkiem zrównoważonym jak ``random``, więc nie dostaje ostrzeżenia
+    o referencji ``Bin(K, 1/2)``.
+    """
     contract = PLAN_CONTRACTS[plan]
-    warnings: list[str] = []
+    warnings: list[str] = list(ui.payload_warnings(config.payload))
     if contract.is_fpr and config.payload.mode == engine.PAYLOAD_LOGO:
         warnings.append(
             f"Wybrano ładunek `logo` w planie FPR: niezbalansowane logo zaburza porównanie krzywej FPR(τ) "
@@ -783,11 +790,12 @@ def _cli_command(plan: str, source: Path, config: ui.SharedConfiguration, with_a
     różni się od GUI (``logo``).
     """
     payload = config.payload
-    payload_source = (
-        ["--logo", _cli_argument(ui.display_path(config.logo))]
-        if payload.mode == engine.PAYLOAD_LOGO
-        else ["--seed", str(payload.seed)]
-    )
+    if payload.mode == engine.PAYLOAD_LOGO:
+        payload_source = ["--logo", _cli_argument(ui.display_path(config.logo))]
+    elif payload.is_signature:
+        payload_source = ["--text", _cli_text(payload.text), "--signature-bits", str(payload.signature_bits)]
+    else:
+        payload_source = ["--seed", str(payload.seed)]
     command = "run" if plan == PLAN_SINGLE else "benchmark" if with_attacks else "fpr"
     parts = [
         ui.CLI_PREFIX,
@@ -804,6 +812,17 @@ def _cli_command(plan: str, source: Path, config: ui.SharedConfiguration, with_a
 
 def _cli_argument(text: str) -> str:
     return f'"{text}"' if " " in text else text
+
+
+def _cli_text(text: str) -> str:
+    """Treść podpisu jako argument powłoki: zawsze w cudzysłowie, z ukośnikiem przed cudzysłowem wewnętrznym."""
+    escaped = text.replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _inline_code(text: str) -> str:
+    """Kod w wierszu Markdown; tekst z grawisem dostaje podwójne ograniczniki, aby nie przerwać kodu."""
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
 
 
 def _run(request: AnalysisRequest) -> None:
@@ -826,6 +845,7 @@ def _run_single(image: Path, config: ui.SharedConfiguration) -> None:
             payload_mode=config.payload.mode,
             logo=config.logo,
             seed=config.payload.seed,
+            **config.payload.signature_options,
         )
         st.success(f"Analiza zakończona: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}.")
         ui.stage_errors(report.errors)
@@ -844,6 +864,7 @@ def _run_benchmark(folder: Path, config: ui.SharedConfiguration, fpr: bool) -> N
             on_progress=on_progress,
             fpr=fpr,
             on_evaluate_progress=on_evaluate_progress,
+            **config.payload.signature_options,
         )
         fpr_text = f" i {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME}" if fpr else ""
         st.success(
@@ -863,6 +884,7 @@ def _run_fpr(folder: Path, config: ui.SharedConfiguration) -> None:
             logo=config.logo,
             seed=config.payload.seed,
             on_progress=on_progress,
+            **config.payload.signature_options,
         )
         st.success(
             f"Plan FPR zakończony: {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME} "
@@ -905,12 +927,15 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
         if shown_rows.empty:
             st.info("Brak kombinacji wybranego obrazu, algorytmu i ataku.")
         scales: dict[str, int | None] = {}
+        signature = report_mgr.is_signature_session(manifest)
+        capacities = ui.signature_capacities(storage_mgr.current_dir()) if signature else {}
         with ui.input_errors(), ui.paginated(shown_rows.to_dict(orient="records"), PREVIEW_PAGE_KEY, "Kombinacje") as page:
             for row in page:
                 if row["image"] not in scales:
                     scales[row["image"]] = _image_scale_max(results, row["image"])
                 image_badges = ui.image_chips(manifest, image_name, row["image"])
-                _render_combination(row, ui.cover_file(row["image"]), scales[row["image"]], image_badges)
+                readout_cell = _signature_cell(manifest, row, capacities) if signature else None
+                _render_combination(row, ui.cover_file(row["image"]), scales[row["image"]], image_badges, readout_cell)
 
 
 def _empty_grid_text() -> str:
@@ -940,10 +965,31 @@ def _shared_scale_max(maps: Iterable[np.ndarray | None]) -> int | None:
     return max(peaks, default=0) or None
 
 
+def _signature_cell(
+    manifest: Mapping[str, Any], row: Mapping[str, Any], capacities: Mapping[tuple[str, ...], int]
+) -> ui.ImageCell:
+    """Piąta komórka siatki sesji podpisu: panel „Podpis odczytany” z nośnika ``3_extracted/`` zamiast obrazu znaku."""
+    readout = ui.session_signature_readout(manifest, row, capacities)
+    return ui.ImageCell(
+        ui.TILE_RESULT,
+        ui.ROLE_DECODED_SIGNATURE,
+        None,
+        ui.display_path(ui.extracted_file(row)),
+        panel=partial(ui.signature_panel, readout, compact=True),
+    )
+
+
 def _render_combination(
-    row: Mapping[str, Any], cover: Path, shared_zmax: int | None, image_badges: Sequence[ui.Badge]
+    row: Mapping[str, Any],
+    cover: Path,
+    shared_zmax: int | None,
+    image_badges: Sequence[ui.Badge],
+    readout_cell: ui.ImageCell | None = None,
 ) -> None:
-    """Kafelek kombinacji wtyczka × atak: Obraz oryginalny | Obraz ze znakiem | mapa | Obraz po ataku | Znak odzyskany."""
+    """Kafelek kombinacji wtyczka × atak: Obraz oryginalny | Obraz ze znakiem | mapa | Obraz po ataku | Znak odzyskany.
+
+    ``readout_cell`` – panel „Podpis odczytany” sesji ``signature`` w miejscu znaku odzyskanego.
+    """
     embedded = ui.row_embedded_file(row)
     attacked = ui.row_attacked_file(row)
     extracted = ui.extracted_file(row)
@@ -952,7 +998,13 @@ def _render_combination(
     params = ui.format_plugin_params(row["plugin"], plugin_params)
     attack = ui.attack_label(row)
     passed = ui.yes_no(row[ui.PASSED_COLUMN])
-    recovered = ui.session_logo(extracted) if extracted.is_file() else None
+    if readout_cell is None:
+        recovered = ui.session_logo(extracted) if extracted.is_file() else None
+        result_cell = ui.ImageCell(ui.TILE_RESULT, ui.ROLE_RECOVERED_MARK, recovered, ui.display_path(extracted))
+        result_line = f"{ui.ROLE_RECOVERED_MARK} → `{ui.display_path(extracted)}`"
+    else:
+        result_cell = readout_cell
+        result_line = f"{ui.ROLE_DECODED_SIGNATURE}: głosowanie kopii nośnika `{ui.display_path(extracted)}`"
     identifier = f"lab-{extracted.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
         ui.badge_row(
@@ -970,7 +1022,7 @@ def _render_combination(
                 ui.ImageCell(ui.TILE_NEUTRAL, ui.ROLE_EMBEDDED, embedded),
                 ui.difference_cell(cover, embedded, ui.ROLE_EMBEDDING_MAP, zmax=shared_zmax),
                 _attacked_cell(attacked, no_attack),
-                ui.ImageCell(ui.TILE_RESULT, ui.ROLE_RECOVERED_MARK, recovered, ui.display_path(extracted)),
+                result_cell,
             ],
             key=identifier,
         )
@@ -980,7 +1032,7 @@ def _render_combination(
                 f"{ui.ROLE_ORIGINAL} → `{ui.display_path(cover)}`",
                 f"{ui.ROLE_EMBEDDED} → `{ui.display_path(embedded)}`",
                 *attacked_line,
-                f"{ui.ROLE_RECOVERED_MARK} → `{ui.display_path(extracted)}`",
+                result_line,
                 f"Algorytm {ui.plugin_label(row['plugin'])} · params `{params}` · atak `{attack}` · "
                 f"profil `{row['profile']}`",
             ]

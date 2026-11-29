@@ -19,6 +19,7 @@ CLI_PREFIX: str = ui.CLI_PREFIX
 STAGE_ARROW: str = " → "
 STATUS_SEPARATOR: str = " · "
 NO_SESSION: str = "Brak aktywnej sesji"
+HEADER_TOOLS_KEY: str = "header-tools"
 
 ATTACK_SYNTAX: tuple[str, ...] = (
     "--attack jpeg:quality=50",
@@ -64,6 +65,7 @@ TABS: tuple[Tab, ...] = (
         (
             "embed <obraz|folder> --plugin <klucz>[:param=wartość,...] --profile A --payload logo --logo <plik>",
             "embed <obraz|folder> --plugin <klucz> --plugin <klucz> --profile B --payload random --seed 42",
+            'embed <obraz|folder> --plugin <klucz> --profile A --payload signature --text "<tekst>" --signature-bits 64',
             "import <plik>... [--logo]",
             "import <plik> --region x,y,width,height",
             "import <folder>",
@@ -89,6 +91,8 @@ TABS: tuple[Tab, ...] = (
             "extract",
             "extract --file <plik> --plugin <klucz>[:param=wartość,...] --profile A [--cover <nośnik>] "
             "[--logo <plik>] --output <folder>",
+            "extract --file <plik> --plugin <klucz>[:param=wartość,...] --profile A [--cover <nośnik>] "
+            '--text "<tekst>" [--signature-bits 64] --output <folder>',
             "report --pdf <plik.pdf>",
         ),
     ),
@@ -103,6 +107,9 @@ TABS: tuple[Tab, ...] = (
             "benchmark <folder> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
             "--profile A --payload random --seed 42 [--fpr]",
             "fpr <folder> --plugin <klucz>[:param=wartość,...] --profile A --payload random --seed 42",
+            'benchmark <folder> --plugin <klucz> --attack <atak> --profile A --payload signature --text "<tekst>" '
+            "--signature-bits 64 [--fpr]",
+            'fpr <folder> --plugin <klucz> --profile A --payload signature --text "<tekst>" --signature-bits 64',
         ),
         shows_attack_syntax=True,
         shows_plugin_syntax=True,
@@ -171,6 +178,10 @@ def render_help(tab: Tab) -> None:
             for name, profile in payload_mgr.PROFILES.items()
         )
         + "\n- Kalibracja siły: domyślne `params` wtyczek dają PSNR `40 ± 1 dB` dla profilu A."
+        + f"\n- {ui.SIGNATURE_MODE_LABEL}: pierwsze `L` ∈ "
+        + f"`{{{', '.join(map(str, payload_mgr.SIGNATURE_LENGTHS))}}}` bitów SHA3-256 tekstu (białe znaki na brzegach "
+        + "obcinane, normalizacja NFC), powtórzone `r = N / L` razy na nośniku profilu; odczyt głosuje kopiami "
+        + f"większościowo, a podpis jest potwierdzony przy `HD ≤ τ_L` (`P_fa ≤ {metrics.FPR_TARGET:.1%}`)."
     )
     st.markdown("**Progi kolumny passed**")
     st.markdown(
@@ -193,7 +204,10 @@ def render_help(tab: Tab) -> None:
 
 
 def main() -> None:
-    """Arkusz ról kafelków, wielkość czcionki i obrazów, nawigacja, pasek sesji (znacznik po wykonaniu widoku), okna „Styl” i „Pomoc”."""
+    """Arkusz ról kafelków, wielkość czcionki i obrazów, nawigacja z oknami „Styl” i „Pomoc” przy prawej krawędzi, znacznik sesji.
+
+    Znacznik sesji jest wypełniany po wykonaniu widoku, więc pokazuje stan po jego akcjach.
+    """
     st.set_page_config(page_title="WATERapp", layout="wide", initial_sidebar_state="collapsed")
     st.html(THEME_STYLESHEET)
     ui.apply_style_settings()
@@ -201,14 +215,14 @@ def main() -> None:
     current_page = st.navigation(list(pages.values()), position="top")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)
 
-    marker_column, tools_column = st.columns([4, 1], vertical_alignment="center")
-    marker = marker_column.empty()
-    with tools_column, st.container(horizontal=True, horizontal_alignment="right"):
+    # Streamlit nie przyjmuje widżetów do górnej nawigacji: klucz pozwala theme.css przypiąć kontener do nagłówka.
+    with st.container(key=HEADER_TOOLS_KEY, horizontal=True, horizontal_alignment="right", width="content"):
         with st.popover("Styl", icon=":material/palette:"):
             ui.render_style_settings()
         with st.popover("Pomoc", icon=":material/help:"):
             render_help(current_tab)
 
+    marker = st.empty()
     ui.persist_configuration(current_tab.title)
     current_page.run()
     marker.page_link(pages[SESSION_TAB_TITLE], label=session_marker())

@@ -203,10 +203,24 @@ class DecodedSignature:
     ties: int
 
 
+def clean_signature_text(text: str) -> str:
+    """Treść podpisu bez białych znaków na brzegach (``str.strip``) – postać zapisywana w manifeście i haszowana.
+
+    Spacje i znaki nowej linii wewnątrz tekstu pozostają bez zmian.
+
+    Raises:
+        ValueError: Wartość nie jest tekstem.
+    """
+    if not isinstance(text, str):
+        raise ValueError(f"Treść podpisu musi być tekstem, otrzymano: {type(text).__name__}.")
+    return text.strip()
+
+
 def signature_bits(text: str, n_bits: int = DEFAULT_SIGNATURE_BITS) -> np.ndarray:
-    """Wyznacza ``n_bits`` bitów (MSB-first) skrótu SHA3-256 tekstu po normalizacji Unicode NFC.
+    """Wyznacza ``n_bits`` bitów (MSB-first) skrótu SHA3-256 tekstu po obcięciu białych znaków i normalizacji NFC.
 
     Skrót FIPS 202 jest obcinany do ``n_bits`` skrajnych lewych bitów (NIST SP 800-107 Rev. 1).
+    Białe znaki na brzegach (``clean_signature_text``) nie zmieniają podpisu.
 
     Raises:
         ValueError: Pusty tekst (lub same białe znaki), tekst ponad ``SIGNATURE_TEXT_MAX_CHARS``
@@ -292,13 +306,14 @@ def decode_signature(
 
 
 def _validate_signature_text(text: str) -> str:
-    if not isinstance(text, str) or not text.strip():
+    cleaned = clean_signature_text(text)
+    if not cleaned:
         raise ValueError("Treść podpisu nie może być pusta ani składać się wyłącznie z białych znaków.")
-    if len(text) > SIGNATURE_TEXT_MAX_CHARS:
+    if len(cleaned) > SIGNATURE_TEXT_MAX_CHARS:
         raise ValueError(
-            f"Treść podpisu przekracza limit {SIGNATURE_TEXT_MAX_CHARS} znaków (otrzymano: {len(text)})."
+            f"Treść podpisu przekracza limit {SIGNATURE_TEXT_MAX_CHARS} znaków (otrzymano: {len(cleaned)})."
         )
-    return unicodedata.normalize("NFC", text)
+    return unicodedata.normalize("NFC", cleaned)
 
 
 def _validate_signature_length(n_bits: int) -> int:

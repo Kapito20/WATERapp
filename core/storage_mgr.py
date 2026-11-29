@@ -45,7 +45,16 @@ from core.image_mgr import (
     to_cover,
 )
 from core.metrics import NO_ATTACK
-from core.payload_mgr import PROFILES, BinaryLogo, PayloadProfile, binarize_logo, load_logo_rgb
+from core.payload_mgr import (
+    PROFILES,
+    SIGNATURE_LENGTHS,
+    BinaryLogo,
+    PayloadProfile,
+    binarize_logo,
+    clean_signature_text,
+    load_logo_rgb,
+    signature_bits,
+)
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
@@ -63,7 +72,9 @@ PRESET_SUFFIX: str = ".json"
 RESERVED_SESSION_NAMES: frozenset[str] = frozenset({CURRENT_DIR_NAME, PREVIOUS_DIR_NAME})
 PRESET_PLANS: tuple[str, ...] = ("single", "compare", "attack_sweep", "plugin_sweep", "fpr")
 """Dozwolone identyfikatory planów analizy w plikach presetów ``workspace/presets/<nazwa>.json``."""
-PRESET_PAYLOAD_MODES: tuple[str, ...] = ("logo", "random")
+PRESET_PAYLOAD_MODES: tuple[str, ...] = ("logo", "random", "signature")
+PRESET_SIGNATURE_MODE: str = "signature"
+"""Tryb ładunku presetu z treścią podpisu ``text`` i długością ``signature_bits`` (podpis tekstowy SHA3)."""
 PRESET_REQUIRED_KEYS: tuple[str, ...] = (
     "name",
     "description",
@@ -1021,7 +1032,8 @@ def validate_preset(payload: Mapping[str, Any], *, expected_name: str | None = N
     """Waliduje i normalizuje słownik presetu analizy ``workspace/presets/<nazwa>.json``.
 
     Wymagane pola: ``name``, ``description``, ``plan``, ``source``, ``profile``, ``payload``
-    (``mode``, ``seed``, ``logo``), ``plugins`` (lista ``{"plugin": ..., "params": {...}}``),
+    (``mode``, ``seed``, ``logo``; w trybie ``signature`` także ``text`` i ``signature_bits``),
+    ``plugins`` (lista ``{"plugin": ..., "params": {...}}``),
     ``attacks`` (lista kaskad ``[{"name": ..., "params": {...}}, ...]``) oraz ``with_attacks``.
 
     Raises:
@@ -1164,7 +1176,24 @@ def _validate_preset_payload(raw: Any) -> dict[str, Any]:
     logo = raw.get("logo")
     if logo is not None and (not isinstance(logo, str) or not logo.strip()):
         raise ValueError(f"Pole 'logo' w presecie musi być niepustą ścieżką albo null, otrzymano: {logo!r}.")
-    return {"mode": mode, "seed": seed, "logo": logo.strip() if isinstance(logo, str) else None}
+    normalized: dict[str, Any] = {"mode": mode, "seed": seed, "logo": logo.strip() if isinstance(logo, str) else None}
+    if mode == PRESET_SIGNATURE_MODE:
+        normalized.update(_validate_preset_signature(raw.get("text"), raw.get("signature_bits")))
+    elif raw.get("text") is not None:
+        raise ValueError(f"Pole 'text' presetu dotyczy wyłącznie trybu ładunku {PRESET_SIGNATURE_MODE!r}.")
+    return normalized
+
+
+def _validate_preset_signature(text: Any, length: Any) -> dict[str, Any]:
+    """Treść podpisu presetu po obcięciu białych znaków i długość ``L`` z walidacją ``payload_mgr.signature_bits``."""
+    if not isinstance(text, str):
+        raise ValueError(f"Tryb ładunku {PRESET_SIGNATURE_MODE!r} presetu wymaga tekstu w polu 'text', otrzymano: {text!r}.")
+    if isinstance(length, bool) or not isinstance(length, int) or length not in SIGNATURE_LENGTHS:
+        raise ValueError(
+            f"Pole 'signature_bits' presetu musi należeć do {list(SIGNATURE_LENGTHS)}, otrzymano: {length!r}."
+        )
+    signature_bits(text, length)
+    return {"text": clean_signature_text(text), "signature_bits": length}
 
 
 def _validate_preset_plugins(raw: Any) -> list[dict[str, Any]]:

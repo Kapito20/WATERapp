@@ -101,10 +101,12 @@ PAYLOAD_HELP = (
     "Źródło ładunku: logo (plik --logo), random (ziarno --seed) albo signature "
     "(skrót SHA3 tekstu --text powtórzony na nośniku profilu i dekodowany głosowaniem większościowym)."
 )
-PRESET_PAYLOAD_HELP = "Źródło ładunku: logo (plik --logo) albo random (ziarno --seed)."
+PRESET_PAYLOAD_HELP = (
+    "Źródło ładunku: logo (plik --logo), random (ziarno --seed) albo signature (tekst --text, długość --signature-bits)."
+)
 TEXT_HELP = (
-    f"Treść podpisu trybu signature (niepusta, do {payload_mgr.SIGNATURE_TEXT_MAX_CHARS} znaków; "
-    "normalizacja Unicode NFC przed SHA3-256)."
+    f"Treść podpisu trybu signature (niepusta, do {payload_mgr.SIGNATURE_TEXT_MAX_CHARS} znaków; białe znaki "
+    "na brzegach obcinane, normalizacja Unicode NFC przed SHA3-256)."
 )
 SIGNATURE_BITS_HELP = "Długość podpisu L w bitach (pierwsze L bitów SHA3-256); liczba kopii r = długość profilu / L."
 FILE_TEXT_HELP = "Tekst deklarowany dla --file: weryfikacja podpisu głosowaniem większościowym (wyklucza --logo)."
@@ -647,6 +649,10 @@ def preset_save(
     ] = PresetPayloadMode(engine.PAYLOAD_RANDOM),
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+    text: Annotated[str | None, typer.Option("--text", help=TEXT_HELP)] = None,
+    signature_bits: Annotated[
+        SignatureLength, typer.Option("--signature-bits", help=SIGNATURE_BITS_HELP)
+    ] = DEFAULT_SIGNATURE_LENGTH,
     description: Annotated[str, typer.Option("--description", "-d", help="Krótki opis założeń presetu.")] = "",
     with_attacks: Annotated[
         bool | None,
@@ -655,17 +661,14 @@ def preset_save(
     overwrite: Annotated[bool, typer.Option("--overwrite", help="Nadpisz istniejący preset o tej nazwie.")] = False,
 ) -> None:
     """Zapisuje konfigurację analizy jako plik workspace/presets/<nazwa>.json."""
+    _require_signature_text(payload, text)
     with _user_errors():
         active_attacks = bool(attacks) if (plan == PresetPlan("fpr") and with_attacks is None) else (
             True if with_attacks is None else with_attacks
         )
         preset_plugins = _build_preset_plugins(plugins, profile.value)
         preset_attacks = _build_preset_attacks(attacks or []) if active_attacks else []
-        payload_section = (
-            {"mode": engine.PAYLOAD_LOGO, "seed": None, "logo": storage_mgr.display_path(logo or engine.DEFAULT_LOGO)}
-            if payload.value == engine.PAYLOAD_LOGO
-            else {"mode": engine.PAYLOAD_RANDOM, "seed": seed, "logo": None}
-        )
+        payload_section = _preset_payload_section(payload.value, logo, seed, text, int(signature_bits.value))
         preset = {
             "name": name,
             "description": description,
@@ -704,6 +707,10 @@ def preset_run(
         payload_section = preset["payload"]
         logo = storage_mgr.project_path(payload_section["logo"]) if payload_section["logo"] else None
         seed = payload_section["seed"] if payload_section["seed"] is not None else payload_mgr.DEFAULT_RANDOM_SEED
+        signature_options = {
+            "text": payload_section.get("text"),
+            "signature_bits": payload_section.get("signature_bits") or payload_mgr.DEFAULT_SIGNATURE_BITS,
+        }
     console.print(
         f"Preset [bold]{name}[/bold] ({preset['plan']}): {preset['source']} · profil {preset['profile']} · "
         f"algorytmy: {len(plugins)} · ataki: {len(attacks) if preset['with_attacks'] else 'wyłączone'}",
@@ -719,9 +726,11 @@ def preset_run(
                 payload_mode=payload_section["mode"],
                 logo=logo,
                 seed=seed,
+                **signature_options,
             )
         _print_results(report.results)
         _print_results_location()
+        _print_signature_location(report.signature_results)
         _finish(report.errors)
         return
     if preset["plan"] == "fpr" and not preset["with_attacks"]:
@@ -734,10 +743,12 @@ def preset_run(
                 logo=logo,
                 seed=seed,
                 on_progress=on_progress,
+                **signature_options,
             )
         if report.fpr_results is not None:
             _print_fpr_tables(report.fpr_results, None, f"Plan FPR ({name})")
         _print_fpr_location()
+        _print_signature_location(report.signature_results)
         _finish(report.errors)
         return
     with_fpr = preset["plan"] == "fpr"
@@ -753,6 +764,7 @@ def preset_run(
             on_progress=on_progress,
             fpr=with_fpr,
             on_evaluate_progress=on_evaluate_progress,
+            **signature_options,
         )
     if not report.results.empty:
         _print_summary(metrics.summarize_results(report.results), f"Raport zbiorczy ({name})")
@@ -760,6 +772,7 @@ def preset_run(
     if report.fpr_results is not None:
         _print_fpr_tables(report.fpr_results, report.results, f"Plan FPR ({name})")
         _print_fpr_location()
+    _print_signature_location(report.signature_results)
     _finish(report.errors)
 
 
@@ -970,6 +983,17 @@ def _print_signature_summary(signature_results: pd.DataFrame, title: str) -> Non
     text = report_mgr.format_signature_summary(report_mgr.signature_summary(signature_results))
     _print_text_table(text, f"{title} – udziały k/n z {metrics.CONFIDENCE_LEVEL:.0%} CI Wilsona, średnie ± odchylenie")
     console.print(report_mgr.SIGNATURE_LEGEND, highlight=False)
+
+
+def _preset_payload_section(
+    mode: str, logo: Path | None, seed: int, text: str | None, signature_bits: int
+) -> dict[str, Any]:
+    """Sekcja ``payload`` presetu: logo, ziarno albo tekst i długość podpisu (walidacja – ``storage_mgr.save_preset``)."""
+    if mode == engine.PAYLOAD_LOGO:
+        return {"mode": engine.PAYLOAD_LOGO, "seed": None, "logo": storage_mgr.display_path(logo or engine.DEFAULT_LOGO)}
+    if mode == engine.PAYLOAD_SIGNATURE:
+        return {"mode": engine.PAYLOAD_SIGNATURE, "seed": None, "logo": None, "text": text, "signature_bits": signature_bits}
+    return {"mode": engine.PAYLOAD_RANDOM, "seed": seed, "logo": None}
 
 
 def _require_signature_text(payload: StrEnum, text: str | None) -> None:
