@@ -883,6 +883,7 @@ def render_style_settings() -> None:
         list(FONT_SCALES),
         default=DEFAULT_FONT_SIZE,
         required=True,
+        width="stretch",
         key=FONT_SIZE_KEY,
         help=" · ".join(
             f"{label}: aplikacja {scale.root_px} px, wykresy ×{scale.chart_scale:g}" for label, scale in FONT_SCALES.items()
@@ -894,6 +895,7 @@ def render_style_settings() -> None:
         list(IMAGE_MAX_WIDTHS_REM),
         default=DEFAULT_IMAGE_SIZE,
         required=True,
+        width="stretch",
         key=IMAGE_SIZE_KEY,
         help="Najwięcej szerokości obrazu w wierszach kafelków; rośnie z wielkością czcionki. "
         + " · ".join(f"{label}: {width:g} rem" for label, width in IMAGE_MAX_WIDTHS_REM.items()),
@@ -909,6 +911,7 @@ def _render_chart_settings() -> None:
         default=CHART_BACKGROUND_DARK,
         required=True,
         key=CHART_BACKGROUND_KEY,
+        width="stretch",
         help="Tło wykresów zakładki Analiza. Jasne poprawia czytelność na projektorze i na zrzutach ekranu; PDF jest zawsze jasny.",
     )
     selected = st.segmented_control(
@@ -917,6 +920,7 @@ def _render_chart_settings() -> None:
         default=report_mgr.DEFAULT_HEATMAP_COLORSCALE,
         required=True,
         key=HEATMAP_COLORSCALE_KEY,
+        width="stretch",
         help="Percepcyjnie jednorodna skala barw (bez czerwono-zielonej RdYlGn_r), rozróżnialna przy deuteranopii i protanopii.",
     )
     resolved = selected if selected in report_mgr.HEATMAP_COLORSCALES else report_mgr.DEFAULT_HEATMAP_COLORSCALE
@@ -925,11 +929,7 @@ def _render_chart_settings() -> None:
         width="stretch",
         alt=f"Pasek gradientu skali barw {resolved} od 0 do {metrics.RANDOM_GUESS_BER} BER",
     )
-    st.caption(f"`0 … {metrics.RANDOM_GUESS_BER}` (BER)")
-    st.caption(
-        "Skala dotyczy macierzy średniego BER i macierzy TPR@0.1%FPR w Analiza oraz raportu PDF; "
-        f"mapy różnic zachowują stałą skalę `{DIFFERENCE_COLOR_SCALE}`."
-    )
+    
 
 
 def export_pdf_report(session: Path, initial_name: str, compare_session: Path | None = None) -> None:

@@ -184,7 +184,7 @@ cel17 (dodatek D1 – wykonać po celu 14, przed `18.1`; szczegóły: `audyt_pop
  2) Tryb `signature` w silniku, zapis `signature_results.csv` i opcje CLI (`audyt_poprawki.md` §17 – etap `17.2`). [wykonane]
  3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF bez obrazów znaku (`audyt_poprawki.md` §17 – etap `17.3`). [wykonane]
  4) GUI: tryb „Podpis tekstowy (SHA3)” i widok „Weryfikacja podpisu” (`audyt_poprawki.md` §17 – etap `17.4`).
- 5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku (`audyt_poprawki.md` §17 – etap `17.5`).
+ 5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku (`audyt_poprawki.md` §17 – etap `17.5`). [wykonane]
  Wykonanie każdego podpunktu oznacz `[wykonane]` w `audyt_poprawki.md` oraz w `instrukcje.md`.
 
 cel18 (końcowa regresja – wykonać po celu 17; szczegóły: `poprawki_gui.md` §18)

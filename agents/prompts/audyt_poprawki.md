@@ -279,6 +279,7 @@ Ponadto `report --pdf` dla sesji podpisu kończy się kodem 0, a strony sprawdza
 
 17.4. (Podpunkt 4) GUI: tryb „Podpis tekstowy (SHA3)” i widok „Weryfikacja podpisu”.
 Przeczytaj `aplikacja.md` §D1 oraz `gui.md` §5, §6, §7.2, §7.4, §7.5, §7.6, §8 i §10; przed kodem skill `developing-with-streamlit` (dokumentacja Streamlit z `.venv`). Zmieniaj wyłącznie `gui/app.py` (okno „Pomoc”), `gui/views/__init__.py`, `gui/views/embedding.py`, `gui/views/extraction.py`, `gui/views/lab.py`, `gui/views/analysis.py`, `tests/test_core.py` (pomocniki GUI bez Streamlit) i `gui.md` §6–§8 i §10:
+Decyzje użytkownika 2026-11-29: etap realizowany po zadaniu `15.10` (te same pliki GUI) i po `17.5`, w pełnym zakresie; presety analizy obsługują tryb `signature` – dodatkowo zmieniaj `core/storage_mgr.py` (`PRESET_PAYLOAD_MODES` i walidacja sekcji `payload` z `text` i `signature_bits`), `cli/cli_app.py` (`preset save --payload signature --text … --signature-bits L`, `preset run`) i `02_ARCHITECTURE.md` §3 (reguła 10) oraz §4.
 * (1) **Krok ładunku (`payload_step`: `Osadzanie` i kolumna 2 `Lab`):**
   * trzeci tryb `signature` z etykietą „Podpis tekstowy (SHA3)”;
   * kontrolki konfiguracji wspólnej `config-signature-text` (`st.text_input`, `max_chars = SIGNATURE_TEXT_MAX_CHARS`) i `config-signature-bits` (`st.segmented_control` 32 / 64 / 128 / 256), zachowywane po zmianie zakładki przez `ui.persist_configuration` i `_seed` (bez `value=` i `index=`);
@@ -300,7 +301,7 @@ Weryfikacja: `AppTest` w kopii izolowanej (skrypt jednorazowy w `agents/scratchp
 
 Ponadto `pytest tests/` zielony, `check_docs.py` OK, `pre-commit run --all-files` OK oraz ocena wizualna w przeglądarce.
 
-17.5. (Podpunkt 5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku.
+17.5. (Podpunkt 5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku. [wykonane]
 Przeczytaj `aplikacja.md` §D1. Zmieniaj wyłącznie `logs/dev_journal.md`, `aplikacja.md` §D1 (status „zrealizowany” i wnioski) oraz oznaczenia `[wykonane]`. Sesje wykonuj w kopii izolowanej i zapisuj w `workspace/saved/`:
 * plan „Porównanie algorytmów” na `workspace/datasets/classic/` (5 obrazów): wszystkie wtyczki profilu A (z `HiDDeN`), 8 ataków klasycznych, ładunek `signature` z jednym tekstem dla `L = 32`, `L = 64` i `L = 256` oraz profil B z `L = 256` (bez `HiDDeN`);
 * plan FPR z ładunkiem `signature` (`L = 64`) na tym samym zbiorze.
