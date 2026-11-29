@@ -2525,3 +2525,170 @@ def test_analysis_chart_background_switches_theme_and_palette(monkeypatch: pytes
     assert dark_theme == "streamlit" and dark_figure.layout.paper_bgcolor is None
     assert light_theme is None and light_figure.layout.paper_bgcolor == report_mgr.PDF_BACKGROUND_HEX
     assert light_figure.layout.font.color == report_mgr.DARK_TEXT_HEX
+
+
+SIGNATURE_TEXT = "WATERapp 2026"
+
+
+@pytest.fixture(scope="module")
+def signature_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Sesja podpisu (L = 32): 2 obrazy × lsb, dct × none i przebieg jpeg.quality, z planem FPR (wiersze nieznakowane)."""
+    root = tmp_path_factory.mktemp("podpis")
+    folder = root / "obrazy"
+    folder.mkdir()
+    shutil.copy(EXAMPLE_IMAGE, folder / "a.png")
+    shutil.copy(PROJECT_ROOT / "workspace" / "datasets" / "classic" / "4.2.07_peppers.png", folder / "b.png")
+    workspace = root / "workspace"
+    report = engine.benchmark(
+        folder,
+        ["lsb", "dct"],
+        ["jpeg:quality=30..70..20"],
+        payload_mode=engine.PAYLOAD_SIGNATURE,
+        text=SIGNATURE_TEXT,
+        signature_bits=32,
+        workspace=workspace,
+        fpr=True,
+    )
+    assert report.errors == []
+    return workspace
+
+
+def _signature_session(workspace: Path) -> Path:
+    return storage_mgr.current_dir(workspace)
+
+
+def test_signature_session_has_signature_scenarios_and_no_marks(signature_workspace: Path) -> None:
+    session = _signature_session(signature_workspace)
+    signature_results = storage_mgr.read_signature_results(session)
+    results = storage_mgr.read_results(session)
+
+    kinds = [scenario.kind for scenario in report_mgr.detect_signature_scenarios(signature_results, signature_workspace)]
+    result_kinds = {scenario.kind for scenario in report_mgr.detect_scenarios(results, signature_workspace)}
+
+    assert kinds == [
+        report_mgr.SCENARIO_SIGNATURE_MATRIX,
+        report_mgr.SCENARIO_SIGNATURE_GAIN,
+        report_mgr.SCENARIO_SIGNATURE_HAMMING,
+        report_mgr.SCENARIO_SIGNATURE_PARAM,
+        report_mgr.SCENARIO_SIGNATURE_FALSE,
+    ]
+    assert report_mgr.SCENARIO_MARKS not in result_kinds
+    assert {report_mgr.SCENARIO_QUALITY, report_mgr.SCENARIO_ROBUSTNESS, report_mgr.SCENARIO_TRADEOFF} <= result_kinds
+    assert report_mgr.is_signature_session(storage_mgr.read_manifest(session))
+    assert report_mgr.is_signature_results(results)
+
+
+def test_logo_and_random_sessions_keep_marks_scenario(results: pd.DataFrame) -> None:
+    random_kinds = [scenario.kind for scenario in report_mgr.detect_scenarios(results)]
+    logo_kinds = [scenario.kind for scenario in report_mgr.detect_scenarios(results.assign(payload="logo:logo.png"))]
+
+    assert report_mgr.SCENARIO_MARKS in random_kinds
+    assert logo_kinds == random_kinds
+    assert not report_mgr.is_signature_results(results)
+    assert not report_mgr.detect_signature_scenarios(storage_mgr.read_signature_results(Path("brak_sesji")))
+
+
+def test_signature_summary_shares_use_wilson_interval(signature_workspace: Path) -> None:
+    signature_results = storage_mgr.read_signature_results(_signature_session(signature_workspace))
+
+    summary = report_mgr.signature_summary(signature_results, signature_workspace)
+
+    assert list(summary.columns) == list(report_mgr.SIGNATURE_SUMMARY_COLUMNS)
+    assert summary["marked"].tolist() == sorted(summary["marked"].tolist(), reverse=True)
+    assert (~summary["marked"]).sum() == 2 and summary["marked"].sum() == 2 * 4
+    for row in summary.to_dict("records"):
+        for flag in report_mgr.SIGNATURE_FLAGS:
+            successes = int(row[f"{flag}_count"])
+            low, high = metrics.wilson_interval(successes, int(row["n"]))
+            assert row[f"{flag}_share"] == pytest.approx(successes / row["n"])
+            assert (row[f"{flag}_share_ci_low"], row[f"{flag}_share_ci_high"]) == pytest.approx((low, high))
+            assert 0.0 <= row[f"{flag}_share_ci_low"] <= row[f"{flag}_share"] <= row[f"{flag}_share_ci_high"] <= 1.0
+    baseline = summary[summary["marked"] & (summary["attack"] == metrics.NO_ATTACK)]
+    assert (baseline["exact_share"] == 1.0).all() and (baseline["copies"] == 1024 // 32).all()
+
+
+def test_repetition_curve_matches_metrics_and_hamming_reference_is_binomial() -> None:
+    curve = report_mgr.repetition_curve(16)
+    reference = report_mgr.hamming_reference(64)
+
+    expected = [metrics.repetition_error_probability(p, 16) for p in curve[report_mgr.SIGNATURE_CHANNEL_COLUMN]]
+    assert curve[report_mgr.SIGNATURE_THEORY_COLUMN].tolist() == pytest.approx(expected)
+    assert curve[report_mgr.SIGNATURE_CHANNEL_COLUMN].iloc[-1] == metrics.RANDOM_GUESS_BER
+    assert reference[report_mgr.SIGNATURE_PROBABILITY_COLUMN].sum() == pytest.approx(1.0)
+    assert reference[report_mgr.SIGNATURE_PROBABILITY_COLUMN].tolist() == pytest.approx(stats.binom.pmf(range(65), 64, 0.5))
+
+
+def test_signature_scenario_tables(signature_workspace: Path) -> None:
+    signature_results = storage_mgr.read_signature_results(_signature_session(signature_workspace))
+    scenarios = {scenario.kind: scenario for scenario in report_mgr.detect_signature_scenarios(signature_results, signature_workspace)}
+
+    hamming = report_mgr.signature_scenario_table(signature_results, scenarios[report_mgr.SCENARIO_SIGNATURE_HAMMING], signature_workspace)
+    sweep = report_mgr.signature_scenario_table(signature_results, scenarios[report_mgr.SCENARIO_SIGNATURE_PARAM], signature_workspace)
+    false = report_mgr.signature_scenario_table(signature_results, scenarios[report_mgr.SCENARIO_SIGNATURE_FALSE], signature_workspace)
+
+    groups = hamming[report_mgr.SIGNATURE_HAMMING_GROUP_COLUMN].value_counts().to_dict()
+    assert groups == {
+        report_mgr.SIGNATURE_HAMMING_ATTACKED: 2 * 2 * 3,
+        report_mgr.SIGNATURE_HAMMING_BASELINE: 2 * 2,
+        report_mgr.SIGNATURE_HAMMING_UNMARKED: 2 * 2,
+    }
+    assert sorted(sweep[report_mgr.VALUE_COLUMN].unique()) == [30, 50, 70] and len(sweep) == 2 * 3
+    assert not false["marked"].any()
+    assert false[report_mgr.P_FA_COLUMN].tolist() == pytest.approx([stats.binom.cdf(6, 32, 0.5)] * 2)
+    with pytest.raises(ValueError):
+        report_mgr.signature_scenario_table(signature_results, report_mgr.Scenario(report_mgr.SCENARIO_MARKS, "x"))
+
+
+def test_payload_text_and_signature_readout_of_extracted_carrier(signature_workspace: Path) -> None:
+    session = _signature_session(signature_workspace)
+    manifest = storage_mgr.read_manifest(session)
+    signature_results = storage_mgr.read_signature_results(session)
+    row = signature_results[signature_results["marked"] & (signature_results["attack"] == "jpeg")].iloc[0].to_dict()
+
+    readout = report_mgr.signature_readout(report_mgr.recovered_mark_path(session, row), manifest, row["capacity_bits"])
+
+    assert report_mgr.payload_text(manifest["payload"], manifest["profile"]) == f"podpis SHA3-256, L = 32, r = 32, „{SIGNATURE_TEXT}”"
+    assert report_mgr.payload_text({"mode": "random", "seed": 7}) == "random, ziarno 7"
+    assert readout is not None
+    assert (readout.hamming, readout.ties, readout.copies) == (row["hamming"], row["ties"], row["copies"])
+    assert readout.raw_ber == pytest.approx(row["raw_ber"]) and readout.verified == row["verified"]
+    assert readout.expected_digest == manifest["payload"]["digest"]
+    assert sum(readout.differing_digits) <= readout.hamming
+    assert report_mgr.differing_digits("ab12", "ab32") == (False, False, True, False)
+    assert report_mgr.signature_readout(session / "brak.png", manifest) is None
+
+
+def test_export_pdf_of_signature_session_draws_signature_panel_instead_of_marks(
+    signature_workspace: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _signature_session(signature_workspace)
+    results = storage_mgr.read_results(session)
+    signature_results = storage_mgr.read_signature_results(session)
+    scenarios = report_mgr.detect_scenarios(results, signature_workspace)
+    signature_scenarios = report_mgr.detect_signature_scenarios(signature_results, signature_workspace)
+
+    document = _export_without_glyph_warnings(session, caplog, workspace=signature_workspace)
+    pages = report_mgr.report_pages(session, signature_workspace)
+    stage = _stage_page(session, signature_workspace)
+
+    signature_table_and_fpr_chart_table_tpr = 1 + 3
+    assert _page_count(document) == 4 + len(scenarios) + len(signature_scenarios) + signature_table_and_fpr_chart_table_tpr
+    titles = [_page_title(page) for page in pages]
+    assert not [title for title in titles if title.startswith(report_mgr.TITLE_MARKS)]
+    assert any(title.startswith(report_mgr.TITLE_SIGNATURE_SUMMARY) for title in titles)
+    panel_axes = [axis for axis in stage.axes if axis.get_title() == report_mgr.STAGE_SIGNATURE_COLUMN_TITLE]
+    texts = [text.get_text() for axis in stage.axes for text in axis.texts]
+    assert panel_axes and not panel_axes[0].images
+    assert sum("HD/L = 0/32" in text and "podpis potwierdzony: tak" in text for text in texts) == 2
+
+
+def test_cli_report_prints_signature_summary(signature_workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=signature_workspace))
+    monkeypatch.setattr(cli_app, "console", cli_app.Console(width=300))
+
+    report = CliRunner().invoke(cli_app.app, ["report"])
+
+    assert report.exit_code == 0, report.output
+    assert "Weryfikacja podpisu: current" in report.output
+    assert "signature:sha3-256:L=32:" in report.output
+    assert "nieznakowany" in report.output and "podpisany" in report.output

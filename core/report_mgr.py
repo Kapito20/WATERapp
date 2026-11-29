@@ -47,6 +47,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
+from scipy import stats
 from scipy.interpolate import PchipInterpolator
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
@@ -62,6 +63,18 @@ SCENARIO_PLUGIN_PARAM: str = "plugin_param"
 SCENARIO_BER_MATRIX: str = "ber_matrix"
 SCENARIO_MARKS: str = "marks"
 SCENARIO_TIMING: str = "timing"
+SCENARIO_SIGNATURE_MATRIX: str = "signature_matrix"
+SCENARIO_SIGNATURE_GAIN: str = "signature_gain"
+SCENARIO_SIGNATURE_HAMMING: str = "signature_hamming"
+SCENARIO_SIGNATURE_PARAM: str = "signature_param"
+SCENARIO_SIGNATURE_FALSE: str = "signature_false"
+SIGNATURE_SCENARIO_KINDS: tuple[str, ...] = (
+    SCENARIO_SIGNATURE_MATRIX,
+    SCENARIO_SIGNATURE_GAIN,
+    SCENARIO_SIGNATURE_HAMMING,
+    SCENARIO_SIGNATURE_PARAM,
+    SCENARIO_SIGNATURE_FALSE,
+)
 
 PLUGIN_SWEEP_QUALITY_METRICS: tuple[str, ...] = ("psnr", "ssim")
 PLUGIN_SWEEP_ROBUSTNESS_METRICS: tuple[str, ...] = ("ber", "ncc")
@@ -78,6 +91,11 @@ SCENARIO_METRICS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         SCENARIO_BER_MATRIX: ("ber",),
         SCENARIO_MARKS: ("ber", "ncc"),
         SCENARIO_TIMING: ("embed_time_s", "extract_time_s"),
+        SCENARIO_SIGNATURE_MATRIX: ("verified_share", "exact_share"),
+        SCENARIO_SIGNATURE_GAIN: ("raw_ber", "signature_ber"),
+        SCENARIO_SIGNATURE_HAMMING: ("hamming",),
+        SCENARIO_SIGNATURE_PARAM: ("verified_share", "exact_share"),
+        SCENARIO_SIGNATURE_FALSE: ("verified_share",),
     }
 )
 """Metryki prezentowane w scenariuszu (kolumny ``<metryka>_mean``, ``_std``, ``_ci_*``, ``_q1``, ``_median``, ``_q3``, ``_min`` i ``_max`` tabeli;
@@ -544,6 +562,105 @@ TPR_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
     }
 )
 """Szerokości kolumn tabel planu FPR na stronie PDF (ułamek szerokości tabeli, suma 1)."""
+
+SIGNATURE_PAYLOAD_PREFIX: str = f"{engine.PAYLOAD_SIGNATURE}:"
+TITLE_SIGNATURE_MATRIX: str = "Weryfikacja podpisu: algorytm × atak"
+TITLE_SIGNATURE_GAIN: str = "Zysk z głosowania: BER podpisu względem BER kanału"
+TITLE_SIGNATURE_HAMMING: str = "Rozkład odległości Hamminga podpisu"
+TITLE_SIGNATURE_PARAM_PREFIX: str = "Weryfikacja podpisu w funkcji"
+TITLE_SIGNATURE_FALSE: str = "Fałszywa weryfikacja podpisu na obrazach nieznakowanych"
+TITLE_SIGNATURE_SUMMARY: str = "Weryfikacja podpisu: udziały z 95% CI Wilsona, średnie ± odchylenie (n)"
+SIGNATURE_GROUP_COLUMNS: tuple[str, ...] = (*SUMMARY_GROUP_COLUMNS, "marked")
+SIGNATURE_FLAGS: tuple[str, ...] = ("verified", "exact")
+SIGNATURE_SHARE_TITLES: Mapping[str, str] = MappingProxyType(
+    {"verified": "Podpisy potwierdzone (HD ≤ τ_L)", "exact": "Odczyty dokładne (HD = 0)"}
+)
+SIGNATURE_COUNT_SUFFIX: str = "_count"
+SIGNATURE_SHARE_SUFFIX: str = "_share"
+SIGNATURE_BER_METRICS: tuple[str, ...] = ("raw_ber", "signature_ber")
+SIGNATURE_COUNT_METRICS: tuple[str, ...] = ("hamming", "ties")
+SIGNATURE_MEAN_METRICS: tuple[str, ...] = (*SIGNATURE_BER_METRICS, *SIGNATURE_COUNT_METRICS)
+SIGNATURE_COUNT_DECIMALS: int = 2
+SIGNATURE_SUMMARY_COLUMNS: tuple[str, ...] = (
+    *SIGNATURE_GROUP_COLUMNS,
+    PLUGIN_LABEL_COLUMN,
+    ATTACK_LABEL_COLUMN,
+    "signature_bits",
+    "copies",
+    "tau_bits",
+    SUMMARY_COUNT_COLUMN,
+    *(
+        f"{flag}{suffix}"
+        for flag in SIGNATURE_FLAGS
+        for suffix in (
+            SIGNATURE_COUNT_SUFFIX,
+            SIGNATURE_SHARE_SUFFIX,
+            f"{SIGNATURE_SHARE_SUFFIX}{CI_LOW_SUFFIX}",
+            f"{SIGNATURE_SHARE_SUFFIX}{CI_HIGH_SUFFIX}",
+        )
+    ),
+    *(f"{metric}{suffix}" for metric in SIGNATURE_BER_METRICS for suffix in (MEAN_SUFFIX, STD_SUFFIX, CI_LOW_SUFFIX, CI_HIGH_SUFFIX)),
+    *(f"{metric}{suffix}" for metric in SIGNATURE_COUNT_METRICS for suffix in (MEAN_SUFFIX, STD_SUFFIX)),
+)
+"""Kolumny ``signature_summary``: grupa z ``marked``, ``L``, ``r``, ``τ_L``, ``n``, liczby i udziały ``verified``/``exact``
+z 95% CI Wilsona oraz średnie i odchylenia (dla BER także 95% CI średniej)."""
+SIGNATURE_TEXT_COLUMNS: tuple[str, ...] = (
+    "plugin",
+    "params",
+    "attack",
+    "attack_params",
+    "marked",
+    SUMMARY_COUNT_COLUMN,
+    "L",
+    "r",
+    "τ_L",
+    *SIGNATURE_FLAGS,
+    *SIGNATURE_MEAN_METRICS,
+)
+SIGNATURE_TEXT_RENAMES: Mapping[str, str] = MappingProxyType({"signature_bits": "L", "copies": "r", "tau_bits": "τ_L"})
+SIGNATURE_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
+    {
+        "plugin": 0.06,
+        "params": 0.155,
+        "attack": 0.05,
+        "attack_params": 0.1,
+        "marked": 0.065,
+        SUMMARY_COUNT_COLUMN: 0.025,
+        "L": 0.025,
+        "r": 0.025,
+        "τ_L": 0.035,
+        "verified": 0.085,
+        "exact": 0.085,
+        "raw_ber": 0.085,
+        "signature_ber": 0.085,
+        "hamming": 0.06,
+        "ties": 0.06,
+    }
+)
+"""Szerokości kolumn tabeli weryfikacji podpisu na stronie PDF (ułamek szerokości tabeli, suma 1)."""
+SIGNATURE_MARKED_LABELS: Mapping[bool, str] = MappingProxyType({True: "podpisany", False: "nieznakowany"})
+SIGNATURE_LEGEND: str = (
+    "verified – podpis potwierdzony (HD ≤ τ_L, P_fa ≤ 0,1%); exact – odczyt dokładny (HD = 0); udziały k/n z 95% CI "
+    "Wilsona; raw_ber – BER kanału przed głosowaniem; signature_ber = HD / L po głosowaniu r kopii; L – długość podpisu, "
+    "r – pełne kopie w pojemności, τ_L – próg weryfikacji; ties – remisy głosowania (rozstrzyga kopia pierwsza); nieznakowany – obraz bez znaku "
+    "z planu FPR (fałszywa weryfikacja)."
+)
+P_FA_COLUMN: str = "p_fa"
+SIGNATURE_CURVE_POINTS: int = 101
+SIGNATURE_CHANNEL_COLUMN: str = "p"
+SIGNATURE_THEORY_COLUMN: str = "p_rep"
+SIGNATURE_PROBABILITY_COLUMN: str = "probability"
+SIGNATURE_GAIN_LABEL_MAX: int = 24
+SIGNATURE_GAIN_LABEL_CHARS: int = 24
+SIGNATURE_HAMMING_GROUP_COLUMN: str = "hamming_group"
+SIGNATURE_HAMMING_BASELINE: str = "podpisane, bez ataku"
+SIGNATURE_HAMMING_ATTACKED: str = "podpisane, po ataku"
+SIGNATURE_HAMMING_UNMARKED: str = "nieznakowane (plan FPR)"
+SIGNATURE_HAMMING_GROUPS: tuple[str, ...] = (SIGNATURE_HAMMING_BASELINE, SIGNATURE_HAMMING_ATTACKED, SIGNATURE_HAMMING_UNMARKED)
+STAGE_SIGNATURE_COLUMN_TITLE: str = "Podpis odczytany (none)"
+SIGNATURE_DIGEST_LINE_DIGITS: int = 16
+SIGNATURE_MONOSPACE_FONT: str = "DejaVu Sans Mono"
+SIGNATURE_DIFF_MARK: str = "^"
 FPR_TEXT_LEFT_COLUMNS: frozenset[str] = frozenset({"plugin", "params", "attack", "attack_params"})
 FPR_JITTER_WIDTH: float = 0.25
 FPR_AXIS_MARGIN: float = 0.05
@@ -605,7 +722,8 @@ def detect_scenarios(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> 
     najmniej ``MIN_SWEEP_VALUES`` wartościami przy stałych pozostałych parametrach ataku; przebieg
     parametru wtyczki – para wtyczka × parametr z co najmniej ``MIN_SWEEP_VALUES`` wartościami
     przy stałych pozostałych parametrach; macierz średniego BER – co najmniej jeden atak poza
-    ``none``; macierz znaków odzyskanych – dowolne wiersze.
+    ``none``; macierz znaków odzyskanych – dowolne wiersze poza sesją podpisu (``is_signature_results``:
+    nośnik powtórzonego skrótu nie jest obrazem znaku). Scenariusze podpisu wykrywa ``detect_signature_scenarios``.
     """
     if results.empty:
         return []
@@ -626,7 +744,8 @@ def detect_scenarios(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> 
     scenarios.extend(plugin_param_scenarios)
     if attacked:
         scenarios.append(Scenario(SCENARIO_BER_MATRIX, TITLE_BER_MATRIX))
-    scenarios.append(Scenario(SCENARIO_MARKS, TITLE_MARKS))
+    if not is_signature_results(results):
+        scenarios.append(Scenario(SCENARIO_MARKS, TITLE_MARKS))
     if has_baseline:
         scenarios.append(Scenario(SCENARIO_TIMING, TITLE_TIMING))
     return scenarios
@@ -1652,6 +1771,273 @@ def format_log10_probability(value: Any) -> str:
     return f"{mantissa:.1f}e{exponent:+03d}"
 
 
+@dataclass(frozen=True)
+class SignatureReadout:
+    """Panel podpisu obrazu sesji ``signature``: skróty szesnastkowe, ``HD/L``, próg ``τ_L``, werdykty, BER kanału i remisy."""
+
+    expected_digest: str
+    decoded_digest: str
+    signature_bits: int
+    copies: int
+    ties: int
+    hamming: int
+    tau_bits: int
+    verified: bool
+    exact: bool
+    raw_ber: float
+
+    @property
+    def differing_digits(self) -> tuple[bool, ...]:
+        """Pozycje cyfr szesnastkowych skrótu odczytanego różnych od oczekiwanego."""
+        return differing_digits(self.expected_digest, self.decoded_digest)
+
+
+def is_signature_session(manifest: Mapping[str, Any]) -> bool:
+    """Czy sesja ma ładunek w trybie ``signature`` (podpis tekstowy SHA3)."""
+    return (manifest.get("payload") or {}).get("mode") == engine.PAYLOAD_SIGNATURE
+
+
+def is_signature_results(results: pd.DataFrame) -> bool:
+    """Czy wszystkie wiersze ``results.csv`` mają ładunek ``signature`` (nośnik powtórzonego skrótu, nie obraz znaku)."""
+    if results.empty or "payload" not in results.columns:
+        return False
+    return bool(results["payload"].astype(str).str.startswith(SIGNATURE_PAYLOAD_PREFIX).all())
+
+
+def differing_digits(expected: str, decoded: str) -> tuple[bool, ...]:
+    """Dla każdej cyfry skrótu odczytanego: czy różni się od cyfry oczekiwanej (brak cyfry też jest różnicą)."""
+    return tuple(
+        index >= len(expected) or expected[index] != digit for index, digit in enumerate(decoded)
+    )
+
+
+def signature_summary(signature_results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> pd.DataFrame:
+    """Weryfikacja podpisu w grupach raportu zbiorczego, osobno dla obrazów podpisanych i nieznakowanych.
+
+    Grupowanie po ``plugin, params, profile, payload, attack, attack_params`` i ``marked``; w grupie:
+    ``n``, liczba i udział podpisów potwierdzonych (``verified``) oraz odczytów dokładnych (``exact``)
+    z 95% przedziałem Wilsona (``metrics.wilson_interval``), średnie i odchylenia ``raw_ber``,
+    ``signature_ber``, ``hamming`` i ``ties`` (dla obu BER także 95% CI średniej). Wiersze w kolejności
+    rejestru wtyczek i ataków, podpisane przed nieznakowanymi.
+    """
+    columns = list(SIGNATURE_SUMMARY_COLUMNS)
+    if signature_results.empty:
+        return pd.DataFrame(columns=columns)
+    records: list[dict[str, Any]] = []
+    for keys, group in signature_results.groupby(list(SIGNATURE_GROUP_COLUMNS), sort=False, dropna=False):
+        record: dict[str, Any] = dict(zip(SIGNATURE_GROUP_COLUMNS, keys, strict=True))
+        count = len(group)
+        record.update(
+            signature_bits=int(group["signature_bits"].iloc[0]),
+            copies=int(group["copies"].min()),
+            tau_bits=int(group["tau_bits"].iloc[0]),
+        )
+        record[SUMMARY_COUNT_COLUMN] = count
+        for flag in SIGNATURE_FLAGS:
+            successes = int(group[flag].map(storage_mgr.as_bool).sum())
+            low, high = metrics.wilson_interval(successes, count)
+            record.update(
+                {
+                    f"{flag}{SIGNATURE_COUNT_SUFFIX}": successes,
+                    f"{flag}{SIGNATURE_SHARE_SUFFIX}": successes / count,
+                    f"{flag}{SIGNATURE_SHARE_SUFFIX}{CI_LOW_SUFFIX}": low,
+                    f"{flag}{SIGNATURE_SHARE_SUFFIX}{CI_HIGH_SUFFIX}": high,
+                }
+            )
+        for metric in SIGNATURE_MEAN_METRICS:
+            values = pd.to_numeric(group[metric], errors="coerce")
+            record[f"{metric}{MEAN_SUFFIX}"] = float(values.mean())
+            record[f"{metric}{STD_SUFFIX}"] = float(values.std(ddof=1)) if count > 1 else float("nan")
+        records.append(record)
+    table = pd.DataFrame(records)
+    for metric in SIGNATURE_BER_METRICS:
+        low, high = metrics.confidence_bounds(
+            table[f"{metric}{MEAN_SUFFIX}"], table[f"{metric}{STD_SUFFIX}"], table[SUMMARY_COUNT_COLUMN], (0.0, 1.0)
+        )
+        table[f"{metric}{CI_LOW_SUFFIX}"] = low
+        table[f"{metric}{CI_HIGH_SUFFIX}"] = high
+    labelled = _sorted(_with_labels(table, signature_results, workspace), ("plugin", "params", "attack", "attack_params"), workspace)
+    ordered = labelled.sort_values("marked", ascending=False, kind="stable").reset_index(drop=True)
+    return ordered[columns]
+
+
+def detect_signature_scenarios(signature_results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> list[Scenario]:
+    """Scenariusze profilu analizy podpisu z ``signature_results.csv`` (ta sama lista w ``Analiza`` i PDF).
+
+    Wiersze podpisane (``marked``) dają macierz weryfikacji algorytm × atak, zysk z głosowania
+    i – dla każdego przebiegu parametru ataku (jak ``_attack_param_scenarios``, przegląd wieloalgorytmiczny) –
+    weryfikację w funkcji parametru; dowolne wiersze – rozkład ``HD``; wiersze nieznakowane (plan FPR) –
+    fałszywą weryfikację.
+    """
+    if signature_results.empty:
+        return []
+    marked = signature_results[signature_results["marked"].map(storage_mgr.as_bool)]
+    scenarios: list[Scenario] = []
+    if not marked.empty:
+        scenarios.append(Scenario(SCENARIO_SIGNATURE_MATRIX, TITLE_SIGNATURE_MATRIX))
+        scenarios.append(Scenario(SCENARIO_SIGNATURE_GAIN, TITLE_SIGNATURE_GAIN))
+    scenarios.append(Scenario(SCENARIO_SIGNATURE_HAMMING, TITLE_SIGNATURE_HAMMING))
+    if not marked.empty:
+        attacked = [attack for attack in ordered_attacks(marked["attack"].unique()) if attack != NO_ATTACK]
+        for sweep in _attack_param_scenarios(marked, attacked, workspace):
+            if sweep.plugin is None:
+                title = f"{TITLE_SIGNATURE_PARAM_PREFIX} {sweep.attack}.{sweep.param}{_fixed_suffix(sweep.fixed_params)}"
+                scenarios.append(Scenario(SCENARIO_SIGNATURE_PARAM, title, None, sweep.attack, sweep.param, sweep.fixed_params))
+    if len(marked) < len(signature_results):
+        scenarios.append(Scenario(SCENARIO_SIGNATURE_FALSE, TITLE_SIGNATURE_FALSE))
+    return scenarios
+
+
+def signature_scenario_table(
+    signature_results: pd.DataFrame, scenario: Scenario, workspace: Path = WORKSPACE_DIR
+) -> pd.DataFrame:
+    """Wartości scenariusza podpisu.
+
+    Macierz i zysk z głosowania – ``signature_summary`` wierszy podpisanych; rozkład ``HD`` – wiersze
+    pliku z kolumną ``hamming_group`` (podpisane bez ataku, podpisane po ataku, nieznakowane) i etykietą
+    algorytmu; przebieg parametru ataku – ``signature_summary`` wariantów przebiegu z kolumną ``value``;
+    fałszywa weryfikacja – ``signature_summary`` wierszy nieznakowanych z kolumną ``p_fa`` = ``P(Bin(L, 1/2) ≤ τ_L)``.
+
+    Raises:
+        ValueError: Rodzaj scenariusza spoza profilu podpisu.
+    """
+    is_marked = signature_results["marked"].map(storage_mgr.as_bool) if not signature_results.empty else pd.Series(dtype=bool)
+    if scenario.kind in (SCENARIO_SIGNATURE_MATRIX, SCENARIO_SIGNATURE_GAIN):
+        return signature_summary(signature_results[is_marked], workspace)
+    if scenario.kind == SCENARIO_SIGNATURE_HAMMING:
+        return _signature_hamming_table(signature_results, is_marked, workspace)
+    if scenario.kind == SCENARIO_SIGNATURE_PARAM:
+        marked = signature_results[is_marked]
+        step_params = marked["attack_params"].map(_single_step_params)
+        sweep = marked[(marked["attack"] == scenario.attack) & step_params.map(lambda params: _in_sweep(params, scenario))]
+        table = signature_summary(sweep, workspace)
+        table.insert(table.columns.get_loc(SUMMARY_COUNT_COLUMN), VALUE_COLUMN, [_single_step_params(value)[scenario.param] for value in table["attack_params"]] if not table.empty else [])
+        return _sorted(table, ("plugin", "params", VALUE_COLUMN), workspace) if not table.empty else table
+    if scenario.kind == SCENARIO_SIGNATURE_FALSE:
+        table = signature_summary(signature_results[~is_marked], workspace)
+        table[P_FA_COLUMN] = [
+            float(stats.binom.cdf(int(tau), int(length), 0.5)) for tau, length in zip(table["tau_bits"], table["signature_bits"])
+        ]
+        return table
+    raise ValueError(f"Rodzaj scenariusza {scenario.kind!r} nie należy do profilu podpisu: {list(SIGNATURE_SCENARIO_KINDS)}.")
+
+
+def repetition_curve(copies: int, points: int = SIGNATURE_CURVE_POINTS) -> pd.DataFrame:
+    """Teoretyczna krzywa ``P_rep(p, r)`` (``metrics.repetition_error_probability``) na siatce ``p ∈ [0, 0,5]``."""
+    grid = np.linspace(0.0, metrics.RANDOM_GUESS_BER, points)
+    return pd.DataFrame(
+        {
+            SIGNATURE_CHANNEL_COLUMN: grid,
+            SIGNATURE_THEORY_COLUMN: [metrics.repetition_error_probability(float(p), int(copies)) for p in grid],
+        }
+    )
+
+
+def hamming_reference(signature_bits: int) -> pd.DataFrame:
+    """Rozkład ``Bin(L, 1/2)`` odległości Hamminga odczytu losowego od podpisu (referencja obrazów nieznakowanych)."""
+    distances = np.arange(int(signature_bits) + 1)
+    return pd.DataFrame({"hamming": distances, SIGNATURE_PROBABILITY_COLUMN: stats.binom.pmf(distances, int(signature_bits), 0.5)})
+
+
+def signature_readout(
+    extracted_path: Path, manifest: Mapping[str, Any], capacity_bits: int | None = None
+) -> SignatureReadout | None:
+    """Panel podpisu z odzyskanego nośnika ``3_extracted/``: głosowanie pełnych kopii w ``capacity_bits`` i weryfikacja.
+
+    ``capacity_bits`` – pojemność wiersza ``signature_results.csv`` (bez niej długość profilu). Brak pliku → ``None``.
+
+    Raises:
+        ValueError: Sesja nie jest sesją podpisu albo plik ma kształt różny od profilu.
+    """
+    if not Path(extracted_path).is_file():
+        return None
+    payload = engine.PayloadSpec(**manifest["payload"])
+    profile = payload_mgr.get_profile(str(manifest["profile"]))
+    logo = payload_mgr.load_logo(extracted_path)
+    if logo.shape != (profile.side, profile.side):
+        raise ValueError(f"Odzyskany nośnik {Path(extracted_path).name} ma kształt {logo.shape}, oczekiwano {(profile.side, profile.side)}.")
+    bits = (logo >= engine.LOGO_BIT_THRESHOLD).astype(np.uint8).ravel()
+    capacity = profile.n_bits if capacity_bits is None or pd.isna(capacity_bits) else min(profile.n_bits, int(capacity_bits))
+    length = int(payload.signature_bits or 0)
+    decoded = payload_mgr.decode_signature(bits, length, capacity)
+    tau_bits = metrics.signature_threshold(length)
+    verification = metrics.verify_signature(payload.signature_reference(), decoded.bits, tau_bits)
+    carrier = payload.bits("", profile)
+    return SignatureReadout(
+        expected_digest=payload.digest or "",
+        decoded_digest=payload_mgr.signature_hex(decoded.bits),
+        signature_bits=length,
+        copies=decoded.copies,
+        ties=decoded.ties,
+        hamming=verification.hamming,
+        tau_bits=tau_bits,
+        verified=verification.verified,
+        exact=verification.exact,
+        raw_ber=metrics.ber(carrier[:capacity], bits[:capacity]),
+    )
+
+
+def format_signature_share(successes: Any, count: Any, share: Any, low: Any, high: Any, line_separator: str = CELL_LINE_SEPARATOR) -> str:
+    """Komórka udziału: „k/n · udział” i w drugiej linii 95% CI Wilsona „[dolna; górna]”."""
+    first = f"{int(successes)}/{int(count)} · {format_number(share, RATE_DECIMALS)}"
+    return _with_second_line(first, f"[{format_number(low, RATE_DECIMALS)}; {format_number(high, RATE_DECIMALS)}]", line_separator)
+
+
+def format_signature_summary(summary: pd.DataFrame, line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
+    """``signature_summary`` jako tekst (CLI, PDF i GUI): kolumny ``SIGNATURE_TEXT_COLUMNS``.
+
+    Udziały „k/n · udział” z 95% CI Wilsona w drugiej linii; ``raw_ber`` i ``signature_ber`` jak komórki
+    ``format_summary`` (średnia ± odchylenie, 95% CI); ``hamming`` i ``ties`` – średnia ± odchylenie.
+    """
+    text = summary[["plugin", "params", "attack", "attack_params"]].astype(str)
+    text["marked"] = [SIGNATURE_MARKED_LABELS[storage_mgr.as_bool(value)] for value in summary["marked"]]
+    text[SUMMARY_COUNT_COLUMN] = summary[SUMMARY_COUNT_COLUMN].astype(int).astype(str)
+    for column, header in SIGNATURE_TEXT_RENAMES.items():
+        text[header] = summary[column].astype(int).astype(str)
+    for flag in SIGNATURE_FLAGS:
+        share = f"{flag}{SIGNATURE_SHARE_SUFFIX}"
+        text[flag] = [
+            format_signature_share(*cells, line_separator=line_separator)
+            for cells in zip(
+                summary[f"{flag}{SIGNATURE_COUNT_SUFFIX}"],
+                summary[SUMMARY_COUNT_COLUMN],
+                summary[share],
+                summary[f"{share}{CI_LOW_SUFFIX}"],
+                summary[f"{share}{CI_HIGH_SUFFIX}"],
+            )
+        ]
+    for metric in SIGNATURE_BER_METRICS:
+        cells = zip(
+            summary[f"{metric}{MEAN_SUFFIX}"],
+            summary[f"{metric}{STD_SUFFIX}"],
+            summary[f"{metric}{CI_LOW_SUFFIX}"],
+            summary[f"{metric}{CI_HIGH_SUFFIX}"],
+        )
+        text[metric] = [
+            _with_second_line(format_mean_std("ber", mean, std), format_confidence_interval("ber", low, high), line_separator)
+            for mean, std, low, high in cells
+        ]
+    for metric in SIGNATURE_COUNT_METRICS:
+        text[metric] = [
+            f"{format_number(mean, SIGNATURE_COUNT_DECIMALS)} ± {format_number(std, SIGNATURE_COUNT_DECIMALS)}"
+            for mean, std in zip(summary[f"{metric}{MEAN_SUFFIX}"], summary[f"{metric}{STD_SUFFIX}"])
+        ]
+    return text[list(SIGNATURE_TEXT_COLUMNS)].reset_index(drop=True)
+
+
+def _signature_hamming_table(signature_results: pd.DataFrame, is_marked: pd.Series, workspace: Path) -> pd.DataFrame:
+    columns = [*SIGNATURE_GROUP_COLUMNS, PLUGIN_LABEL_COLUMN, ATTACK_LABEL_COLUMN, IMAGE_COLUMN, SIGNATURE_HAMMING_GROUP_COLUMN, "hamming", "signature_bits", "tau_bits"]
+    if signature_results.empty:
+        return pd.DataFrame(columns=columns)
+    groups = np.where(
+        ~is_marked,
+        SIGNATURE_HAMMING_UNMARKED,
+        np.where(signature_results["attack"] == NO_ATTACK, SIGNATURE_HAMMING_BASELINE, SIGNATURE_HAMMING_ATTACKED),
+    )
+    table = _with_labels(signature_results.assign(**{SIGNATURE_HAMMING_GROUP_COLUMN: groups}), signature_results, workspace)
+    return _sorted(table, ("plugin", "params", "attack", "attack_params", IMAGE_COLUMN), workspace)[columns]
+
+
 def export_pdf(
     session: str | Path,
     workspace: Path = WORKSPACE_DIR,
@@ -1697,7 +2083,9 @@ def report_pages(
     Kolejno: metadane i środowisko (pełne listy obrazów, algorytmów i ataków, dzielone na strony),
     progi ``passed``, obrazy etapów pierwszego obrazu (gałęzie wtyczek z ``manifest.json``, do
     ``MAX_STAGE_BRANCHES``), raport zbiorczy, wykres każdego scenariusza oraz – gdy sesja zawiera
-    ``fpr_results.csv`` – sekcja planu FPR (wykresy, tabela FPR i ``TPR@FPR``). Przy podaniu
+    ``fpr_results.csv`` – sekcja planu FPR (wykresy, tabela FPR i ``TPR@FPR``). Sesja podpisu (``signature_results.csv``)
+    ma na stronie etapów panel podpisu zamiast znaku odzyskanego, nie ma strony znaków odzyskanych, a przed sekcją
+    FPR dostaje strony scenariuszy ``detect_signature_scenarios`` i tabelę ``signature_summary``. Przy podaniu
     ``compare_session`` generuje raport zestawienia dwóch sesji (metadane pary, wykresy PSNR/BER
     w kontrastowej parze ``PDF_COMPARISON_COLORS`` oraz tabele różnic).
 
@@ -1716,6 +2104,7 @@ def report_pages(
     manifest = storage_mgr.read_manifest(session_dir)
     results = _read_optional_results(session_dir)
     fpr_results = _read_optional_fpr_results(session_dir)
+    signature_results = storage_mgr.read_signature_results(session_dir)
     with matplotlib.rc_context(dict(PDF_RC_PARAMS)):
         pages = [
             *_metadata_pages(session_dir, manifest, workspace),
@@ -1727,6 +2116,7 @@ def report_pages(
                 for scenario in detect_scenarios(results, workspace)
                 for page in _scenario_pages(results, scenario, session_dir, manifest, workspace, resolved_scale)
             ),
+            *_signature_pages(signature_results, workspace, resolved_scale),
             *_fpr_pages(fpr_results, results, workspace),
         ]
         _add_footers(pages, session_dir.name)
@@ -2304,7 +2694,7 @@ def _metadata_pages(session: Path, manifest: Mapping[str, Any], workspace: Path)
                 f"Utworzona: {manifest.get('created', MISSING_VALUE)}",
                 f"Tryb: {manifest.get('mode', MISSING_VALUE)}",
                 f"Profil: {profile_text}",
-                f"Ładunek: {payload_text(manifest.get('payload', {}))}",
+                f"Ładunek: {payload_text(manifest.get('payload', {}), manifest.get('profile'))}",
                 f"Etapy wykonane: {', '.join(manifest.get('stages_done', [])) or MISSING_VALUE}",
             ],
         ),
@@ -2426,10 +2816,19 @@ def _wrapped_lines(lines: Sequence[str]) -> list[str]:
     return [wrapped for line in lines for wrapped in textwrap.wrap(line, TEXT_WRAP, break_long_words=True) or [""]]
 
 
-def payload_text(payload: Mapping[str, Any]) -> str:
-    """Sekcja ``payload`` manifestu do wyświetlenia: „random, ziarno 42” albo „logo logo.png” (PDF i CLI)."""
+def payload_text(payload: Mapping[str, Any], profile: str | None = None) -> str:
+    """Sekcja ``payload`` manifestu do wyświetlenia (PDF i CLI): „random, ziarno 42”, „logo logo.png” albo podpis.
+
+    Podpis: „podpis SHA3-256, L = 64, r = 16, „tekst”” – liczba kopii ``r = N / L`` wymaga profilu ``profile``.
+    """
     if payload.get("mode") == engine.PAYLOAD_RANDOM:
         return f"random, ziarno {payload.get('seed')}"
+    if payload.get("mode") == engine.PAYLOAD_SIGNATURE:
+        length = int(payload.get("signature_bits") or 0)
+        known_profile = payload_mgr.PROFILES.get(str(profile).removeprefix("Profile_").upper()) if profile else None
+        copies = f", r = {known_profile.n_bits // length}" if known_profile is not None and length else ""
+        algorithm = str(payload.get("hash") or payload_mgr.SIGNATURE_HASH_NAME).upper()
+        return f"podpis {algorithm}, L = {length}{copies}, „{payload.get('text', '')}”"
     return f"logo {Path(str(payload.get('logo') or '')).name}"
 
 
@@ -2452,6 +2851,8 @@ def _stage_pages(session: Path, manifest: Mapping[str, Any], workspace: Path) ->
         return _text_pages("Obrazy etapów", [("Brak obrazów", ["Sesja nie zawiera obrazów 0_cover/ i 1_embedded/."])])
     cover = image_mgr.load_image(cover_path)
     shown = branches[:MAX_STAGE_BRANCHES]
+    readouts = _signature_stage_readouts(session, manifest, image_names[0]) if is_signature_session(manifest) else None
+    column_titles = (*STAGE_COLUMN_TITLES[:-1], STAGE_SIGNATURE_COLUMN_TITLE) if readouts is not None else STAGE_COLUMN_TITLES
     pages: list[Figure] = []
     for start in range(0, len(shown), STAGE_BRANCHES_PER_PAGE):
         chunk = shown[start : start + STAGE_BRANCHES_PER_PAGE]
@@ -2464,11 +2865,11 @@ def _stage_pages(session: Path, manifest: Mapping[str, Any], workspace: Path) ->
         )
         axes = figure.subplots(STAGE_BRANCHES_PER_PAGE, len(STAGE_COLUMN_TITLES), squeeze=False)
         for row, branch in enumerate(chunk):
-            _draw_branch(figure, axes[row], session, cover, branch)
+            _draw_branch(figure, axes[row], session, cover, branch, readouts)
         for row in range(len(chunk), STAGE_BRANCHES_PER_PAGE):
             for axis in axes[row]:
                 axis.set_axis_off()
-        for axis, title in zip(axes[0], STAGE_COLUMN_TITLES):
+        for axis, title in zip(axes[0], column_titles):
             axis.set_title(title, fontsize=9)
         pages.append(figure)
     return pages
@@ -2506,7 +2907,15 @@ def _named_branches(directory: Path, image_name: str) -> list[_StageBranch]:
     ]
 
 
-def _draw_branch(figure: Figure, axes: Sequence[Axes], session: Path, cover: np.ndarray, branch: _StageBranch) -> None:
+def _draw_branch(
+    figure: Figure,
+    axes: Sequence[Axes],
+    session: Path,
+    cover: np.ndarray,
+    branch: _StageBranch,
+    readouts: Mapping[str, SignatureReadout | None] | None = None,
+) -> None:
+    """Wiersz gałęzi: nośnik, obraz ze znakiem, mapa osadzenia i znak odzyskany albo – w sesji podpisu – panel podpisu."""
     embedded = image_mgr.load_image(branch.path)
     difference = metrics.difference_map(cover, embedded)
     recovered_path = session / storage_mgr.EXTRACTED_STAGE / f"{storage_mgr.attacked_stem(branch.path.stem, ())}{storage_mgr.IMAGE_SUFFIX}"
@@ -2518,7 +2927,9 @@ def _draw_branch(figure: Figure, axes: Sequence[Axes], session: Path, cover: np.
     axes[1].imshow(embedded)
     difference_image = axes[2].imshow(difference, cmap="inferno", vmin=0, vmax=max(1, int(difference.max())))
     figure.colorbar(difference_image, ax=axes[2], shrink=0.8)
-    if recovered_path.is_file():
+    if readouts is not None:
+        _draw_signature_panel(axes[3], readouts.get(branch.path.stem))
+    elif recovered_path.is_file():
         axes[3].imshow(image_mgr.load_original_rgb(recovered_path), interpolation="nearest")
     else:
         axes[3].text(0.5, 0.5, "brak 3_extracted/", ha="center", va="center", transform=axes[3].transAxes)
@@ -4273,6 +4684,342 @@ def _draw_fpr_curve(axis: Axes, tables: FprTables, styles: Mapping[str, Mapping[
     axis.set_ylabel("FPR")
     axis.set_ylim(-0.02, 1.02)
     axis.legend(fontsize=7)
+
+
+def _signature_pages(signature_results: pd.DataFrame, workspace: Path, heatmap_colorscale: str) -> list[Figure]:
+    """Sekcja profilu analizy podpisu: strona na scenariusz ``detect_signature_scenarios`` i tabela ``signature_summary``."""
+    if signature_results.empty:
+        return []
+    pages: list[Figure] = []
+    for scenario in detect_signature_scenarios(signature_results, workspace):
+        table = signature_scenario_table(signature_results, scenario, workspace)
+        if scenario.kind == SCENARIO_SIGNATURE_MATRIX:
+            pages.extend(_signature_matrix_pages(table, scenario, workspace, heatmap_colorscale))
+            continue
+        figure = _chart_figure(A4_LANDSCAPE, _signature_note(scenario))
+        figure.suptitle(f"{scenario.title}\n{_signature_chips(table, workspace)}", fontsize=10.5, x=0.02, ha="left")
+        drawers: Mapping[str, Callable[[Figure, pd.DataFrame, Scenario, Path], None]] = {
+            SCENARIO_SIGNATURE_GAIN: _draw_signature_gain,
+            SCENARIO_SIGNATURE_HAMMING: _draw_signature_hamming,
+            SCENARIO_SIGNATURE_PARAM: _draw_signature_param,
+            SCENARIO_SIGNATURE_FALSE: _draw_signature_false,
+        }
+        drawers[scenario.kind](figure, table, scenario, workspace)
+        pages.append(figure)
+    summary = with_plugin_names(format_signature_summary(signature_summary(signature_results, workspace)), workspace)
+    pages.extend(_text_table_pages(TITLE_SIGNATURE_SUMMARY, summary, SIGNATURE_COLUMN_WIDTHS, FPR_TEXT_LEFT_COLUMNS, SIGNATURE_LEGEND))
+    return pages
+
+
+def _signature_note(scenario: Scenario) -> str:
+    notes = {
+        SCENARIO_SIGNATURE_MATRIX: "Komórka: udział k/n obrazów; skala barw 0–1 (wyżej – lepiej).",
+        SCENARIO_SIGNATURE_GAIN: (
+            "Punkty: średnie grup z 95% CI po obrazach; krzywa: teoria Darbon i in. (2001) dla kanału z błędami "
+            "niezależnymi. Odchylenie od krzywej (ataki geometryczne, cropping) wynika z błędów skorelowanych przestrzennie."
+        ),
+        SCENARIO_SIGNATURE_HAMMING: "Histogram udziału obrazów; obrazy nieznakowane powinny układać się wokół L/2 zgodnie z Bin(L, 1/2).",
+        SCENARIO_SIGNATURE_PARAM: "Dokładne łamane punkt-do-punktu w kolejności parametru; wąsy: 95% CI Wilsona udziału.",
+        SCENARIO_SIGNATURE_FALSE: "Wąsy: 95% CI Wilsona udziału fałszywych potwierdzeń; linia: teoretyczne P_fa(τ_L) odczytu losowego.",
+    }
+    return notes.get(scenario.kind, "")
+
+
+def _signature_chips(table: pd.DataFrame, workspace: Path) -> str:
+    if table.empty:
+        return "Brak wierszy"
+    chips = [f"Algorytmy: {_plugin_list(table['plugin'], workspace)}"]
+    lengths = sorted(table["signature_bits"].astype(int).unique())
+    chips.append(f"L = {', '.join(map(str, lengths))}")
+    if "copies" in table.columns:
+        chips.append(f"r = {format_count_range(table['copies'])}")
+    chips.append(f"τ_L = {', '.join(str(int(value)) for value in sorted(table['tau_bits'].astype(int).unique()))}")
+    if SUMMARY_COUNT_COLUMN in table.columns:
+        chips.append(f"n = {format_count_range(table[SUMMARY_COUNT_COLUMN])}")
+    else:
+        chips.append(f"obrazy: {table[IMAGE_COLUMN].nunique()}")
+    return " · ".join(chips)
+
+
+def _signature_matrix_pages(
+    table: pd.DataFrame, scenario: Scenario, workspace: Path, heatmap_colorscale: str
+) -> list[Figure]:
+    rows = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
+    chunks = [rows[start : start + BER_MATRIX_PDF_MAX_ROWS] for start in range(0, len(rows), BER_MATRIX_PDF_MAX_ROWS)] or [[]]
+    pages: list[Figure] = []
+    for index, chunk in enumerate(chunks):
+        part = table[table[PLUGIN_LABEL_COLUMN].isin(chunk)] if chunk else table
+        figure = _chart_figure(A4_LANDSCAPE, f"{_signature_note(scenario)} Skala barw: {heatmap_colorscale}.")
+        suffix = f" – część {index + 1}/{len(chunks)}" if len(chunks) > 1 else ""
+        figure.suptitle(f"{scenario.title}{suffix}\n{_signature_chips(part, workspace)}", fontsize=10.5, x=0.02, ha="left")
+        _draw_signature_matrix(figure, part, heatmap_colorscale)
+        pages.append(figure)
+    return pages
+
+
+def _draw_signature_matrix(figure: Figure, table: pd.DataFrame, heatmap_colorscale: str) -> None:
+    """Dwie mapy ciepła algorytm × atak: udział podpisów potwierdzonych i odczytów dokładnych z adnotacją ``k/n``."""
+    rows = list(dict.fromkeys(table[PLUGIN_LABEL_COLUMN]))
+    columns = list(dict.fromkeys(table.sort_values(["attack"], key=attack_rank, kind="stable")[ATTACK_LABEL_COLUMN]))
+    cmap = matplotlib.colormaps[heatmap_colorscale].with_extremes(bad=MISSING_CELL_COLOR)
+    axes = figure.subplots(1, len(SIGNATURE_FLAGS), sharey=True, squeeze=False)[0]
+    image = None
+    for axis, flag in zip(axes, SIGNATURE_FLAGS, strict=True):
+        share = _signature_pivot(table, f"{flag}{SIGNATURE_SHARE_SUFFIX}", rows, columns)
+        successes = _signature_pivot(table, f"{flag}{SIGNATURE_COUNT_SUFFIX}", rows, columns)
+        counts = _signature_pivot(table, SUMMARY_COUNT_COLUMN, rows, columns)
+        image = axis.imshow(share, cmap=cmap, vmin=0.0, vmax=1.0, aspect="auto")
+        for row_index, column_index in np.ndindex(share.shape):
+            value = float(share[row_index, column_index])
+            if not math.isfinite(value):
+                continue
+            axis.text(
+                column_index,
+                row_index,
+                f"{int(successes[row_index, column_index])}/{int(counts[row_index, column_index])}",
+                ha="center",
+                va="center",
+                fontsize=6.2,
+                color=heatmap_cell_text_color(value, 0.0, 1.0, heatmap_colorscale),
+            )
+        axis.set_xticks(range(len(columns)), columns, rotation=30, ha="right", fontsize=7)
+        axis.set_title(SIGNATURE_SHARE_TITLES[flag], fontsize=9)
+        axis.set_xlabel("Wariant ataku")
+    axes[0].set_yticks(range(len(rows)), rows)
+    axes[0].set_ylabel(SERIES_AXIS_TITLE)
+    if image is not None:
+        figure.colorbar(image, ax=list(axes), label="Udział obrazów")
+
+
+def _signature_pivot(table: pd.DataFrame, column: str, rows: Sequence[str], columns: Sequence[str]) -> np.ndarray:
+    pivot = table.pivot_table(index=PLUGIN_LABEL_COLUMN, columns=ATTACK_LABEL_COLUMN, values=column, aggfunc="first")
+    return pivot.reindex(index=list(rows), columns=list(columns)).to_numpy(dtype=float)
+
+
+def _draw_signature_gain(figure: Figure, table: pd.DataFrame, _scenario: Scenario, workspace: Path) -> None:
+    """BER podpisu po głosowaniu względem BER kanału: punkty grup z 95% CI, ``P_rep(p, r)``, ``y = x``, ``τ_L / L`` i odczyt losowy."""
+    axis = figure.subplots()
+    for index, copies in enumerate(sorted(table["copies"].astype(int).unique())):
+        curve = repetition_curve(int(copies))
+        axis.plot(
+            curve[SIGNATURE_CHANNEL_COLUMN],
+            curve[SIGNATURE_THEORY_COLUMN],
+            color=DARK_TEXT_HEX,
+            linewidth=1.3,
+            linestyle=PDF_LINE_STYLES[index % len(PDF_LINE_STYLES)],
+            label=f"teoria P_rep(p, r = {copies})",
+        )
+    axis.plot((0.0, metrics.RANDOM_GUESS_BER), (0.0, metrics.RANDOM_GUESS_BER), color="gray", linewidth=1.0, linestyle="-.", label="bez głosowania (y = x)")
+    length = int(table["signature_bits"].iloc[0])
+    tau_bits = int(table["tau_bits"].iloc[0])
+    _labelled_hline(axis, tau_bits / length, f"τ_L / L = {tau_bits}/{length} (próg weryfikacji)", THRESHOLD_LINE_STYLE)
+    _labelled_hline(axis, metrics.RANDOM_GUESS_BER, RANDOM_GUESS_LABEL, RANDOM_GUESS_LINE_STYLE)
+    styles = _series_styles(table, workspace)
+    for label, style in styles.items():
+        part = table[table[PLUGIN_LABEL_COLUMN] == label]
+        axis.errorbar(
+            part["raw_ber_mean"].astype(float),
+            part["signature_ber_mean"].astype(float),
+            xerr=_signature_ci_err(part, "raw_ber"),
+            yerr=_signature_ci_err(part, "signature_ber"),
+            fmt=style["marker"],
+            color=style["color"],
+            markersize=5,
+            capsize=2,
+            linestyle="none",
+            label=label,
+        )
+    if len(table) <= SIGNATURE_GAIN_LABEL_MAX:
+        for row in table[table["attack"] != NO_ATTACK].itertuples(index=False):
+            label = str(getattr(row, ATTACK_LABEL_COLUMN))
+            axis.annotate(
+                label if len(label) <= SIGNATURE_GAIN_LABEL_CHARS else str(row.attack),
+                (float(row.raw_ber_mean), float(row.signature_ber_mean)),
+                xytext=(4, 3),
+                textcoords="offset points",
+                fontsize=5.5,
+                color=POINT_LABEL_LEADER_COLOR,
+            )
+    axis.set_xlim(-0.01, metrics.RANDOM_GUESS_BER + 0.03)
+    axis.set_ylim(-0.01, metrics.RANDOM_GUESS_BER + 0.05)
+    axis.set_xlabel("BER kanału przed głosowaniem")
+    axis.set_ylabel("BER podpisu po głosowaniu (HD / L)")
+    axis.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0.0, 0.92))
+
+
+def _signature_ci_err(table: pd.DataFrame, metric: str) -> np.ndarray:
+    mean = table[f"{metric}{MEAN_SUFFIX}"].astype(float)
+    lower = (mean - table[f"{metric}{CI_LOW_SUFFIX}"].astype(float)).fillna(0.0).clip(lower=0.0)
+    upper = (table[f"{metric}{CI_HIGH_SUFFIX}"].astype(float) - mean).fillna(0.0).clip(lower=0.0)
+    return np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)])
+
+
+def _draw_signature_hamming(figure: Figure, table: pd.DataFrame, _scenario: Scenario, _workspace: Path) -> None:
+    """Histogram ``HD`` obrazów podpisanych (bez ataku i po ataku) i nieznakowanych z ``Bin(L, 1/2)`` i progiem ``τ_L``."""
+    axis = figure.subplots()
+    length = int(table["signature_bits"].max())
+    tau_bits = int(table["tau_bits"].iloc[0])
+    bins = np.arange(-0.5, length + 1.5, 1.0)
+    for index, group in enumerate(SIGNATURE_HAMMING_GROUPS):
+        values = table.loc[table[SIGNATURE_HAMMING_GROUP_COLUMN] == group, "hamming"].astype(int)
+        if values.empty:
+            continue
+        axis.hist(
+            values,
+            bins=bins,
+            weights=np.full(len(values), 1.0 / len(values)),
+            histtype="stepfilled",
+            alpha=0.45,
+            color=PDF_PLUGIN_PALETTE[index],
+            edgecolor=PDF_PLUGIN_PALETTE[index],
+            label=f"{group} (n = {len(values)})",
+        )
+    reference = hamming_reference(length)
+    axis.plot(reference["hamming"], reference[SIGNATURE_PROBABILITY_COLUMN], **RANDOM_GUESS_LINE_STYLE, label=f"Bin(L = {length}, 1/2) – odczyt losowy")
+    axis.axvline(tau_bits, **THRESHOLD_LINE_STYLE)
+    axis.annotate(
+        f"τ_L = {tau_bits}",
+        xy=(tau_bits, 1.0),
+        xycoords=axis.get_xaxis_transform(),
+        xytext=(3, -3),
+        textcoords="offset points",
+        fontsize=THRESHOLD_LABEL_SIZE + 1,
+        color=THRESHOLD_LINE_STYLE["color"],
+        va="top",
+    )
+    axis.set_xlim(-1.0, length + 1.0)
+    axis.set_xlabel(f"Odległość Hamminga HD podpisu odczytanego od wzorcowego [bity, L = {length}]")
+    axis.set_ylabel("Udział obrazów")
+    axis.legend(fontsize=7, loc="upper right")
+
+
+def _draw_signature_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
+    """Udział podpisów potwierdzonych i odczytów dokładnych w funkcji parametru ataku (łamane z 95% CI Wilsona)."""
+    axes = figure.subplots(1, len(SIGNATURE_FLAGS), sharey=True, squeeze=False)[0]
+    styles = _series_styles(table, workspace)
+    for axis, flag in zip(axes, SIGNATURE_FLAGS, strict=True):
+        share = f"{flag}{SIGNATURE_SHARE_SUFFIX}"
+        for label, style in styles.items():
+            part = table[table[PLUGIN_LABEL_COLUMN] == label]
+            values = part[share].astype(float)
+            axis.errorbar(
+                pd.to_numeric(part[VALUE_COLUMN]),
+                values,
+                yerr=np.vstack(
+                    [
+                        (values - part[f"{share}{CI_LOW_SUFFIX}"].astype(float)).clip(lower=0.0),
+                        (part[f"{share}{CI_HIGH_SUFFIX}"].astype(float) - values).clip(lower=0.0),
+                    ]
+                ),
+                color=style["color"],
+                marker=style["marker"],
+                linestyle=style["linestyle"],
+                markersize=4,
+                capsize=2,
+                linewidth=1.4,
+                label=label,
+            )
+        axis.set_title(SIGNATURE_SHARE_TITLES[flag], fontsize=9)
+        axis.set_xlabel(f"{scenario.attack}.{scenario.param}")
+        axis.set_ylim(-0.03, 1.05)
+    axes[0].set_ylabel("Udział obrazów")
+    axes[-1].legend(fontsize=7, loc="lower left")
+
+
+def _draw_signature_false(figure: Figure, table: pd.DataFrame, _scenario: Scenario, workspace: Path) -> None:
+    """Fałszywe potwierdzenia podpisu na obrazach nieznakowanych z 95% CI Wilsona względem ``P_fa(τ_L)``."""
+    axis = figure.subplots()
+    styles = _series_styles(table, workspace)
+    share = f"verified{SIGNATURE_SHARE_SUFFIX}"
+    labels = list(styles)
+    for position, label in enumerate(labels):
+        row = table[table[PLUGIN_LABEL_COLUMN] == label].iloc[0]
+        value = float(row[share])
+        axis.errorbar(
+            [position],
+            [value],
+            yerr=[[max(0.0, value - float(row[f"{share}{CI_LOW_SUFFIX}"]))], [max(0.0, float(row[f"{share}{CI_HIGH_SUFFIX}"]) - value)]],
+            fmt=styles[label]["marker"],
+            color=styles[label]["color"],
+            markersize=6,
+            capsize=3,
+        )
+        axis.annotate(
+            f"{int(row[f'verified{SIGNATURE_COUNT_SUFFIX}'])}/{int(row[SUMMARY_COUNT_COLUMN])}",
+            (position, value),
+            xytext=(6, 2),
+            textcoords="offset points",
+            fontsize=7,
+        )
+    for probability in sorted(table[P_FA_COLUMN].astype(float).unique()):
+        _labelled_hline(axis, probability, f"P_fa(τ_L) = {probability:.1e} (α = {metrics.FPR_TARGET:.1%})", THRESHOLD_LINE_STYLE)
+    axis.set_xticks(range(len(labels)), labels, rotation=30, ha="right")
+    axis.set_xlim(-0.5, max(0.5, len(labels) - 0.5))
+    highest = float(table[f"{share}{CI_HIGH_SUFFIX}"].astype(float).max())
+    axis.set_ylim(0.0, max(highest, float(table[P_FA_COLUMN].max())) * 1.15 + 1e-6)
+    axis.set_xlabel(SERIES_AXIS_TITLE)
+    axis.set_ylabel("Udział fałszywych potwierdzeń (HD ≤ τ_L)")
+
+
+def _signature_stage_readouts(session: Path, manifest: Mapping[str, Any], image_name: str) -> dict[str, SignatureReadout | None]:
+    """Panel podpisu każdej gałęzi obrazu ``image_name`` (wariant ``none``) według rdzenia pliku ``1_embedded/``."""
+    signature_results = storage_mgr.read_signature_results(session)
+    marked = signature_results[
+        signature_results["marked"].map(storage_mgr.as_bool)
+        & (signature_results["image"] == image_name)
+        & (signature_results["attack"] == NO_ATTACK)
+    ]
+    capacities = {
+        storage_mgr.embedded_stem(row["image"], row["plugin"], json.loads(row["params"])): row["capacity_bits"]
+        for row in marked.to_dict("records")
+    }
+    readouts: dict[str, SignatureReadout | None] = {}
+    directory = session / storage_mgr.EXTRACTED_STAGE
+    for path in sorted((session / storage_mgr.EMBEDDED_STAGE).glob(f"*{storage_mgr.IMAGE_SUFFIX}")):
+        extracted = directory / f"{storage_mgr.attacked_stem(path.stem, ())}{storage_mgr.IMAGE_SUFFIX}"
+        readouts[path.stem] = signature_readout(extracted, manifest, capacities.get(path.stem))
+    return readouts
+
+
+def _draw_signature_panel(axis: Axes, readout: SignatureReadout | None) -> None:
+    """Panel tekstowy podpisu zamiast znaku odzyskanego: skróty (różne cyfry oznaczone ``^``), ``HD/L``, werdykty."""
+    if readout is None:
+        axis.text(0.5, 0.5, "brak 3_extracted/", ha="center", va="center", transform=axis.transAxes)
+        return
+    lines = ["oczekiwany:", *_digest_lines(readout.expected_digest), "odczytany:"]
+    lines.extend(_digest_lines(readout.decoded_digest, readout.differing_digits))
+    lines.extend(
+        [
+            f"HD/L = {readout.hamming}/{readout.signature_bits}  (τ_L = {readout.tau_bits})",
+            f"podpis potwierdzony: {_yes_no_text(readout.verified)}",
+            f"odczyt dokładny: {_yes_no_text(readout.exact)}",
+            f"BER kanału: {format_metric('ber', readout.raw_ber)} · remisy: {readout.ties}",
+        ]
+    )
+    axis.text(
+        0.04,
+        0.96,
+        "\n".join(lines),
+        ha="left",
+        va="top",
+        fontsize=6.6,
+        family=SIGNATURE_MONOSPACE_FONT,
+        transform=axis.transAxes,
+    )
+
+
+def _digest_lines(digest: str, differing: Sequence[bool] = ()) -> list[str]:
+    lines: list[str] = []
+    for start in range(0, len(digest), SIGNATURE_DIGEST_LINE_DIGITS):
+        lines.append(f"  {digest[start : start + SIGNATURE_DIGEST_LINE_DIGITS]}")
+        marks = differing[start : start + SIGNATURE_DIGEST_LINE_DIGITS]
+        if any(marks):
+            lines.append("  " + "".join(SIGNATURE_DIFF_MARK if mark else " " for mark in marks).rstrip())
+    return lines
+
+
+def _yes_no_text(value: bool) -> str:
+    return "tak" if value else "nie"
 
 
 def _finish_axis(

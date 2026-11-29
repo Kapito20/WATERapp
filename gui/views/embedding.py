@@ -6,7 +6,7 @@ kafelek na gałąź (filtr algorytmu i strony jak macierz etapów ``Lab``). Obra
 i lista algorytmów należą do konfiguracji wspólnej z Atak, Lab i Analiza.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -142,7 +142,7 @@ def _run_embedding(request: EmbeddingRequest) -> None:
 
 
 def _render_comparison() -> None:
-    """Kafelki gałęzi obrazu do porównania z filtrem „Algorytm do podglądu” i stronami po ``ui.TILE_PAGE_SIZE``."""
+    """Kafelki gałęzi z filtrami „Obraz do porównania” i „Algorytm do podglądu”, strony po ``ui.TILE_PAGE_SIZE``."""
     st.subheader("Porównanie gałęzi")
     manifest = ui.current_manifest()
     if manifest is None or not storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE):
@@ -154,18 +154,24 @@ def _render_comparison() -> None:
     ui.session_caption(manifest)
     branches = ui.manifest_plugins(manifest)
     with st.container(horizontal=True):
-        image_name = ui.preview_image_name(manifest, key=COMPARISON_IMAGE_KEY, label="Obraz do porównania")
+        image_name = ui.image_choice(manifest, COMPARISON_IMAGE_KEY, label="Obraz do porównania")
         plugin_filter = ui.all_or_one_choice(
             "Algorytm do podglądu",
             COMPARISON_PLUGIN_KEY,
             list(dict.fromkeys(plugin_key for plugin_key, _ in branches)),
             ui.plugin_label,
         )
-    cover = ui.cover_file(image_name)
-    shown = [branch for branch in branches if plugin_filter in (ui.ALL_OPTION, branch[0])]
-    with ui.input_errors():
-        for plugin_key, params in ui.paginated(shown, COMPARISON_PAGE_KEY, "Algorytmy"):
-            _render_branch(manifest, image_name, cover, plugin_key, params)
+    shown = [
+        (name, plugin_key, params)
+        for name in ui.manifest_image_names(manifest)
+        if image_name in (ui.ALL_OPTION, name)
+        for plugin_key, params in branches
+        if plugin_filter in (ui.ALL_OPTION, plugin_key)
+    ]
+    with ui.input_errors(), ui.paginated(shown, COMPARISON_PAGE_KEY, "Gałęzie") as page:
+        for name, plugin_key, params in page:
+            _render_branch(manifest, name, plugin_key, params, ui.image_chips(manifest, image_name, name))
+    extraction_scope = "wszystkich obrazów" if image_name == ui.ALL_OPTION else f"obrazu `{image_name}`"
     ui.stage_links(
         [
             ui.StageLink(ATTACK_PAGE, "Przejdź do zakładki Atak"),
@@ -173,15 +179,20 @@ def _render_comparison() -> None:
                 EXTRACTION_PAGE,
                 "Pomiń ataki – przejdź do zakładki Ekstrakcja",
                 {ui.IMAGE_QUERY: image_name},
-                f"Ekstrakcja bez ataków (wariant none) z obrazów ze znakiem; wyniki zawężone do obrazu `{image_name}`.",
+                f"Ekstrakcja bez ataków (wariant none) z obrazów ze znakiem; wyniki {extraction_scope}.",
             ),
         ]
     )
 
 
 def _render_branch(
-    manifest: Mapping[str, Any], image_name: str, cover: Path, plugin_key: str, params: Mapping[str, Any]
+    manifest: Mapping[str, Any],
+    image_name: str,
+    plugin_key: str,
+    params: Mapping[str, Any],
+    image_badges: Sequence[ui.Badge],
 ) -> None:
+    cover = ui.cover_file(image_name)
     embedded = ui.embedded_file(image_name, plugin_key, params)
     identifier = f"embedding-branch-{embedded.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
@@ -194,7 +205,7 @@ def _render_branch(
             ],
             key=identifier,
         )
-        ui.badge_row([*ui.plugin_badges(plugin_key, params), *_quality_badges(cover, embedded)])
+        ui.badge_row([*image_badges, *ui.plugin_badges(plugin_key, params), *_quality_badges(cover, embedded)])
         ui.details(
             [
                 f"Obraz źródłowy analizy → `{_source_path(manifest, image_name)}`",

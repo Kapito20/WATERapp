@@ -46,12 +46,12 @@ WATERapp/
 ├── core/                        # SILNIK
 │   ├── engine.py                # Etapy embed/attack/extract/evaluate, run(), benchmark(), evaluate_fpr(), wykrywanie i zarządzanie wtyczkami
 │   ├── image_mgr.py             # Wczytanie, reguła 512x512 (kadr / powiększenie), pomost RGB <-> YCbCr, zapis PNG
-│   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem (profile A i B)
+│   ├── payload_mgr.py           # Ładunek: logo <-> bity, bity losowe z ziarnem, podpis SHA3 z kodem powtórzeniowym i głosowaniem (profile A i B)
 │   ├── attack_mgr.py            # 8 ataków klasycznych, 2 ataki DL (cel 14 / D4) i kaskada
 │   ├── dl_attacks.py            # Ataki DL: kodek bmshj2018-factorized (dl_regen), generator dl_adv (D4); torch, import leniwy z attack_mgr
 │   ├── metrics.py               # PSNR, SSIM, BER, NCC, FPR (cel 9), progi robocze, raport zbiorczy
 │   ├── report_mgr.py            # Scenariusze analizy wyników (gui.md §8) i raport PDF sesji
-│   ├── storage_mgr.py           # Sloty sesji current/, previous/, saved/; presety presets/; import do uploads/; manifest.json, results.csv, fpr_results.csv, app_errors.jsonl
+│   ├── storage_mgr.py           # Sloty sesji current/, previous/, saved/; presety presets/; import do uploads/; manifest.json, results.csv, fpr_results.csv, signature_results.csv, app_errors.jsonl
 │   └── checkpoints/             # Wagi ataków DL: bmshj2018-factorized-prior-<q>-<hash>.pth.tar (CompressAI, pobierane, poza git; SHA-256 w dl_attacks.py), dl_adv_generator.pt (14.6, wagi własne z metadanymi, w git; SHA-256 w dl_attacks.py)
 │
 ├── plugins/                     # WTYCZKI
@@ -95,7 +95,7 @@ WATERapp/
 │   ├── payloads/                # Pliki logo użytkownika (także wczytane z dysku, bez zmiany rozmiaru)
 │   ├── uploads/                 # Obrazy wczytane z dysku po sprowadzeniu do 512x512 (PNG); foldery jako uploads/<nazwa>/
 │   ├── plugins/                 # Wtyczki użytkownika <klucz>_plugin.py przyjęte po test_plugin.py
-│   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv
+│   ├── current/                 # Bieżąca sesja: manifest.json, 0_cover/, 1_embedded/, 2_attacked/, 3_extracted/, results.csv (opcjonalnie fpr_results.csv, signature_results.csv)
 │   ├── previous/                # Jedna poprzednia sesja (przeniesiona automatycznie przy nowej analizie)
 │   ├── saved/                   # Zapisane sesje: saved/<nazwa>/
 │   ├── presets/                 # Presety analizy (pliki <nazwa>.json, śledzone startowe presety badawcze)

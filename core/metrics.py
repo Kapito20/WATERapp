@@ -149,6 +149,16 @@ class ThresholdResult:
         return self.psnr_ok and self.ssim_ok and self.ber_ok and self.ncc_ok and self.baseline_ok
 
 
+@dataclass(frozen=True)
+class SignatureVerification:
+    """Wynik weryfikacji odkodowanego podpisu wobec podpisu wzorcowego."""
+
+    hamming: int
+    signature_ber: float
+    verified: bool
+    exact: bool
+
+
 def psnr(cover: np.ndarray, watermarked: np.ndarray) -> float:
     """PSNR w dB między nośnikiem a obrazem ze znakiem, liczony na RGB.
 
@@ -402,6 +412,92 @@ def binomial_threshold(n_bits: int, target: float = FPR_TARGET) -> float:
     limit = math.floor(Fraction(target) * 2**n_bits)
     max_errors = bisect.bisect_right(counts, limit) - 1
     return float("nan") if max_errors < 0 else max_errors / n_bits
+
+
+def signature_threshold(n_bits: int, target: float = FPR_TARGET) -> int:
+    """Próg weryfikacji podpisu ``τ_L`` w bitach: największe ``e`` z ``P(Bin(L, 1/2) ≤ e) ≤ α``.
+
+    Wykorzystuje ``binomial_threshold()`` (Fernandez i in. 2023, §3.1).
+
+    Raises:
+        ValueError: Niepoprawne ``n_bits`` lub ``target``, albo brak progu spełniającego ``α``.
+    """
+    tau_ratio = binomial_threshold(n_bits, target)
+    if math.isnan(tau_ratio):
+        raise ValueError(f"Dla L={n_bits} i α={target} nie istnieje próg τ_L spełniający P_fa ≤ α.")
+    return int(round(tau_ratio * n_bits))
+
+
+def verify_signature(
+    reference: np.ndarray, decoded: np.ndarray, tau_bits: int
+) -> SignatureVerification:
+    """Porównuje odkodowany podpis z podpisem wzorcowym przy progu ``tau_bits``.
+
+    Zwraca odległość Hamminga ``HD``, ``signature_ber = HD / L``, flagę weryfikacji
+    ``verified = (HD ≤ τ_L)`` oraz flagę odczytu dokładnego ``exact = (HD == 0)``.
+
+    Raises:
+        ValueError: Niepoprawne wektory bitów lub ``tau_bits`` spoza ``[0, L]``.
+    """
+    w, w_prime = _require_bit_pair(reference, decoded)
+    if isinstance(tau_bits, bool) or not isinstance(tau_bits, (int, np.integer)) or not 0 <= int(tau_bits) <= w.size:
+        raise ValueError(f"Próg tau_bits musi być liczbą całkowitą z 0..{w.size}, otrzymano: {tau_bits!r}.")
+    threshold = int(tau_bits)
+    hamming = int(np.sum(w != w_prime))
+    return SignatureVerification(
+        hamming=hamming,
+        signature_ber=float(hamming / w.size),
+        verified=bool(hamming <= threshold),
+        exact=bool(hamming == 0),
+    )
+
+
+def repetition_error_probability(p: float, copies: int) -> float:
+    """Teoretyczne prawdopodobieństwo błędu bitu po głosowaniu większościowym ``r`` kopii.
+
+    Darbon i in. (2001, tab. 1) z członem remisu ``½·C(r, r/2)·p^(r/2)·(1 − p)^(r/2)`` dla parzystego ``r``
+    (remis rozstrzygany kopią pierwszą daje identyczną krzywą dla ``2m`` i ``2m − 1`` w kanale i.i.d.).
+
+    Raises:
+        ValueError: ``p`` spoza ``[0, 1]`` (lub niefinityczne) albo ``copies < 1``.
+    """
+    if isinstance(p, bool) or not isinstance(p, (int, float, np.floating, np.integer)):
+        raise ValueError(f"Prawdopodobieństwo błędu p musi być liczbą z [0, 1], otrzymano: {p!r}.")
+    prob = float(p)
+    if not math.isfinite(prob) or not 0.0 <= prob <= 1.0:
+        raise ValueError(f"Prawdopodobieństwo błędu p musi należeć do [0, 1], otrzymano: {p!r}.")
+    count = _require_bit_count(copies)
+    half = count // 2
+    error_prob = float(stats.binom.sf(half, count, prob))
+    if count % 2 == 0:
+        error_prob += 0.5 * float(stats.binom.pmf(half, count, prob))
+    return float(min(1.0, max(0.0, error_prob)))
+
+
+def wilson_interval(successes: int, n: int, level: float = CONFIDENCE_LEVEL) -> tuple[float, float]:
+    """Dwustronny przedział ufności Wilsona (1927) dla udziału ``successes / n`` w ``[0, 1]``.
+
+    Unika zdegenerowanych granic zerowej szerokości dla ``0/n`` i ``n/n`` przy małej próbie.
+
+    Raises:
+        ValueError: ``n < 1``, ``successes`` spoza ``[0, n]`` lub ``level`` spoza ``(0, 1)``.
+    """
+    total = _require_bit_count(n)
+    if isinstance(successes, bool) or not isinstance(successes, (int, np.integer)) or not 0 <= int(successes) <= total:
+        raise ValueError(f"Liczba sukcesów musi być liczbą całkowitą z 0..{total}, otrzymano: {successes!r}.")
+    if isinstance(level, bool) or not isinstance(level, (int, float, np.floating, np.integer)) or not 0.0 < float(level) < 1.0:
+        raise ValueError(f"Poziom ufności musi należeć do (0, 1), otrzymano: {level!r}.")
+    p_hat = int(successes) / total
+    z = float(stats.norm.ppf(0.5 + float(level) / 2.0))
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p_hat + z2 / (2.0 * total)) / denom
+    margin = (z * math.sqrt((p_hat * (1.0 - p_hat) + z2 / (4.0 * total)) / total)) / denom
+    # Dla 0/n i n/n granica zewnętrzna jest analitycznie równa 0 albo 1; odejmowanie zmiennoprzecinkowe
+    # zostawia resztę rzędu 1e-19, więc wartość skrajną przypisuje się wprost.
+    low = 0.0 if successes == 0 else max(0.0, center - margin)
+    high = 1.0 if successes == total else min(1.0, center + margin)
+    return low, high
 
 
 def threshold_at_target(

@@ -94,6 +94,15 @@ FONT_SIZE_STANDARD: str = "Standardowa"
 FONT_SIZE_MEDIUM: str = "Powiększona"
 FONT_SIZE_LARGE: str = "Duża"
 DEFAULT_FONT_SIZE: str = FONT_SIZE_LARGE
+IMAGE_SIZE_KEY: str = "view-image-size"
+IMAGE_SIZE_SMALL: str = "Małe"
+IMAGE_SIZE_MEDIUM: str = "Średnie"
+IMAGE_SIZE_LARGE: str = "Duże"
+IMAGE_MAX_WIDTHS_REM: Mapping[str, float] = {IMAGE_SIZE_SMALL: 9.0, IMAGE_SIZE_MEDIUM: 13.0, IMAGE_SIZE_LARGE: 18.0}
+"""Najwięcej szerokości obrazu wiersza ``image_row`` [rem]: limit rośnie z czcionką okna „Styl” i z Ctrl ±."""
+DEFAULT_IMAGE_SIZE: str = IMAGE_SIZE_MEDIUM
+IMAGE_CELL_MARKER: str = "image-cell"
+"""Część klucza kafelka obrazu w ``image_row``, której szukają reguły limitu wielkości w ``gui/theme.css``."""
 GRID_COLUMNS: int = 4
 IMAGE_ROW_MAX: int = 6
 
@@ -108,6 +117,8 @@ TILE_HEIGHT_CONTENT: str = "content"
 TILE_HEIGHT_FILL_ROW: str = "stretch"
 TILE_PAGE_SIZE: int = 10
 """Najwięcej kafelków z obrazami na stronie siatki (macierz etapów ``Lab``, łańcuchy ataków ``Atak``)."""
+PAGE_TOP_SUFFIX: str = "-top"
+PAGE_BOTTOM_SUFFIX: str = "-bottom"
 # st.error interpretuje Markdown: w ścieżce Windows "\_" staje się "_", a "_…_" kursywą.
 MARKDOWN_SPECIAL_CHARACTERS: re.Pattern[str] = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$:])")
 
@@ -618,23 +629,40 @@ def lazy_expander(label: str, key: str, body: Callable[[], None]) -> None:
             body()
 
 
-def paginated[T](items: Sequence[T], key: str, noun: str, page_size: int = TILE_PAGE_SIZE) -> Sequence[T]:
-    """Bieżąca strona ``items``: ``st.pagination`` z podpisem zakresu pozycji, gdy pozycji jest więcej niż ``page_size``.
+@contextmanager
+def paginated[T](items: Sequence[T], key: str, noun: str, page_size: int = TILE_PAGE_SIZE) -> Iterator[Sequence[T]]:
+    """Bieżąca strona ``items`` z paskiem ``st.pagination`` nad i pod kafelkami, gdy pozycji jest więcej niż ``page_size``.
 
     Siatka buduje wyłącznie kafelki bieżącej strony, więc setki kombinacji sesji nie wydłużają przebiegu skryptu
     ani strony. Zapamiętana strona spoza bieżącej liczby stron (np. po zawężeniu filtra) wraca do pierwszej.
     """
     pages = math.ceil(len(items) / page_size)
     if pages <= 1:
-        return items
+        yield items
+        return
     if st.session_state.get(key, 1) > pages:
         st.session_state.pop(key, None)
+    page = st.session_state.get(key, 1)
+    first = (page - 1) * page_size
+    shown = items[first : first + page_size]
+    caption = f"{noun} {first + 1}–{first + len(shown)} z {len(items)}"
+    _page_bar(pages, page, key, PAGE_TOP_SUFFIX, caption)
+    yield shown
+    _page_bar(pages, page, key, PAGE_BOTTOM_SUFFIX, caption)
+
+
+def _page_bar(pages: int, page: int, key: str, position: str, caption: str) -> None:
+    # Strona leży pod kluczem zwykłym, a klucz paska zawiera numer strony: po zmianie strony oba paski powstają
+    # na nowo z ``default=page``. Zapis wartości do klucza ``st.pagination`` (``default`` zawsze ustawiony)
+    # wywołałby ostrzeżenie Streamlit o wartości domyślnej nadpisanej przez Session State API.
+    widget_key = f"{key}{position}-{page}"
     with st.container(horizontal=True, vertical_alignment="center"):
-        page = st.pagination(pages, key=key)
-        first = (page - 1) * page_size
-        shown = items[first : first + page_size]
-        st.caption(f"{noun} {first + 1}–{first + len(shown)} z {len(items)}")
-    return shown
+        st.pagination(pages, default=page, key=widget_key, on_change=_store_page, args=(widget_key, key))
+        st.caption(caption)
+
+
+def _store_page(widget_key: str, key: str) -> None:
+    st.session_state[key] = st.session_state[widget_key]
 
 
 def source_control(key: str) -> str:
@@ -749,7 +777,8 @@ def details(lines: Sequence[str]) -> None:
 def image_row(cells: Sequence[ImageCell], key: str, columns: int | None = None) -> None:
     """Wiersz obrazów równej wielkości: kafelek z rolą na komórkę i podpis nazwą roli.
 
-    Każdy obraz ma 512x512 px i szerokość kolumny, więc wszystkie wyświetlają się w tej samej
+    Każdy obraz ma 512x512 px i szerokość kolumny, najwyżej limit ``IMAGE_MAX_WIDTHS_REM`` z okna „Styl”
+    (reguła kafelka ``IMAGE_CELL_MARKER`` w ``gui/theme.css``), więc wszystkie wyświetlają się w tej samej
     wielkości. ``columns`` – liczba kolumn wiersza (domyślnie liczba komórek, najwyżej
     ``IMAGE_ROW_MAX``); wolne kolumny zostają puste, a dłuższa lista zawija się do kolejnego wiersza.
     """
@@ -757,7 +786,7 @@ def image_row(cells: Sequence[ImageCell], key: str, columns: int | None = None) 
     for start in range(0, len(cells), count):
         row = cells[start : start + count]
         for offset, (column, cell) in enumerate(zip(st.columns(count), row)):
-            with column, tile(cell.tile_role, f"{key}-{start + offset}", fill_row=True):
+            with column, tile(cell.tile_role, f"{key}-{IMAGE_CELL_MARKER}-{start + offset}", fill_row=True):
                 _render_image_cell(cell)
 
 
@@ -827,17 +856,27 @@ def font_scale() -> FontScale:
     return FONT_SCALES.get(st.session_state.get(FONT_SIZE_KEY, DEFAULT_FONT_SIZE), FONT_SCALES[DEFAULT_FONT_SIZE])
 
 
-def apply_font_size() -> None:
-    """Rozmiar bazowy czcionki aplikacji z okna „Styl”.
+def image_max_width_rem() -> float:
+    """Limit szerokości obrazów ``image_row`` wybrany w oknie „Styl” [rem] (domyślnie ``DEFAULT_IMAGE_SIZE``)."""
+    size = st.session_state.get(IMAGE_SIZE_KEY, DEFAULT_IMAGE_SIZE)
+    return IMAGE_MAX_WIDTHS_REM.get(size, IMAGE_MAX_WIDTHS_REM[DEFAULT_IMAGE_SIZE])
+
+
+def apply_style_settings() -> None:
+    """Rozmiar bazowy czcionki aplikacji i limit szerokości obrazów z okna „Styl”.
 
     ``theme.baseFontSize`` działa wyłącznie z ``config.toml``, a rozmiary tekstu i odstępów Streamlit są w ``rem``,
-    więc zmiana ``font-size`` korzenia dokumentu skaluje całą aplikację w trakcie działania.
+    więc zmiana ``font-size`` korzenia dokumentu skaluje całą aplikację w trakcie działania. Limit obrazów w ``rem``
+    (zmienna ``--image-max-width`` z ``gui/theme.css``) rośnie razem z czcionką, także przy powiększeniu Ctrl ±.
     """
-    st.html(f"<style>html:root {{ font-size: {font_scale().root_px}px !important; }}</style>")
+    st.html(
+        f"<style>html:root {{ font-size: {font_scale().root_px}px !important; "
+        f"--image-max-width: {image_max_width_rem():g}rem; }}</style>"
+    )
 
 
 def render_style_settings() -> None:
-    """Okno ``st.popover("Styl")`` obok „Pomocy”: sekcja „Czcionka” i sekcja „Wykresy”."""
+    """Okno ``st.popover("Styl")`` obok „Pomocy”: sekcje „Czcionka”, „Obrazy” i „Wykresy”."""
     st.markdown("**Czcionka**")
     st.segmented_control(
         "Wielkość czcionki",
@@ -848,6 +887,16 @@ def render_style_settings() -> None:
         help=" · ".join(
             f"{label}: aplikacja {scale.root_px} px, wykresy ×{scale.chart_scale:g}" for label, scale in FONT_SCALES.items()
         ),
+    )
+    st.markdown("**Obrazy**")
+    st.segmented_control(
+        "Wielkość obrazów",
+        list(IMAGE_MAX_WIDTHS_REM),
+        default=DEFAULT_IMAGE_SIZE,
+        required=True,
+        key=IMAGE_SIZE_KEY,
+        help="Najwięcej szerokości obrazu w wierszach kafelków; rośnie z wielkością czcionki. "
+        + " · ".join(f"{label}: {width:g} rem" for label, width in IMAGE_MAX_WIDTHS_REM.items()),
     )
     st.markdown("**Wykresy**")
     _render_chart_settings()
@@ -1241,6 +1290,18 @@ def session_summary(session: Path) -> pd.DataFrame | None:
 def manifest_image_names(manifest: Mapping[str, Any]) -> list[str]:
     """Nazwy plików obrazów źródłowych analizy (wartości kolumny ``image``)."""
     return [Path(image).name for image in manifest["images"]]
+
+
+def image_choice(manifest: Mapping[str, Any], key: str, label: str = "Obraz do podglądu") -> str:
+    """Filtr obrazu źródłowego siatki: ``ALL_OPTION`` (domyślnie) albo nazwa jednego obrazu (``all_or_one_choice``)."""
+    return all_or_one_choice(label, key, manifest_image_names(manifest), str)
+
+
+def image_chips(manifest: Mapping[str, Any], selected: str, image_name: str) -> list[Badge]:
+    """Chip nazwy obrazu źródłowego kafelka – tylko przy filtrze ``ALL_OPTION`` w sesji wieloobrazowej."""
+    if selected != ALL_OPTION or len(manifest["images"]) < 2:
+        return []
+    return [(image_name, "gray", "Obraz źródłowy analizy")]
 
 
 def manifest_plugins(manifest: Mapping[str, Any]) -> list[PluginRequest]:
@@ -2914,16 +2975,6 @@ def source_image(path: Path) -> np.ndarray:
 def cover_description(path: Path) -> str:
     """Opis reguły 512x512 dla pliku obrazu (``image_mgr.cover_operation``), np. „512x512 px: bez zmian”."""
     return _cover_description(str(path), path.stat().st_mtime_ns)
-
-
-def preview_image_name(manifest: Mapping[str, Any], key: str, label: str = "Obraz do podglądu") -> str:
-    """Obraz źródłowy do podglądu; lista wyboru tylko przy wielu obrazach analizy."""
-    names = manifest_image_names(manifest)
-    if len(names) == 1:
-        return names[0]
-    if st.session_state.get(key) not in names:
-        st.session_state.pop(key, None)
-    return st.selectbox(label, names, key=key)
 
 
 @contextmanager

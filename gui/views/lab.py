@@ -876,9 +876,10 @@ def _row_count(frame: pd.DataFrame | None) -> int:
 
 
 def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame | None) -> None:
-    """Macierz etapów obrazu do podglądu: filtry algorytmu i ataku, strony po ``ui.TILE_PAGE_SIZE`` kombinacji.
+    """Macierz etapów: filtry obrazu, algorytmu i ataku, strony po ``ui.TILE_PAGE_SIZE`` kombinacji.
 
-    Wspólna skala map osadzenia pochodzi ze wszystkich wierszy obrazu, więc nie zmienia się przy filtrach i stronach.
+    Wspólna skala map osadzenia każdego obrazu pochodzi ze wszystkich jego wierszy, więc nie zmienia się przy
+    filtrach i stronach; skala jest liczona tylko dla obrazów bieżącej strony.
     """
     with ui.tile(ui.TILE_NEUTRAL, "lab-grid"):
         st.subheader("Macierz wizualna etapów")
@@ -887,8 +888,8 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
             return
         ui.session_caption(manifest)
         with st.container(horizontal=True):
-            image_name = ui.preview_image_name(manifest, key=PREVIEW_IMAGE_KEY)
-            image_rows = results[results["image"] == image_name]
+            image_name = ui.image_choice(manifest, PREVIEW_IMAGE_KEY)
+            image_rows = results[ui.all_or_one_mask(results["image"], image_name)]
             plugin_key = ui.all_or_one_choice(
                 "Algorytm do podglądu", PREVIEW_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
             )
@@ -898,17 +899,18 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
                 report_mgr.ordered_attacks(image_rows["attack"]),
                 ui.attack_option_label,
             )
-        cover = ui.cover_file(image_name)
-        embedded_files = dict.fromkeys(ui.row_embedded_file(row) for row in image_rows.to_dict(orient="records"))
-        shared_zmax = _shared_scale_max(ui.cached_difference_map(cover, embedded) for embedded in embedded_files)
         shown_rows = image_rows[
             ui.all_or_one_mask(image_rows["plugin"], plugin_key) & ui.all_or_one_mask(image_rows["attack"], attack_key)
         ]
         if shown_rows.empty:
-            st.info("Brak kombinacji wybranego algorytmu i ataku dla tego obrazu.")
-        with ui.input_errors():
-            for row in ui.paginated(shown_rows.to_dict(orient="records"), PREVIEW_PAGE_KEY, "Kombinacje"):
-                _render_combination(row, cover, shared_zmax)
+            st.info("Brak kombinacji wybranego obrazu, algorytmu i ataku.")
+        scales: dict[str, int | None] = {}
+        with ui.input_errors(), ui.paginated(shown_rows.to_dict(orient="records"), PREVIEW_PAGE_KEY, "Kombinacje") as page:
+            for row in page:
+                if row["image"] not in scales:
+                    scales[row["image"]] = _image_scale_max(results, row["image"])
+                image_badges = ui.image_chips(manifest, image_name, row["image"])
+                _render_combination(row, ui.cover_file(row["image"]), scales[row["image"]], image_badges)
 
 
 def _empty_grid_text() -> str:
@@ -924,13 +926,23 @@ def _empty_grid_text() -> str:
     )
 
 
+def _image_scale_max(results: pd.DataFrame, image_name: str) -> int | None:
+    """Wspólny kraniec skali map osadzenia obrazu ze wszystkich jego wierszy, niezależnie od filtrów i stron."""
+    cover = ui.cover_file(image_name)
+    image_rows = results[results["image"] == image_name].to_dict(orient="records")
+    embedded_files = dict.fromkeys(ui.row_embedded_file(row) for row in image_rows)
+    return _shared_scale_max(ui.cached_difference_map(cover, embedded) for embedded in embedded_files)
+
+
 def _shared_scale_max(maps: Iterable[np.ndarray | None]) -> int | None:
     """Wspólny górny kraniec skali map osadzenia w siatce; ``None`` bez zmian w obrazie."""
     peaks = [int(difference.max()) for difference in maps if difference is not None]
     return max(peaks, default=0) or None
 
 
-def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | None) -> None:
+def _render_combination(
+    row: Mapping[str, Any], cover: Path, shared_zmax: int | None, image_badges: Sequence[ui.Badge]
+) -> None:
     """Kafelek kombinacji wtyczka × atak: Obraz oryginalny | Obraz ze znakiem | mapa | Obraz po ataku | Znak odzyskany."""
     embedded = ui.row_embedded_file(row)
     attacked = ui.row_attacked_file(row)
@@ -945,6 +957,7 @@ def _render_combination(row: Mapping[str, Any], cover: Path, shared_zmax: int | 
     with ui.tile(ui.TILE_NEUTRAL, identifier):
         ui.badge_row(
             [
+                *image_badges,
                 *ui.plugin_badges(row["plugin"], plugin_params),
                 ui.attack_chip(ui.row_cascade(row)),
                 (f"BER {ui.format_metric('ber', row['ber'])}", "gray"),

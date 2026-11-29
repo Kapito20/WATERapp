@@ -53,3 +53,9 @@
   padding: 0.5rem 0.9rem;
   font-size: 0.95rem;
 }
+
+[class*="st-key-tile-"][class*="-image-cell-"] {
+  width: 100%;
+  max-width: calc(var(--image-max-width, 13rem) + 2rem + 4px);
+  margin-inline: auto;
+}

@@ -170,8 +170,8 @@ def _render_session_results() -> bool:
         return False
     ui.session_caption(manifest)
     with st.container(horizontal=True):
-        image_name = ui.preview_image_name(manifest, key=RESULT_IMAGE_KEY)
-        image_branches = [branch for branch in branches.values() if branch.image_name == image_name]
+        image_name = ui.image_choice(manifest, RESULT_IMAGE_KEY)
+        image_branches = [branch for branch in branches.values() if image_name in (ui.ALL_OPTION, branch.image_name)]
         plugin = ui.all_or_one_choice(
             "Algorytm do podglądu",
             RESULT_PLUGIN_KEY,
@@ -192,12 +192,13 @@ def _render_session_results() -> bool:
         if attack in (ui.ALL_OPTION, storage_mgr.cascade_label(cascade))
     ]
     if not shown:
-        st.info("Brak obrazów ze znakiem wybranego algorytmu dla tego obrazu.")
+        st.info("Brak obrazów ze znakiem wybranego obrazu i algorytmu.")
     columns = _row_columns(cascades)
-    with ui.input_errors():
-        for branch, cascade in ui.paginated(shown, RESULT_PAGE_KEY, "Łańcuchy"):
+    with ui.input_errors(), ui.paginated(shown, RESULT_PAGE_KEY, "Łańcuchy") as page:
+        for branch, cascade in page:
             attacked = ui.attacked_file(branch.path, cascade)
-            _render_chain_tile(branch.path, ui.ROLE_EMBEDDED, branch.badges, cascade, attacked, columns)
+            badges = [*ui.image_chips(manifest, image_name, branch.image_name), *branch.badges]
+            _render_chain_tile(branch.path, ui.ROLE_EMBEDDED, badges, cascade, attacked, columns)
     return True
 
 
@@ -267,8 +268,8 @@ def _render_own_file_result() -> None:
         )
         return
     columns = _row_columns(result.cascades)
-    with ui.input_errors():
-        for cascade in ui.paginated(result.cascades, OWN_RESULT_PAGE_KEY, "Łańcuchy"):
+    with ui.input_errors(), ui.paginated(result.cascades, OWN_RESULT_PAGE_KEY, "Łańcuchy") as page:
+        for cascade in page:
             saved = result.output / f"{storage_mgr.attacked_stem(result.source.stem, cascade)}{storage_mgr.IMAGE_SUFFIX}"
             _render_chain_tile(result.source, ui.ROLE_OWN_IMAGE, [], cascade, saved, columns)
     st.caption(f"Folder zapisu: `{result.output}`")

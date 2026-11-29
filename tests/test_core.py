@@ -345,6 +345,131 @@ def test_cli_logo_command_writes_payload(tmp_path: Path, monkeypatch: pytest.Mon
     assert rejected.exit_code == 1
 
 
+SHA3_256_ABC_HEX = "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+
+
+def test_signature_bits_match_fips_202_known_vector() -> None:
+    bits = payload_mgr.signature_bits("abc", 256)
+
+    assert payload_mgr.signature_hex(bits) == SHA3_256_ABC_HEX
+    np.testing.assert_array_equal(payload_mgr.signature_bits("abc", 32)[:8], [0, 0, 1, 1, 1, 0, 1, 0])
+    assert payload_mgr.signature_hex(payload_mgr.signature_bits("abc", 32)) == SHA3_256_ABC_HEX[:8]
+
+
+def test_signature_bits_are_identical_for_composed_and_decomposed_text() -> None:
+    composed = "za\u017c\u00f3\u0142\u0107"
+    decomposed = "za\u007a\u0307o\u0301\u0142c\u0301"
+
+    assert composed != decomposed
+    np.testing.assert_array_equal(payload_mgr.signature_bits(composed), payload_mgr.signature_bits(decomposed))
+
+
+@pytest.mark.parametrize(
+    "text, n_bits",
+    [("", 64), ("   \n\t", 64), ("x" * (payload_mgr.SIGNATURE_TEXT_MAX_CHARS + 1), 64), ("abc", 48), ("abc", True)],
+    ids=["empty", "whitespace", "too-long", "bad-length", "bool-length"],
+)
+def test_signature_bits_reject_invalid_input(text: str, n_bits: int) -> None:
+    with pytest.raises(ValueError):
+        payload_mgr.signature_bits(text, n_bits)
+
+
+def test_signature_text_at_limit_is_accepted() -> None:
+    text = "x" * payload_mgr.SIGNATURE_TEXT_MAX_CHARS
+
+    assert payload_mgr.signature_bits(text).shape == (payload_mgr.DEFAULT_SIGNATURE_BITS,)
+
+
+@pytest.mark.parametrize("n_bits", payload_mgr.SIGNATURE_LENGTHS)
+def test_signature_hex_round_trip(n_bits: int) -> None:
+    bits = payload_mgr.signature_bits("WATERapp 2026", n_bits)
+    digest = payload_mgr.signature_hex(bits)
+
+    assert len(digest) == n_bits // 4
+    np.testing.assert_array_equal(payload_mgr.signature_from_hex(digest), bits)
+    np.testing.assert_array_equal(payload_mgr.signature_from_hex(digest.upper()), bits)
+
+
+@pytest.mark.parametrize("digest", ["", "abc", "zz" * 8, "0" * 12])
+def test_signature_from_hex_rejects_invalid_digest(digest: str) -> None:
+    with pytest.raises(ValueError):
+        payload_mgr.signature_from_hex(digest)
+
+
+@pytest.mark.parametrize("profile_name", ["A", "B"])
+@pytest.mark.parametrize("n_bits", payload_mgr.SIGNATURE_LENGTHS)
+def test_repeat_then_decode_signature_round_trip(profile_name: str, n_bits: int) -> None:
+    profile = payload_mgr.get_profile(profile_name)
+    signature = payload_mgr.signature_bits("WATERapp 2026", n_bits)
+
+    carrier = payload_mgr.repeat_signature(signature, profile.n_bits)
+    decoded = payload_mgr.decode_signature(carrier, n_bits)
+
+    assert carrier.shape == (profile.n_bits,) and carrier.dtype == np.uint8
+    np.testing.assert_array_equal(carrier[n_bits : 2 * n_bits], signature)
+    np.testing.assert_array_equal(decoded.bits, signature)
+    assert decoded.copies == profile.n_bits // n_bits
+    assert decoded.ties == 0
+
+
+def test_repeat_signature_requires_divisible_carrier() -> None:
+    signature = payload_mgr.signature_bits("abc", 64)
+
+    with pytest.raises(ValueError):
+        payload_mgr.repeat_signature(signature, 1000)
+    with pytest.raises(ValueError):
+        payload_mgr.repeat_signature(signature, 0)
+
+
+def _flip_copies(carrier: np.ndarray, length: int, copy_indices: list[int], bit_index: int = 0) -> np.ndarray:
+    corrupted = carrier.copy()
+    for copy_index in copy_indices:
+        corrupted[copy_index * length + bit_index] ^= 1
+    return corrupted
+
+
+@pytest.mark.parametrize("copies", [3, 5, 7])
+def test_majority_vote_corrects_minority_of_wrong_copies(copies: int) -> None:
+    length = 32
+    signature = payload_mgr.signature_bits("abc", length)
+    carrier = payload_mgr.repeat_signature(signature, copies * length)
+    correctable = (copies - 1) // 2
+
+    repaired = payload_mgr.decode_signature(_flip_copies(carrier, length, list(range(correctable))), length)
+    broken = payload_mgr.decode_signature(_flip_copies(carrier, length, list(range(correctable + 1))), length)
+
+    np.testing.assert_array_equal(repaired.bits, signature)
+    assert broken.bits[0] != signature[0]
+    np.testing.assert_array_equal(broken.bits[1:], signature[1:])
+
+
+def test_tie_is_resolved_by_first_copy_and_counted() -> None:
+    length = 32
+    signature = payload_mgr.signature_bits("abc", length)
+    carrier = payload_mgr.repeat_signature(signature, 4 * length)
+
+    second_half_flipped = payload_mgr.decode_signature(_flip_copies(carrier, length, [2, 3], bit_index=5), length)
+    first_half_flipped = payload_mgr.decode_signature(_flip_copies(carrier, length, [0, 1], bit_index=5), length)
+
+    assert second_half_flipped.ties == 1 and first_half_flipped.ties == 1
+    assert second_half_flipped.bits[5] == signature[5]
+    assert first_half_flipped.bits[5] != signature[5]
+
+
+def test_decode_signature_uses_only_full_copies_within_capacity() -> None:
+    length = 64
+    signature = payload_mgr.signature_bits("abc", length)
+    carrier = payload_mgr.repeat_signature(signature, 1024)
+    carrier[3 * length :] = 1 - carrier[3 * length :]
+
+    truncated = payload_mgr.decode_signature(carrier, length, capacity_bits=3 * length + length // 2)
+
+    assert truncated.copies == 3
+    np.testing.assert_array_equal(truncated.bits, signature)
+    with pytest.raises(ValueError):
+        payload_mgr.decode_signature(carrier, length, capacity_bits=length - 1)
+
+
 def _transparent_logo(path: Path) -> tuple[Path, np.ndarray]:
     """Logo RGBA: czarny kwadrat na przezroczystym tle o kolorze czarnym; zwraca też wzorzec RGB na białym tle."""
     side, glyph = 96, slice(32, 64)
@@ -2525,6 +2650,190 @@ def test_cli_fpr_benchmark_fpr_and_report(tmp_path: Path, monkeypatch: pytest.Mo
     assert "Raport zbiorczy (benchmark)" in benchmark_run.output and "Plan FPR (benchmark --fpr): TPR@FPR" in benchmark_run.output
     assert previous_report.exit_code == 0 and "fałszywe alarmy" in previous_report.output
     assert storage_mgr.read_manifest(storage_mgr.previous_dir(workspace))["mode"] == engine.MODE_FPR
+
+
+SIGNATURE_TEXT = "WATERapp 2026"
+
+
+def test_make_payload_signature_describes_manifest_label_and_carrier() -> None:
+    payload = engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=32)
+    profile = payload_mgr.get_profile("B")
+    expected = payload_mgr.signature_bits(SIGNATURE_TEXT, 32)
+
+    assert payload.digest == payload_mgr.signature_hex(expected)
+    assert payload.label == f"signature:sha3-256:L=32:{payload.digest}"
+    assert payload.manifest_entry() == {
+        "mode": "signature",
+        "text": SIGNATURE_TEXT,
+        "hash": "sha3-256",
+        "signature_bits": 32,
+        "digest": payload.digest,
+        "seed": None,
+        "logo": None,
+    }
+    assert engine.PayloadSpec(**payload.manifest_entry()) == payload
+    np.testing.assert_array_equal(payload.bits("a.png", profile), payload.bits("b.png", profile))
+    np.testing.assert_array_equal(payload.bits("a.png", profile), payload_mgr.repeat_signature(expected, profile.n_bits))
+    assert engine.PayloadSpec(mode="random", seed=1, logo=None).label == "random:seed=1"
+    with pytest.raises(ValueError, match="text"):
+        engine.make_payload(engine.PAYLOAD_SIGNATURE)
+    with pytest.raises(ValueError):
+        engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=48)
+
+
+def test_signature_capacity_is_validated_before_session_moves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace)
+    before = _session_files(storage_mgr.current_dir(workspace))
+    monkeypatch.setattr(engine, "_capacity_bits", lambda plugin, profile: 16)
+
+    with pytest.raises(ValueError, match="lsb"):
+        engine.embed(EXAMPLE_IMAGE, ["lsb"], payload_mode=engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, workspace=workspace)
+
+    assert _session_files(storage_mgr.current_dir(workspace)) == before
+
+
+def test_run_signature_writes_signature_row_for_every_result_row(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+
+    report = engine.run(
+        EXAMPLE_IMAGE,
+        ["dwt", "lsb"],
+        ["jpeg:quality=50", "cropping"],
+        payload_mode=engine.PAYLOAD_SIGNATURE,
+        text=SIGNATURE_TEXT,
+        workspace=workspace,
+    )
+
+    session = storage_mgr.current_dir(workspace)
+    results = storage_mgr.read_results(session)
+    signature = storage_mgr.read_signature_results(session)
+    manifest = storage_mgr.read_manifest(session)
+    assert report.errors == []
+    assert list(results.columns) == list(storage_mgr.RESULT_COLUMNS)
+    assert list(signature.columns) == list(storage_mgr.SIGNATURE_RESULT_COLUMNS)
+    assert manifest["payload"]["mode"] == engine.PAYLOAD_SIGNATURE and manifest["payload"]["signature_bits"] == 64
+    assert len(signature) == len(results) == 2 * 3
+    keys = list(engine.SIGNATURE_ROW_KEYS)
+    pd.testing.assert_frame_equal(signature[keys], results[keys])
+    assert signature["marked"].all()
+    np.testing.assert_allclose(signature["raw_ber"], results["ber"])
+    assert (signature["copies"] == results["capacity_bits"] // 64).all()
+    assert (signature["tau_bits"] == metrics.signature_threshold(64)).all()
+    assert (signature["verified"] == (signature["hamming"] <= signature["tau_bits"])).all()
+    assert (signature["exact"] == (signature["hamming"] == 0)).all()
+    assert signature.loc[signature["attack"] == metrics.NO_ATTACK, "exact"].all()
+    pd.testing.assert_frame_equal(report.signature_results, signature)
+
+
+def test_signature_stage_pipeline_equals_run(tmp_path: Path) -> None:
+    run_workspace, stage_workspace = tmp_path / "run", tmp_path / "stages"
+    options = {"payload_mode": engine.PAYLOAD_SIGNATURE, "text": SIGNATURE_TEXT, "signature_bits": 32}
+    engine.run(EXAMPLE_IMAGE, ["dct"], ["gaussian_noise"], workspace=run_workspace, **options)
+
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=stage_workspace, **options)
+    engine.attack(["gaussian_noise"], workspace=stage_workspace)
+    engine.extract(workspace=stage_workspace)
+
+    files = [storage_mgr.signature_results_path(storage_mgr.current_dir(ws)).read_bytes() for ws in (run_workspace, stage_workspace)]
+    assert files[0] == files[1]
+
+
+def test_signature_fpr_rows_are_unmarked_and_survive_attack_rerun(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    folder = _clean_folder(tmp_path)
+    options = {"payload_mode": engine.PAYLOAD_SIGNATURE, "text": SIGNATURE_TEXT}
+
+    fpr_only = engine.evaluate_fpr(folder, ["lsb", "dwt_dct"], workspace=workspace, **options)
+    unmarked = storage_mgr.read_signature_results(storage_mgr.current_dir(workspace))
+    engine.benchmark(folder, ["lsb"], ["jpeg"], workspace=workspace, fpr=True, **options)
+    session = storage_mgr.current_dir(workspace)
+    combined = storage_mgr.read_signature_results(session)
+    engine.attack(["gaussian_noise", "median"], workspace=workspace)
+    after_attack = storage_mgr.read_signature_results(session)
+    engine.extract(workspace=workspace)
+    after_extract = storage_mgr.read_signature_results(session)
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace, **options)
+
+    assert fpr_only.errors == []
+    assert len(unmarked) == 3 * 2 and not unmarked["marked"].any()
+    assert (unmarked["attack"] == metrics.NO_ATTACK).all()
+    fpr_results = storage_mgr.read_fpr_results(storage_mgr.previous_dir(workspace))
+    np.testing.assert_allclose(sorted(combined.loc[~combined["marked"], "raw_ber"]), sorted(fpr_results["ber"]))
+    assert combined["marked"].sum() == 3 * 2 and (~combined["marked"]).sum() == 3
+    assert combined["marked"].tolist() == sorted(combined["marked"].tolist(), reverse=True)
+    assert len(after_attack) == 3 and not after_attack["marked"].any()
+    assert after_extract["marked"].sum() == 3 * 3 and (~after_extract["marked"]).sum() == 3
+    assert not storage_mgr.signature_results_path(session).is_file()
+
+
+def test_signature_results_reader_and_writer_contracts(tmp_path: Path, run_workspace: Path) -> None:
+    empty = storage_mgr.read_signature_results(storage_mgr.current_dir(run_workspace))
+    row = {column: 0 for column in storage_mgr.SIGNATURE_RESULT_COLUMNS} | {"marked": True}
+
+    assert empty.empty and list(empty.columns) == list(storage_mgr.SIGNATURE_RESULT_COLUMNS)
+    with pytest.raises(ValueError, match="signature_results.csv"):
+        storage_mgr.write_signature_results([{"image": "a.png"}], marked=True, workspace=tmp_path)
+    with pytest.raises(ValueError, match="marked"):
+        storage_mgr.write_signature_results([row], marked=False, workspace=tmp_path)
+    assert storage_mgr.write_signature_results([], marked=True, workspace=tmp_path) is None
+
+
+def test_extract_file_verifies_signature_with_declared_text(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    engine.embed(EXAMPLE_IMAGE, ["dct"], payload_mode=engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, workspace=workspace)
+    marked = storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE, workspace)[0]
+
+    genuine = engine.extract_file(marked, "dct", "A", text=SIGNATURE_TEXT, workspace=workspace)
+    forged = engine.extract_file(marked, "dct", "A", text="Inny tekst", workspace=workspace)
+
+    assert genuine.signature is not None and forged.signature is not None
+    assert genuine.signature.verified and genuine.signature.exact and genuine.ber == 0.0
+    assert genuine.signature.decoded_digest == genuine.signature.expected_digest
+    assert genuine.signature.copies == 16 and genuine.signature.tau_bits == 19
+    assert not forged.signature.verified and forged.signature.expected_digest != forged.signature.decoded_digest
+    assert engine.extract_file(marked, "dct", "A", workspace=workspace).signature is None
+    with pytest.raises(ValueError, match="wykluczają"):
+        engine.extract_file(marked, "dct", "A", logo=EXAMPLE_LOGO, text=SIGNATURE_TEXT, workspace=workspace)
+
+
+def test_cli_signature_run_extract_file_status_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    for name in ("run", "extract_file"):
+        monkeypatch.setattr(engine, name, functools.partial(getattr(engine, name), workspace=workspace))
+    original_current_dir = storage_mgr.current_dir
+    monkeypatch.setattr(storage_mgr, "current_dir", lambda target=workspace: original_current_dir(target))
+    monkeypatch.setattr(storage_mgr, "current_status", functools.partial(storage_mgr.current_status, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "session_slots", functools.partial(storage_mgr.session_slots, workspace=workspace))
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=workspace))
+    monkeypatch.setattr(cli_app, "console", Console(width=300))
+    runner = CliRunner()
+    output = tmp_path / "odczyt"
+
+    missing_text = runner.invoke(cli_app.app, ["run", str(EXAMPLE_IMAGE), "-p", "dct", "--payload", "signature"])
+    stray_text = runner.invoke(cli_app.app, ["run", str(EXAMPLE_IMAGE), "-p", "dct", "--text", SIGNATURE_TEXT])
+    run = runner.invoke(
+        cli_app.app,
+        ["run", str(EXAMPLE_IMAGE), "-p", "dct", "-a", "jpeg", "--payload", "signature", "--text", SIGNATURE_TEXT, "--signature-bits", "128"],
+    )
+    marked = storage_mgr.list_stage_images(storage_mgr.EMBEDDED_STAGE, workspace)[0]
+    file_args = ["extract", "--file", str(marked), "-p", "dct", "--output", str(output), "--signature-bits", "128"]
+    genuine = runner.invoke(cli_app.app, [*file_args, "--text", SIGNATURE_TEXT])
+    forged = runner.invoke(cli_app.app, [*file_args, "--text", "Inny tekst"])
+    both = runner.invoke(cli_app.app, [*file_args, "--text", SIGNATURE_TEXT, "--logo", str(EXAMPLE_LOGO)])
+    status = runner.invoke(cli_app.app, ["session", "status"])
+    report = runner.invoke(cli_app.app, ["report"])
+
+    label = engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=128).label
+    assert missing_text.exit_code == 2 and stray_text.exit_code == 2
+    assert run.exit_code == 0, run.output
+    assert storage_mgr.SIGNATURE_RESULTS_NAME in run.output
+    assert genuine.exit_code == 0, genuine.output
+    assert "podpis potwierdzony" in genuine.output and "0/128" in genuine.output
+    assert forged.exit_code == 0 and "Weryfikacja podpisu" in forged.output
+    assert both.exit_code == 2
+    assert status.exit_code == 0 and label in status.output and storage_mgr.SIGNATURE_RESULTS_NAME in status.output
+    assert report.exit_code == 0 and label in report.output
 
 
 def _sample_preset(name: str = "test_sweep") -> dict[str, Any]:

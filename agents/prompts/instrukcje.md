@@ -171,6 +171,7 @@ cel15 (wizualizacje, PDF i presety – szczegóły: `poprawki_gui.md` §15)
 15.7. Czytelność `Analiza`: jasne tło wykresów, leniwe expandery, fragmenty, `segmented_control`, `alt=`, braki w mapach ciepła i etykiety linii referencyjnych (`poprawki_gui.md` §15). [wykonane]
 15.8. Układ i symetria kafelków (przyciski przypięte do dołu), kreator `Atak` 1:2 i stronicowanie siatek z obrazami `Lab` i `Atak` (`poprawki_gui.md` §15). [wykonane]
 15.9. Filtry siatek jak w `Lab` (`Osadzanie`, `Atak`, `Ekstrakcja`), nazwa algorytmu w tytule gałęzi i okno „Styl” z wielkością czcionki (`poprawki_gui.md` §15). [wykonane]
+15.10. Pasek stron pod siatką, „Wszystkie” w wyborze obrazu i limit wielkości obrazów w oknie „Styl” (`poprawki_gui.md` §15). [wykonane]
 
 cel16 (wydania aplikacji – szczegóły: `audyt_poprawki.md` §16)
 16.1. Wydania aplikacji `WMBench` i `WATERapp_SDK` (`deployment.py`). [wykonane]
@@ -179,9 +180,9 @@ cel16 (wydania aplikacji – szczegóły: `audyt_poprawki.md` §16)
 cel17 (dodatek D1 – wykonać po celu 14, przed `18.1`; szczegóły: `audyt_poprawki.md` §17 oraz `aplikacja.md` §D1)
 17. Dodatek D1 – ładunek tekstowy: podpis SHA3 z redundancją i głosowaniem większościowym (szczegóły: `audyt_poprawki.md` §17 oraz `aplikacja.md` §D1).
  Tryb ładunku `signature`: SHA3-256 tekstu po normalizacji NFC obcięty do `L` bitów, powtórzony na nośniku profilu A lub B i dekodowany głosowaniem większościowym; wtyczki i 18 kolumn `results.csv` bez zmian. Przed `17.1` zatwierdzenie otwartych decyzji projektu (domyślne `L`, podpis bez klucza, rezygnacja z dawnego Profilu C).
- 1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie większościowe i miary weryfikacji (`audyt_poprawki.md` §17 – etap `17.1`).
- 2) Tryb `signature` w silniku, zapis `signature_results.csv` i opcje CLI (`audyt_poprawki.md` §17 – etap `17.2`).
- 3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF bez obrazów znaku (`audyt_poprawki.md` §17 – etap `17.3`).
+ 1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie większościowe i miary weryfikacji (`audyt_poprawki.md` §17 – etap `17.1`). [wykonane]
+ 2) Tryb `signature` w silniku, zapis `signature_results.csv` i opcje CLI (`audyt_poprawki.md` §17 – etap `17.2`). [wykonane]
+ 3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF bez obrazów znaku (`audyt_poprawki.md` §17 – etap `17.3`). [wykonane]
  4) GUI: tryb „Podpis tekstowy (SHA3)” i widok „Weryfikacja podpisu” (`audyt_poprawki.md` §17 – etap `17.4`).
  5) Przebieg kontrolny, porównanie z teorią i zamknięcie dodatku (`audyt_poprawki.md` §17 – etap `17.5`).
  Wykonanie każdego podpunktu oznacz `[wykonane]` w `audyt_poprawki.md` oraz w `instrukcje.md`.

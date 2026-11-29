@@ -1,7 +1,7 @@
 """Szybka weryfikacja pojedynczej wtyczki znakowania wodnego WMBench-ET.
 
 Uruchomienie:
-    python test.py --plugin plugins/classic/lsb_plugin.py [--profile A|B|C] [--param nazwa=wartosc ...]
+    python test.py --plugin plugins/classic/lsb_plugin.py [--profile A|B] [--param nazwa=wartosc ...]
 
 Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (reguła 512x512
 z core.image_mgr, pomost YCbCr dla wtyczek "Grayscale"), ładunek z logo według
@@ -27,7 +27,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
 
-import cv2
 import numpy as np
 
 from core import engine, metrics, payload_mgr
@@ -42,16 +41,14 @@ ALLOWED_COLORSPACES = ("Grayscale", "RGB")
 SOURCE_TEXT_KEYS = ("title", "venue", "identifier")
 PARAM_TYPE_NAMES = ("bool", "float", "int", "str")
 PARAM_ASSIGNMENT = "="
-GRAY_PROFILE_BITS_PER_PIXEL = 8
 
 
 @dataclass(frozen=True)
 class PayloadProfile:
-    """Definicja profilu ładunku: bok logo i głębia bitowa piksela."""
+    """Definicja profilu ładunku: bok logo binarnego."""
 
     key: str
     side: int
-    bits_per_pixel: int
 
     @property
     def config_name(self) -> str:
@@ -59,12 +56,11 @@ class PayloadProfile:
 
     @property
     def length(self) -> int:
-        return self.side * self.side * self.bits_per_pixel
+        return self.side * self.side
 
 
 PROFILES: dict[str, PayloadProfile] = {
-    **{key: PayloadProfile(key, profile.side, 1) for key, profile in payload_mgr.PROFILES.items()},
-    "C": PayloadProfile("C", 64, GRAY_PROFILE_BITS_PER_PIXEL),
+    key: PayloadProfile(key, profile.side) for key, profile in payload_mgr.PROFILES.items()
 }
 PROFILES_BY_CONFIG_NAME: dict[str, PayloadProfile] = {p.config_name: p for p in PROFILES.values()}
 
@@ -151,14 +147,10 @@ def load_plugin_module(plugin_path: Path) -> ModuleType:
 def build_payload_bits(logo_path: Path, profile: PayloadProfile) -> np.ndarray:
     """Ładunek z logo wczytanego przez ``payload_mgr.load_logo`` (ścieżki Unicode, RGBA na białym tle).
 
-    Profile A i B: ``payload_mgr.logo_to_bits`` – ten sam wektor bitów co silnik. Pomocniczy
-    profil C (poza ``payload_mgr.PROFILES``): logo szare 8 bitów na piksel.
+    Profile z ``payload_mgr.PROFILES``: ``payload_mgr.logo_to_bits`` – ten sam wektor bitów co silnik.
     """
     logo = payload_mgr.load_logo(logo_path)
-    if profile.key in payload_mgr.PROFILES:
-        return payload_mgr.logo_to_bits(logo, payload_mgr.PROFILES[profile.key])
-    gray_logo = cv2.resize(logo, (profile.side, profile.side), interpolation=cv2.INTER_AREA)
-    return np.unpackbits(gray_logo.flatten()).astype(np.uint8)
+    return payload_mgr.logo_to_bits(logo, payload_mgr.PROFILES[profile.key])
 
 
 def uses_luminance_bridge(config: dict[str, Any]) -> bool:

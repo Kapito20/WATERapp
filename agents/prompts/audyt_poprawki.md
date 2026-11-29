@@ -206,7 +206,7 @@ Weryfikacja: `pytest tests/` zielony; oba wydania zbudowane bez śladów pracy; 
 
 Realizuje podpunkty `1)–5)` dodatku `D1` (cel 17) z `instrukcje.md` zgodnie ze specyfikacją `aplikacja.md` §D1 (zlecenie użytkownika 2026-11-28; projekt po przeglądzie literatury: Darbon i in. 2001 – kod powtórzeniowy i głosowanie, Fernandez i in. 2023 – test dwumianowy podpisu; uzasadnienia i odrzucone warianty: `logs/dev_journal.md`). Wtyczki, kontrakt `embed()`/`extract()` i 18 kolumn `results.csv` pozostają bez zmian; nośnik podpisu jest zwykłym ładunkiem profilu A lub B. Przed `17.1` użytkownik zatwierdza otwarte decyzje projektu (domyślne `L = 64`, podpis jawny bez klucza HMAC, rezygnacja z dawnego Profilu C – logo szarego 32 768 bitów); zmiana decyzji trafia do `aplikacja.md` §D1 i dziennika przed kodem.
 
-17.1. (Podpunkt 1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie i miary weryfikacji.
+17.1. (Podpunkt 1) Rdzeń podpisu: skrót SHA3, kod powtórzeniowy, głosowanie i miary weryfikacji. [wykonane]
 Przeczytaj `aplikacja.md` §D1, `01_PROJECT_ASSUMPTIONS.md` §3 i `03_TOOLS_AND_ENV.md` §3.1. Zmieniaj wyłącznie `core/payload_mgr.py`, `core/metrics.py`, `test.py`, `tests/test_core.py`, `tests/test_metrics.py`, `01_PROJECT_ASSUMPTIONS.md` §3.2 (wiersz trybu `signature`) i `03_TOOLS_AND_ENV.md` §3.1 (definicje miar podpisu):
 * (1) **`core/payload_mgr.py`:**
   * stałe `SIGNATURE_LENGTHS = (32, 64, 128, 256)`, `DEFAULT_SIGNATURE_BITS = 64`, `SIGNATURE_TEXT_MAX_CHARS = 1024`;
@@ -232,7 +232,7 @@ Weryfikacja: testy w `tests/test_core.py` i `tests/test_metrics.py`:
 
 Ponadto `pytest tests/` zielony, `check_plugins.py --calibration` bez zmian wyników (regresja `test.py`) i `check_docs.py` bez błędów.
 
-17.2. (Podpunkt 2) Tryb `signature` w silniku, zapis `signature_results.csv` i CLI.
+17.2. (Podpunkt 2) Tryb `signature` w silniku, zapis `signature_results.csv` i CLI. [wykonane]
 Przeczytaj `aplikacja.md` §D1 oraz `02_ARCHITECTURE.md` §2–§4. Zmieniaj wyłącznie `core/engine.py`, `core/storage_mgr.py`, `cli/cli_app.py`, `tests/test_core.py`, `02_ARCHITECTURE.md` §2–§4 (tryb `signature` w `manifest.json`, `signature_results.csv`, opcje CLI) i `05_PROJECT_STRUCTURE.md` (opisy `payload_mgr.py`, `storage_mgr.py` i `current/`):
 * (1) **Tryb ładunku (`core/engine.py`):**
   * `PAYLOAD_SIGNATURE = "signature"`; `PayloadSpec` z polami `text`, `hash`, `signature_bits` i `digest` o wartościach domyślnych `None`, więc manifesty starszych sesji czytają się bez zmian;
@@ -258,7 +258,7 @@ Weryfikacja: w kopii izolowanej repozytorium (własny `cwd` i sprawdzony `WORKSP
 
 Ponadto `pytest tests/` zielony i `check_docs.py` bez błędów.
 
-17.3. (Podpunkt 3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF (bez obrazów znaku).
+17.3. (Podpunkt 3) Profil analizy podpisu w `core/report_mgr.py` i raporcie PDF (bez obrazów znaku). [wykonane]
 Przeczytaj `aplikacja.md` §D1, `gui.md` §8 oraz `02_ARCHITECTURE.md` §3 (raport zbiorczy i PDF). Zmieniaj wyłącznie `core/report_mgr.py`, `cli/cli_app.py` (podsumowanie podpisu w `report`), `tests/test_report.py`, `02_ARCHITECTURE.md` §3 (raport PDF) i `gui.md` §8 (tabela scenariuszy):
 * (1) **Dane:** `is_signature_session(manifest)`; `payload_text()` dla trybu `signature` (algorytm, `L`, `r`, tekst w cudzysłowie); `signature_summary(signature_results)` – grupowanie jak w raporcie zbiorczym (`plugin, params, profile, payload, attack, attack_params`, osobno `marked`): `n`, udział `verified` i `exact` z 95% CI Wilsona oraz średnie `raw_ber`, `signature_ber`, `hamming` i `ties`.
 * (2) **Scenariusze podpisu** (wykrywane z `signature_results.csv`, ta sama lista w `Analiza` i PDF):

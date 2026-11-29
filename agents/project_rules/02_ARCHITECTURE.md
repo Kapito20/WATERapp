@@ -17,15 +17,15 @@ CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują j
 
 | Funkcja | Wejście | Wyjście |
 |---|---|---|
-| `embed()` | obraz lub folder, profil, tryb ładunku, lista algorytmów (wtyczek) z `params` | przeniesienie sesji (§3), `0_cover/`, `1_embedded/`, nowy `manifest.json` |
+| `embed()` | obraz lub folder, profil, tryb ładunku (`logo`, `random`, `signature` z `text` i `signature_bits`), lista algorytmów (wtyczek) z `params` | przeniesienie sesji (§3), `0_cover/`, `1_embedded/`, nowy `manifest.json` |
 | `attack()` | wszystkie pliki z `1_embedded/` bieżącej sesji; lista ataków | `2_attacked/` |
 | `extract()` | wszystkie pliki z `1_embedded/` (jako `none`) i `2_attacked/` | `3_extracted/` (odzyskane logo) |
-| `evaluate()` | `manifest.json` i katalogi etapów | wiersze w `results.csv` |
+| `evaluate()` | `manifest.json` i katalogi etapów | wiersze w `results.csv`; w trybie `signature` także wiersze `marked = True` w `signature_results.csv` |
 | `run()` | jeden obraz, lista algorytmów, lista ataków | pełny potok (po przeniesieniu sesji) |
 | `benchmark()` | folder obrazów, lista algorytmów, lista ataków; opcja `fpr=True` | pełny potok dla każdej kombinacji (po przeniesieniu sesji); z `fpr=True` na końcu plan analizy FPR na nośnikach `0_cover/` tej samej sesji (`fpr_results.csv` obok `results.csv` – zestawienie `TPR@FPR`) |
 | `evaluate_fpr()` | folder nieznakowanych obrazów, profil, tryb ładunku, lista algorytmów z `params` | plan analizy FPR (Cel 9, `03_TOOLS_AND_ENV.md` §3.1) jako nowa analiza (po przeniesieniu sesji): `0_cover/`, `manifest.json` w trybie `fpr`, ekstrakcja na czystych obrazach z `0_cover/` i zapis `fpr_results.csv`; bez `1_embedded/` i `results.csv` (18 kolumn `results.csv` bez zmian) |
 | `attack_file()` | plik własny, lista ataków, folder wyjściowy | pliki `<plik>__<atak>-<ha>.png` w folderze wyjściowym; `current/` bez zmian |
-| `extract_file()` | plik własny, wtyczka z `params`, profil, nośnik (dla `is_blind=False`), opcjonalne logo wzorcowe, folder wyjściowy | odzyskany znak `<plik>__<wtyczka>-<hp>.png` w folderze wyjściowym, BER i NCC (puste bez logo wzorcowego); `current/` bez zmian |
+| `extract_file()` | plik własny, wtyczka z `params`, profil, nośnik (dla `is_blind=False`), opcjonalne logo wzorcowe albo tekst podpisu (`text`, `signature_bits`), folder wyjściowy | odzyskany znak `<plik>__<wtyczka>-<hp>.png` w folderze wyjściowym, BER i NCC (puste bez logo wzorcowego i tekstu); z tekstem weryfikacja podpisu (`FileExtraction.signature`: skrót oczekiwany i odczytany, `hamming`, `tau_bits`, `verified`, `exact`, `ties`); `current/` bez zmian |
 
 * Etap przetwarza zawsze cały katalog etapu poprzedniego, więc po `benchmark()` można osobno uruchomić `attack` z nowym atakiem i `extract`.
 * `extract()` kończy się wywołaniem `evaluate()`, więc pełny potok to trzy komendy użytkownika: `embed`, `attack` (opcjonalnie), `extract`.
@@ -40,6 +40,7 @@ CLI i GUI nie zawierają logiki obliczeniowej: zbierają parametry, wywołują j
   * Rozwinięcie wykonuje silnik (`resolve_plugins`, `resolve_cascades`) przed etapem: zakres wtyczki daje jedną gałąź na wartość, zakres ataku – jedną kaskadę na wartość. `manifest.json` i `results.csv` zawierają wyłącznie konkretne wartości. GUI buduje ten sam tekst (`gui.md` §6).
 * **Plik własny (`attack --file`, `extract --file`):** funkcja, nie analiza – bez PSNR i SSIM, bez `results.csv` i bez zmiany `current/`; wynik trafia do folderu `--output`. `attack_file()` wykonuje listę ataków na wskazanym pliku. `extract_file()` odczytuje znak przy jawnie podanej wtyczce z `params` i profilu, dla wtyczki nieślepej także z nośnikiem (`--cover`); logo wzorcowe (`--logo`) jest opcjonalne i służy wyłącznie do BER i NCC. Plik własny jest wczytywany regułą 512x512 z `01_PROJECT_ASSUMPTIONS.md` §2.
 * `embed()`, `attack()`, `extract()` i `benchmark()` przyjmują opcjonalną funkcję zwrotną postępu `on_progress(done: int, total: int)` dla paska postępu w GUI.
+* **Tryb ładunku `signature`** (`aplikacja.md` §D1): `embed()`, `run()`, `benchmark()` i `evaluate_fpr()` przyjmują `text` i `signature_bits` (`L ∈ {32, 64, 128, 256}`, domyślnie 64). Przed przeniesieniem sesji silnik sprawdza, że `L` dzieli długość profilu, a `capacity_bits // L ≥ 1` dla każdej wtyczki (inaczej `ValueError` z nazwą wtyczki). Każdy obraz dostaje ten sam nośnik: podpis powtórzony `r = N/L` razy (`PayloadSpec.bits()`). Plik własny: `text` i logo wzorcowe wykluczają się (`ValueError`).
 * Błąd wtyczki lub ataku trafia do `workspace/logs/app_errors.jsonl`; `benchmark()` kontynuuje od następnej kombinacji.
 
 ## 3. Sesja Robocza (`workspace/`)
@@ -58,7 +59,8 @@ workspace/
 │   ├── 2_attacked/
 │   ├── 3_extracted/
 │   ├── results.csv
-│   └── fpr_results.csv  # opcjonalny: wyniki planu analizy FPR na nieznakowanych obrazach (cel 9)
+│   ├── fpr_results.csv  # opcjonalny: wyniki planu analizy FPR na nieznakowanych obrazach (cel 9)
+│   └── signature_results.csv  # tryb ładunku signature: weryfikacja podpisu po głosowaniu (dodatek D1)
 ├── previous/            # jedna poprzednia sesja (przeniesiona automatycznie)
 ├── saved/<nazwa>/       # kopia sesji zapisanej pod nazwą (samodzielna)
 ├── presets/<nazwa>.json # zapisane presety analizy (konfiguracje planów Lab i CLI)
@@ -93,6 +95,7 @@ workspace/
   "stages_done": ["embed", "attack", "extract"]
 }
 ```
+* `payload` w trybie `signature` (`aplikacja.md` §D1): `{"mode": "signature", "text": "WATERapp 2026", "hash": "sha3-256", "signature_bits": 64, "digest": "1a656b630b18dacd", "seed": null, "logo": null}`, gdzie `text` – treść podpisu, `hash` – `sha3-256`, `signature_bits` – `L`, `digest` – podpis szesnastkowo (`L/4` cyfr); `seed` i `logo` puste. Kolumna `payload` w `results.csv` ma postać `signature:sha3-256:L=<L>:<8 pierwszych cyfr skrótu>`. Manifesty `logo` i `random` (także starszych sesji) nie mają tych pól.
 * `environment.dl_attack_device` – urządzenie ataków DL (`01_PROJECT_ASSUMPTIONS.md` §4.3), zapisywane przez etap `attack`, gdy któraś kaskada ma krok DL (bez kroku DL klucza brak); późniejsze etapy go nie zmieniają, bo wynik `uint8` ataku DL na CPU i GPU może się różnić o pojedyncze poziomy jasności.
 
 **`results.csv`** – stałe kolumny, jeden wiersz na kombinację obraz × wtyczka × atak:
@@ -104,6 +107,7 @@ workspace/
 * Brak ataku: `attack = none`. Kaskada: nazwy połączone `+`. `passed` – spełnienie progów z `03_TOOLS_AND_ENV.md` §3.2 (z warunkiem spójności bazowej wiersza `none`).
 * Czasy mierzone `time.perf_counter()` dla pojedynczego wywołania `embed()` i `extract()`.
 * **`fpr_results.csv`** (opcjonalny, generowany przez plan analizy FPR z celu 9): jeden wiersz na kombinację nieznakowany obraz z `0_cover/` × wtyczka × `params`; kolumny `image, plugin, params, profile, payload, reference_image, capacity_bits, ber, ncc, false_positive, extract_time_s` (`reference_image` – sąsiedni nośnik referencyjny wtyczki nieślepej, pusty dla ślepej; `false_positive` – `BER ≤ τ`, `03_TOOLS_AND_ENV.md` §3.1). Brak pliku w starszych sesjach nie powoduje błędu odczytu.
+* **`signature_results.csv`** (tryb ładunku `signature`, `aplikacja.md` §D1): kolumny `image, plugin, params, profile, payload, attack, attack_params, marked, capacity_bits, signature_bits, copies, ties, raw_ber, signature_ber, hamming, tau_bits, verified, exact`. `evaluate()` dopisuje wiersz `marked = True` do każdego wiersza `results.csv` (`raw_ber` = `ber` wiersza, czyli BER kanału przed głosowaniem; `copies` – pełne kopie podpisu w `capacity_bits`; `ties` – remisy głosowania), a plan FPR – wiersz `marked = False` (`attack = none`) dla każdej pary obraz nieznakowany × wtyczka (fałszywa weryfikacja). `storage_mgr.write_signature_results(rows, marked)` zastępuje wyłącznie wiersze o tej samej wartości `marked` (w pliku wiersze `marked = True` poprzedzają `marked = False`), a `read_signature_results()` dla sesji bez pliku zwraca pustą ramkę. Cykl życia jak `fpr_results.csv`: nowy `0_cover/` usuwa plik, a ponowne `attack` lub `extract` usuwa i przepisuje tylko wiersze `marked = True`. 18 kolumn `results.csv` pozostaje bez zmian.
 * **Plan FPR w sesji:** sesja z samym planem FPR ma `mode = fpr` i `stages_done = ["fpr"]`; `benchmark --fpr` dopisuje `fpr` po `evaluate`. Etap `fpr` czyta wyłącznie `0_cover/` i listę algorytmów manifestu, więc nie należy do łańcucha `embed → attack → extract → evaluate`: ponowne wykonanie `attack` lub `extract` zachowuje `fpr_results.csv` i wpis `fpr`, a nowy `0_cover/` (nowa analiza) usuwa plik.
 
 **Raport zbiorczy** (`report`, Analiza): grupowanie po `plugin, params, profile, payload, attack, attack_params`; dla każdej metryki (`psnr`, `ssim`, `attack_psnr`, `attack_ssim`, `ber`, `ncc`) i czasu średnia, odchylenie standardowe próbkowe (`ddof = 1`), 95% przedział ufności (CI) oraz liczebność `n`. Rozrzut w grupie to rozrzut po obrazach przy stałym wariancie ataku.
@@ -118,9 +122,9 @@ workspace/
 **Raport PDF** (`report --pdf`, przycisk „Eksport PDF” w Ekstrakcja i Analiza): `core/report_mgr.py`, funkcja `export_pdf(session)` zwraca bajty PDF sesji (dowolny slot); raport nie zmienia sesji. Biblioteka `matplotlib` bez `pyplot` (`matplotlib.figure.Figure`, `PdfPages`, wbudowana czcionka DejaVu Sans z polskimi znakami), strony A4 (z automatyczną wielostronicową paginacją długich list tekstowych, np. 100 obrazów manifestu, oraz przekazywaniem `workspace` do ustalania kolejności i kolorów wtyczek):
 1. metadane `manifest.json` (data, tryb, profil, ładunek, obrazy, wtyczki z `params`, ataki, etapy) i środowisko (`environment`);
 2. progi `passed` ze stałych `core.metrics`;
-3. obrazy etapów pierwszego obrazu sesji (kolejność nazw): dla każdej gałęzi wtyczki nośnik | obraz ze znakiem | mapa osadzenia | znak odzyskany bez ataku, do 4 gałęzi na stronę;
+3. obrazy etapów pierwszego obrazu sesji (kolejność nazw): dla każdej gałęzi wtyczki nośnik | obraz ze znakiem | mapa osadzenia | znak odzyskany bez ataku, do 4 gałęzi na stronę; w sesji `signature` czwarty panel to panel tekstowy podpisu (`report_mgr.signature_readout`: skrót oczekiwany i odczytany z oznaczeniem różnych cyfr, `HD/L`, `τ_L`, werdykty, BER kanału i remisy) zamiast obrazu znaku;
 4. raport zbiorczy (tabela jak `report`, dzielona na strony);
-5. wykres każdego scenariusza analizy z `gui.md` §8 (te same scenariusze co w zakładce Analiza, w tym opcjonalna sekcja FPR, gdy sesja zawiera `fpr_results.csv`).
+5. wykres każdego scenariusza analizy z `gui.md` §8 (te same scenariusze co w zakładce Analiza, w tym opcjonalna sekcja FPR, gdy sesja zawiera `fpr_results.csv`); sesja `signature` nie ma strony „Znaki odzyskane” (`report_mgr.is_signature_results`), a przed sekcją FPR dostaje strony scenariuszy podpisu (`report_mgr.detect_signature_scenarios`, `gui.md` §8) i tabelę `report_mgr.signature_summary` (udziały `verified` i `exact` z 95% CI Wilsona, średnie `raw_ber`, `signature_ber`, `hamming`, `ties`; ta sama tabela pod raportem zbiorczym komendy `report`).
 
 Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 
@@ -143,6 +147,7 @@ Bez eksportu wykresów Plotly do obrazów (wymaga przeglądarki Chrome).
 * `report [--session <slot>] --pdf <plik>` – raport PDF; `--session` przyjmuje `previous` albo nazwę sesji zapisanej, domyślnie `current`;
 * `report --session <slot 1> --compare <slot 2>` – zestawienie dwóch sesji (§3, cel 9) zamiast raportu zbiorczego: tabela algorytmów i tabela wariantów ataku z komórkami „sesja 1 → sesja 2” i różnicą Δ; odpowiednik zestawienia z drugą sesją w zakładce `Analiza`; ta sama sesja dwa razy albo różne zbiory obrazów → błąd danych wejściowych;
 * `attack --file <plik> --attack … --output <folder>` i `extract --file <plik> --plugin … --profile … [--cover …] [--logo …] --output <folder>` – funkcje na pliku własnym (§2);
+* `--payload signature --text "<tekst>" [--signature-bits 32|64|128|256]` w `embed`, `run`, `benchmark` i `fpr` – podpis tekstowy SHA3 (`aplikacja.md` §D1, `signature_results.csv`); `--payload signature` bez `--text` albo `--text` przy innym trybie → błąd parametru; `extract --file <plik> --plugin … --profile … --text "<tekst>" [--signature-bits L] --output <folder>` – weryfikacja podpisu pliku własnego (skrót oczekiwany i odczytany, `HD/L`, `τ_L`, remisy, werdykt i odczyt dokładny; `--text` wyklucza `--logo`); `session status` pokazuje etykietę ładunku (`payload_label`) i liczbę wierszy `signature_results.csv`, a `report` – etykietę ładunku w nagłówku; presety (`preset save`) obsługują tryby `logo` i `random`;
 * `fpr <folder> --plugin … [--profile] [--payload] [--logo] [--seed]` – opcjonalny plan analizy FPR jako nowa analiza na nieznakowanych obrazach (cel 9, `engine.evaluate_fpr()`, zapis `fpr_results.csv`; odpowiednik planu „Analiza FPR” zakładki `Lab` z wyłączonym przełącznikiem „Dołącz benchmark z listą ataków”); `benchmark <folder> … --fpr` – benchmark i plan FPR na tych samych nośnikach (zestawienie `TPR@FPR`; plan „Analiza FPR” z włączonym przełącznikiem); `report` pokazuje tabele FPR (i `TPR@FPR`), gdy sesja zawiera `fpr_results.csv`, a dla sesji z samym planem FPR – wyłącznie je;
 * zakres `start..stop..step` w `--plugin` i `--attack` komend `embed`, `attack`, `run`, `benchmark` (§2), w tym ataki DL (`dl_regen`, `dl_adv` z `01_PROJECT_ASSUMPTIONS.md` §4.3);
 * `preset list`, `preset save <nazwa> --plan <single|compare|attack_sweep|plugin_sweep|fpr> --source <ścieżka> -p … [-a …] [--profile] [--payload] [--logo] [--seed] [--description] [--with-attacks|--no-attacks] [--overwrite]`, `preset delete <nazwa>`, `preset run <nazwa>` – trwały zapis, lista, usuwanie i uruchamianie presetów analizy z `workspace/presets/<nazwa>.json` (§3, reguła 10; wczytywanie – opcja „Wczytaj preset” w `Lab`, zapis i usuwanie – sekcja „Presety analizy” w `Sesja`).

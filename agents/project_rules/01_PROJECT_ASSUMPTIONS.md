@@ -32,6 +32,7 @@ Wynikiem badawczym są wyłącznie dane z silnika (`results.csv`). `test.py` to 
 |---|---|---|
 | `logo` | analiza pojedyncza, prezentacja wizualna | plik logo binaryzowany progiem Otsu w pełnej rozdzielczości, dopełniony do kwadratu kolorem tła (bez zmiany proporcji), skalowany do boku profilu (udział bieli ≥ 0,5 → bit `1`), spłaszczony wierszami |
 | `random` | analiza statystyczna (domyślny w `benchmark`) | bity z `np.random.default_rng([seed, crc32(nazwa_obrazu)])`, `seed` domyślnie 42 |
+| `signature` | podpis tekstowy z weryfikacją (Dodatek D1, `aplikacja.md` §D1) | pierwsze `L ∈ {32, 64, 128, 256}` bitów SHA3-256 tekstu po normalizacji Unicode NFC (MSB-first), powtórzone `r = N / L` razy na nośniku profilu A lub B i dekodowane głosowaniem większościowym |
 
 Logo wielotonowe, którego próg Otsu nie oddziela rysunku, przygotowuje się wcześniej jako plik czarno-biały w rozmiarze profilu ze stałym progiem i opcjonalnym odwróceniem (komenda `logo`, `02_ARCHITECTURE.md` §4); taki plik daje te same bity bez strat. Plik logo z kanałem przezroczystości (RGBA) jest przed konwersją do skali szarości kompozytowany na białym tle, aby przezroczyste tło nie stawało się czarne; uszkodzony lub nieczytelny plik logo zgłasza `ValueError`.
 

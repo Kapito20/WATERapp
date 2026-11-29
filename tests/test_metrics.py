@@ -480,3 +480,86 @@ def test_summarize_tpr_at_fpr_pairs_marked_rows_with_unmarked_images_of_variant(
     assert tpr.loc["jpeg", metrics.TAU_AT_TARGET_COLUMN] == pytest.approx(0.46)
     assert tpr.loc["jpeg", metrics.TPR_AT_TARGET_COLUMN] == pytest.approx(1.0)
     assert tpr.loc["none", metrics.TPR_AT_TARGET_COLUMN] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("n_bits, expected_tau", [(32, 6), (64, 19), (128, 46), (256, 102)])
+def test_signature_threshold_matches_binomial_threshold(n_bits: int, expected_tau: int) -> None:
+    tau = metrics.signature_threshold(n_bits)
+
+    assert tau == expected_tau
+    assert tau == round(metrics.binomial_threshold(n_bits) * n_bits)
+    assert binom.cdf(tau, n_bits, 0.5) <= metrics.FPR_TARGET < binom.cdf(tau + 1, n_bits, 0.5)
+
+
+def test_signature_threshold_without_admissible_threshold_raises() -> None:
+    with pytest.raises(ValueError):
+        metrics.signature_threshold(8)
+
+
+def test_verify_signature_reports_hamming_verdict_and_exact_read() -> None:
+    reference = np.zeros(64, dtype=np.uint8)
+    within = reference.copy()
+    within[:19] = 1
+    beyond = reference.copy()
+    beyond[:20] = 1
+
+    exact = metrics.verify_signature(reference, reference.copy(), tau_bits=19)
+    tolerated = metrics.verify_signature(reference, within, tau_bits=19)
+    rejected = metrics.verify_signature(reference, beyond, tau_bits=19)
+
+    assert (exact.hamming, exact.signature_ber, exact.verified, exact.exact) == (0, 0.0, True, True)
+    assert (tolerated.hamming, tolerated.verified, tolerated.exact) == (19, True, False)
+    assert tolerated.signature_ber == pytest.approx(19 / 64)
+    assert (rejected.hamming, rejected.verified) == (20, False)
+    with pytest.raises(ValueError):
+        metrics.verify_signature(reference, reference, tau_bits=65)
+    with pytest.raises(ValueError):
+        metrics.verify_signature(reference, reference[:32], tau_bits=6)
+
+
+def test_repetition_error_probability_matches_darbon_table() -> None:
+    assert metrics.repetition_error_probability(0.1, 3) == pytest.approx(0.028)
+    assert metrics.repetition_error_probability(0.1, 1) == pytest.approx(0.1)
+    assert metrics.repetition_error_probability(0.0, 7) == 0.0
+    assert metrics.repetition_error_probability(1.0, 7) == 1.0
+    assert metrics.repetition_error_probability(0.5, 16) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("half_copies", [1, 2, 4, 8, 16])
+@pytest.mark.parametrize("p", [0.05, 0.1, 0.2, 0.3])
+def test_repetition_error_probability_even_copies_equal_previous_odd(half_copies: int, p: float) -> None:
+    even = metrics.repetition_error_probability(p, 2 * half_copies)
+    odd = metrics.repetition_error_probability(p, 2 * half_copies - 1)
+
+    assert even == pytest.approx(odd)
+
+
+@pytest.mark.parametrize("p, copies", [(-0.1, 3), (1.5, 3), (math.nan, 3), (0.1, 0)])
+def test_repetition_error_probability_rejects_invalid_input(p: float, copies: int) -> None:
+    with pytest.raises(ValueError):
+        metrics.repetition_error_probability(p, copies)
+
+
+@pytest.mark.parametrize("n", [1, 5, 40, 1000])
+def test_wilson_interval_stays_in_unit_range_for_extreme_counts(n: int) -> None:
+    low_zero, high_zero = metrics.wilson_interval(0, n)
+    low_full, high_full = metrics.wilson_interval(n, n)
+
+    assert low_zero == 0.0 and 0.0 < high_zero <= 1.0
+    assert high_full == 1.0 and 0.0 <= low_full < 1.0
+    assert low_full == pytest.approx(1.0 - high_zero)
+
+
+def test_wilson_interval_contains_proportion_and_matches_closed_form() -> None:
+    low, high = metrics.wilson_interval(7, 20)
+    z = stats.norm.ppf(0.975)
+    p_hat, n = 0.35, 20
+    center = (p_hat + z**2 / (2 * n)) / (1 + z**2 / n)
+    margin = z * math.sqrt(p_hat * (1 - p_hat) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
+
+    assert low < p_hat < high
+    assert (low, high) == pytest.approx((center - margin, center + margin))
+    with pytest.raises(ValueError):
+        metrics.wilson_interval(21, 20)
+    with pytest.raises(ValueError):
+        metrics.wilson_interval(0, 0)

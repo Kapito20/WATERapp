@@ -7,6 +7,8 @@ etapów, a nowa analiza zaczyna się od przeniesienia ``current/`` do ``previous
 ``evaluate_fpr()`` (opcjonalny plan analizy FPR) odczytuje znak z nieznakowanych obrazów
 ``0_cover/`` i zapisuje ``fpr_results.csv`` obok niezmienionego ``results.csv``; ``benchmark(fpr=True)``
 wykonuje ten plan na nośnikach benchmarku, co daje zestawienie ``TPR@FPR``.
+Tryb ładunku ``signature`` osadza skrót SHA3 tekstu powtórzony na nośniku profilu; ``evaluate()``
+i plan FPR dopisują wtedy wynik głosowania większościowego i weryfikacji do ``signature_results.csv``.
 Wtyczki użytkownika z ``workspace/plugins/`` są wykrywane obok wtyczek bazowych z ``plugins/``;
 ``install_plugin()`` przyjmuje plik dopiero po zaliczeniu ``test_plugin.py``.
 Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
@@ -49,7 +51,7 @@ from core.image_mgr import (
     save_png,
     split_luminance,
 )
-from core.payload_mgr import DEFAULT_RANDOM_SEED, PayloadProfile
+from core.payload_mgr import DEFAULT_RANDOM_SEED, DEFAULT_SIGNATURE_BITS, SIGNATURE_HASH_NAME, PayloadProfile
 from core.storage_mgr import (
     ATTACKED_STAGE,
     COVER_STAGE,
@@ -89,6 +91,10 @@ DEFAULT_PROFILE: str = "A"
 DEFAULT_LOGO: Path = PROJECT_ROOT / "src" / "logo.png"
 PAYLOAD_LOGO: str = "logo"
 PAYLOAD_RANDOM: str = "random"
+PAYLOAD_SIGNATURE: str = "signature"
+PAYLOAD_MODES: tuple[str, ...] = (PAYLOAD_LOGO, PAYLOAD_RANDOM, PAYLOAD_SIGNATURE)
+SIGNATURE_LABEL_DIGITS: int = 8
+SIGNATURE_ROW_KEYS: tuple[str, ...] = ("image", "plugin", "params", "profile", "payload", "attack", "attack_params")
 LOGO_BIT_THRESHOLD: int = 128
 
 MODE_SINGLE: str = "single"
@@ -234,27 +240,66 @@ class PluginInstallReport:
 
 @dataclass(frozen=True)
 class PayloadSpec:
-    """Źródło bitów ładunku."""
+    """Źródło bitów ładunku.
+
+    Pola ``text``, ``hash``, ``signature_bits`` i ``digest`` opisują tryb ``signature`` (skrót
+    szesnastkowy podpisu o długości ``signature_bits``); w trybach ``logo`` i ``random`` są puste,
+    więc manifesty starszych sesji tworzą obiekt bez zmian.
+    """
 
     mode: str
     seed: int | None = None
     logo: str | None = None
+    text: str | None = None
+    hash: str | None = None
+    signature_bits: int | None = None
+    digest: str | None = None
+
+    @property
+    def is_signature(self) -> bool:
+        """Czy ładunek jest podpisem tekstowym (tryb ``signature``)."""
+        return self.mode == PAYLOAD_SIGNATURE
 
     @property
     def label(self) -> str:
-        """Wartość kolumny ``payload``: ``random:seed=<seed>`` albo ``logo:<plik>``."""
+        """Wartość kolumny ``payload``: ``random:seed=<seed>``, ``logo:<plik>`` albo ``signature:sha3-256:L=<L>:<skrót>``."""
         if self.mode == PAYLOAD_RANDOM:
             return f"{PAYLOAD_RANDOM}:seed={self.seed}"
+        if self.is_signature:
+            prefix = (self.digest or "")[:SIGNATURE_LABEL_DIGITS]
+            return f"{PAYLOAD_SIGNATURE}:{self.hash}:L={self.signature_bits}:{prefix}"
         return f"{PAYLOAD_LOGO}:{Path(self.logo or '').name}"
 
     def manifest_entry(self) -> dict[str, Any]:
         """Sekcja ``payload`` w ``manifest.json``."""
+        if self.is_signature:
+            return {
+                "mode": self.mode,
+                "text": self.text,
+                "hash": self.hash,
+                "signature_bits": self.signature_bits,
+                "digest": self.digest,
+                "seed": None,
+                "logo": None,
+            }
         return {"mode": self.mode, "seed": self.seed, "logo": self.logo}
 
+    def signature_reference(self) -> np.ndarray:
+        """Bity podpisu wzorcowego (tryb ``signature``).
+
+        Raises:
+            ValueError: Ładunek nie jest podpisem.
+        """
+        if not self.is_signature:
+            raise ValueError(f"Ładunek w trybie {self.mode!r} nie jest podpisem tekstowym.")
+        return payload_mgr.signature_from_hex(self.digest or "")
+
     def bits(self, image_name: str, profile: PayloadProfile) -> np.ndarray:
-        """Ładunek dla obrazu ``image_name`` (tryb ``random``) lub wspólny ładunek logo."""
+        """Ładunek dla obrazu ``image_name`` (tryb ``random``) albo wspólny ładunek logo lub nośnik podpisu."""
         if self.mode == PAYLOAD_RANDOM:
             return payload_mgr.random_bits(image_name, profile, int(self.seed or 0))
+        if self.is_signature:
+            return payload_mgr.repeat_signature(self.signature_reference(), profile.n_bits)
         return payload_mgr.logo_to_bits(payload_mgr.load_logo(project_path(self.logo or "")), profile)
 
 
@@ -262,7 +307,8 @@ class PayloadSpec:
 class StageReport:
     """Wynik etapu: zapisane pliki, opisy błędów kombinacji i (po ocenie) wiersze ``results.csv``.
 
-    ``fpr_results`` – wiersze ``fpr_results.csv`` po planie analizy FPR (``evaluate_fpr``).
+    ``fpr_results`` – wiersze ``fpr_results.csv`` po planie analizy FPR (``evaluate_fpr``);
+    ``signature_results`` – wiersze ``signature_results.csv`` sesji ``signature`` po ocenie lub planie FPR.
     """
 
     stage: str
@@ -270,6 +316,7 @@ class StageReport:
     errors: list[str] = field(default_factory=list)
     results: pd.DataFrame | None = None
     fpr_results: pd.DataFrame | None = None
+    signature_results: pd.DataFrame | None = None
 
 
 @dataclass
@@ -299,10 +346,38 @@ class PipelineReport:
                 return report.fpr_results
         return None
 
+    @property
+    def signature_results(self) -> pd.DataFrame | None:
+        """Wiersze ``signature_results.csv`` z ostatniego etapu, który je zapisał; poza trybem ``signature`` – ``None``."""
+        for report in reversed(self.stages):
+            if report.signature_results is not None:
+                return report.signature_results
+        return None
+
+
+@dataclass(frozen=True)
+class SignatureCheck:
+    """Weryfikacja podpisu odczytanego głosowaniem większościowym (plik własny, ``extract_file(text=…)``)."""
+
+    signature_bits: int
+    expected_digest: str
+    decoded_digest: str
+    copies: int
+    ties: int
+    hamming: int
+    signature_ber: float
+    tau_bits: int
+    verified: bool
+    exact: bool
+
 
 @dataclass(frozen=True)
 class FileExtraction:
-    """Odczyt znaku z pliku własnego (``extract_file()``); ``ber`` i ``ncc`` puste bez logo wzorcowego."""
+    """Odczyt znaku z pliku własnego (``extract_file()``).
+
+    ``ber`` i ``ncc`` (kanał, przed głosowaniem) są puste bez logo wzorcowego i bez tekstu podpisu;
+    ``signature`` – wynik weryfikacji podpisu, gdy podano tekst.
+    """
 
     plugin: str
     params: Mapping[str, Any]
@@ -314,6 +389,7 @@ class FileExtraction:
     ncc: float | None
     extract_time_s: float
     output: Path | None
+    signature: SignatureCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -731,11 +807,20 @@ def resolve_images(source: PathLike | Sequence[PathLike]) -> list[Path]:
     return images
 
 
-def make_payload(mode: str, logo: PathLike | None = None, seed: int = DEFAULT_RANDOM_SEED) -> PayloadSpec:
-    """Specyfikacja ładunku: ``logo`` (domyślnie ``src/logo.png``) albo ``random`` z ziarnem.
+def make_payload(
+    mode: str,
+    logo: PathLike | None = None,
+    seed: int = DEFAULT_RANDOM_SEED,
+    text: str | None = None,
+    signature_bits: int = DEFAULT_SIGNATURE_BITS,
+) -> PayloadSpec:
+    """Specyfikacja ładunku: ``logo`` (domyślnie ``src/logo.png``), ``random`` z ziarnem albo ``signature`` z tekstem.
+
+    W trybie ``signature`` skrót SHA3-256 tekstu (po NFC) obcięty do ``signature_bits`` bitów trafia
+    do pola ``digest`` jako zapis szesnastkowy.
 
     Raises:
-        ValueError: Nieznany tryb lub ujemne ziarno.
+        ValueError: Nieznany tryb, ujemne ziarno, brak tekstu podpisu albo niepoprawny tekst lub ``signature_bits``.
         FileNotFoundError: Plik logo nie istnieje.
     """
     if mode == PAYLOAD_RANDOM:
@@ -747,7 +832,18 @@ def make_payload(mode: str, logo: PathLike | None = None, seed: int = DEFAULT_RA
         if not logo_path.is_file():
             raise FileNotFoundError(f"Nie znaleziono pliku logo: {logo_path}")
         return PayloadSpec(mode=PAYLOAD_LOGO, logo=display_path(logo_path))
-    raise ValueError(f"Tryb ładunku musi być {PAYLOAD_LOGO!r} albo {PAYLOAD_RANDOM!r}, otrzymano: {mode!r}.")
+    if mode == PAYLOAD_SIGNATURE:
+        if text is None:
+            raise ValueError("Tryb ładunku signature wymaga treści podpisu (text).")
+        digest = payload_mgr.signature_hex(payload_mgr.signature_bits(text, signature_bits))
+        return PayloadSpec(
+            mode=PAYLOAD_SIGNATURE,
+            text=text,
+            hash=SIGNATURE_HASH_NAME,
+            signature_bits=int(signature_bits),
+            digest=digest,
+        )
+    raise ValueError(f"Tryb ładunku musi należeć do {', '.join(map(repr, PAYLOAD_MODES))}, otrzymano: {mode!r}.")
 
 
 def embed(
@@ -760,6 +856,8 @@ def embed(
     mode: str | None = None,
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
+    text: str | None = None,
+    signature_bits: int = DEFAULT_SIGNATURE_BITS,
 ) -> StageReport:
     """Etap ``embed``: nowa analiza, ``0_cover/``, ``1_embedded/`` i nowy ``manifest.json``.
 
@@ -771,21 +869,26 @@ def embed(
         source: Obraz, folder obrazów lub lista obrazów.
         plugins: Lista algorytmów: klucz/ścieżka wtyczki albo ``(klucz, {param: wartość})``.
         profile: Profil ładunku ``"A"`` lub ``"B"``.
-        payload_mode: ``"logo"`` albo ``"random"``.
+        payload_mode: ``"logo"``, ``"random"`` albo ``"signature"``.
         logo: Plik logo dla trybu ``logo`` (domyślnie ``src/logo.png``).
         seed: Ziarno trybu ``random``.
         mode: ``"single"`` lub ``"benchmark"``; domyślnie według liczby obrazów.
         workspace: Katalog ``workspace/``.
         on_progress: Funkcja ``(done, total)`` wywoływana po każdej kombinacji obraz × wtyczka.
+        text: Treść podpisu trybu ``signature``.
+        signature_bits: Długość podpisu ``L`` trybu ``signature`` (32, 64, 128 lub 256).
 
     Raises:
-        ValueError: Błędne dane wejściowe (profil, tryb, wtyczka, parametry, obrazy).
+        ValueError: Błędne dane wejściowe (profil, tryb, wtyczka, parametry, obrazy, podpis
+            niemieszczący się w pojemności wtyczki).
     """
     images = resolve_images(source)
     payload_profile = payload_mgr.get_profile(profile)
     entries = resolve_plugins(plugins, payload_profile, workspace)
-    payload = make_payload(payload_mode, logo, seed)
+    payload = make_payload(payload_mode, logo, seed, text, signature_bits)
     analysis_mode = _analysis_mode(mode, images)
+    pool = _PluginPool()
+    _require_signature_capacity(payload, entries, payload_profile, pool)
 
     storage_mgr.move_current_to_previous(workspace)
     storage_mgr.clear_current(workspace)
@@ -803,7 +906,6 @@ def embed(
 
     report = StageReport(STAGE_EMBED)
     progress = _Progress(len(images) * len(entries), on_progress)
-    pool = _PluginPool()
     for image in images:
         try:
             cover = load_image(image)
@@ -974,6 +1076,7 @@ def extract(
     evaluation = evaluate(workspace, on_progress=on_evaluate_progress)
     report.errors.extend(evaluation.errors)
     report.results = evaluation.results
+    report.signature_results = evaluation.signature_results
     return report
 
 
@@ -985,7 +1088,9 @@ def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | No
     końcowy, dla ``none`` ``NaN``), BER i NCC – ładunek odniesienia z bitami odzyskanego logo
     na ``capacity_bits`` bitach (długość profilu ograniczona ``effective_capacity_bits()`` instancji wtyczki).
     ``passed`` wiersza z atakiem wymaga zaliczenia wiersza ``none`` tej samej gałęzi obraz × wtyczka
-    × ``params``; gałąź bez wiersza ``none`` nie zalicza żadnego ataku.
+    × ``params``; gałąź bez wiersza ``none`` nie zalicza żadnego ataku. W sesji ``signature`` każdy
+    wiersz wyników dostaje wiersz ``signature_results.csv`` (``marked = True``: głosowanie większościowe
+    i weryfikacja podpisu), który zastępuje poprzednie wiersze ``marked = True``; wiersze planu FPR zostają.
 
     Args:
         workspace: Katalog ``workspace/``.
@@ -1000,9 +1105,12 @@ def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | No
     payload = PayloadSpec(**manifest["payload"])
     timings = manifest.get(TIMINGS_KEY, {})
     storage_mgr.results_path(session).unlink(missing_ok=True)
+    if payload.is_signature:
+        storage_mgr.write_signature_results([], marked=True, workspace=workspace)
 
     report = StageReport(STAGE_EVALUATE)
     rows_written = 0
+    signature_rows: list[dict[str, Any]] = []
     quality: dict[str, tuple[float, float]] = {}
     reference_bits: dict[str, np.ndarray] = {}
     baseline_passed: dict[str, bool] = {}
@@ -1022,22 +1130,31 @@ def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | No
                 quality[combination.embedded_stem] = _embedding_quality(combination, workspace)
             if combination.image_stem not in reference_bits:
                 reference_bits[combination.image_stem] = payload.bits(combination.image_name, payload_profile)
+            capacity = _capacity_bits(pool.get(combination.plugin), payload_profile)
+            extracted_bits = _read_extracted_bits(extracted_path, payload_profile)
             row = _result_row(
                 combination,
                 payload_profile,
                 payload,
                 quality[combination.embedded_stem],
                 _attack_quality(combination, workspace),
-                _capacity_bits(pool.get(combination.plugin), payload_profile),
+                capacity,
                 reference_bits[combination.image_stem],
-                _read_extracted_bits(extracted_path, payload_profile),
+                extracted_bits,
                 timings,
                 baseline_passed.get(combination.embedded_stem, False) if combination.cascade else None,
             )
             if not combination.cascade:
                 baseline_passed[combination.embedded_stem] = bool(row["passed"])
+            signature_row = (
+                _signature_row(row, payload, capacity, extracted_bits, row["ber"], marked=True)
+                if payload.is_signature
+                else None
+            )
             storage_mgr.append_result_row(row, workspace)
             rows_written += 1
+            if signature_row is not None:
+                signature_rows.append(signature_row)
         except Exception as error:
             _record_error(report, error, combination.context(STAGE_EVALUATE), workspace)
         progress.step()
@@ -1049,6 +1166,11 @@ def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | No
         report.results = storage_mgr.read_results(session)
     else:
         report.results = _empty_results()
+    if payload.is_signature:
+        written = storage_mgr.write_signature_results(signature_rows, marked=True, workspace=workspace)
+        if written is not None and signature_rows:
+            report.outputs.append(written)
+        report.signature_results = storage_mgr.read_signature_results(session)
     return report
 
 
@@ -1061,13 +1183,29 @@ def run(
     logo: PathLike | None = None,
     seed: int = DEFAULT_RANDOM_SEED,
     workspace: Path = WORKSPACE_DIR,
+    text: str | None = None,
+    signature_bits: int = DEFAULT_SIGNATURE_BITS,
 ) -> PipelineReport:
     """Analiza pojedyncza: ``embed`` → ``attack`` (gdy podano ataki) → ``extract`` (z ``evaluate``).
 
     Lista ataków jest walidowana przed ``embed``, więc błędny atak nie rozpoczyna nowej analizy.
+    ``text`` i ``signature_bits`` dotyczą trybu ładunku ``signature``.
     """
     cascades = resolve_cascades(attacks)
-    stages = [embed(image, plugins, profile, payload_mode, logo, seed, mode=MODE_SINGLE, workspace=workspace)]
+    stages = [
+        embed(
+            image,
+            plugins,
+            profile,
+            payload_mode,
+            logo,
+            seed,
+            mode=MODE_SINGLE,
+            workspace=workspace,
+            text=text,
+            signature_bits=signature_bits,
+        )
+    ]
     if cascades:
         stages.append(attack(attacks, workspace=workspace))
     stages.append(extract(workspace=workspace))
@@ -1086,6 +1224,8 @@ def benchmark(
     on_progress: ProgressCallback | None = None,
     fpr: bool = False,
     on_evaluate_progress: ProgressCallback | None = None,
+    text: str | None = None,
+    signature_bits: int = DEFAULT_SIGNATURE_BITS,
 ) -> PipelineReport:
     """Analiza statystyczna: folder obrazów × lista algorytmów × lista ataków.
 
@@ -1100,6 +1240,8 @@ def benchmark(
             oraz ekstrakcje planu FPR.
         fpr: Czy po ocenie wykonać plan analizy FPR.
         on_evaluate_progress: Opcjonalna funkcja ``(done, total)`` dla etapu ``evaluate()`` (obliczanie metryk).
+        text: Treść podpisu trybu ``signature``.
+        signature_bits: Długość podpisu ``L`` trybu ``signature``.
     """
     cascade_count = len(resolve_cascades(attacks))
     branch_count = len(resolve_plugins(plugins, payload_mgr.get_profile(profile), workspace))
@@ -1120,6 +1262,8 @@ def benchmark(
             mode=MODE_BENCHMARK,
             workspace=workspace,
             on_progress=_progress_span(on_progress, 0, embed_units, total),
+            text=text,
+            signature_bits=signature_bits,
         )
     ]
     if cascade_count:
@@ -1148,6 +1292,8 @@ def evaluate_fpr(
     seed: int = DEFAULT_RANDOM_SEED,
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
+    text: str | None = None,
+    signature_bits: int = DEFAULT_SIGNATURE_BITS,
 ) -> StageReport:
     """Plan analizy FPR: nowa analiza na nieznakowanych obrazach.
 
@@ -1161,19 +1307,24 @@ def evaluate_fpr(
         source: Folder obrazów nieznakowanych, obraz lub lista obrazów.
         plugins: Lista algorytmów: klucz/ścieżka wtyczki albo ``(klucz, {param: wartość})``.
         profile: Profil ładunku ``"A"`` lub ``"B"``.
-        payload_mode: ``"logo"`` albo ``"random"`` – ładunek, którego fałszywe wykrycie jest oceniane.
+        payload_mode: ``"logo"``, ``"random"`` albo ``"signature"`` – ładunek, którego fałszywe wykrycie
+            jest oceniane (w trybie ``signature`` także fałszywa weryfikacja podpisu w ``signature_results.csv``).
         logo: Plik logo dla trybu ``logo`` (domyślnie ``src/logo.png``).
         seed: Ziarno trybu ``random``.
         workspace: Katalog ``workspace/``.
         on_progress: Funkcja ``(done, total)`` wywoływana po każdej ekstrakcji obraz × wtyczka.
+        text: Treść podpisu trybu ``signature``.
+        signature_bits: Długość podpisu ``L`` trybu ``signature``.
 
     Raises:
-        ValueError: Błędne dane wejściowe (profil, tryb, wtyczka, parametry, obrazy).
+        ValueError: Błędne dane wejściowe (profil, tryb, wtyczka, parametry, obrazy, podpis
+            niemieszczący się w pojemności wtyczki).
     """
     images = resolve_images(source)
     payload_profile = payload_mgr.get_profile(profile)
     entries = resolve_plugins(plugins, payload_profile, workspace)
-    payload = make_payload(payload_mode, logo, seed)
+    payload = make_payload(payload_mode, logo, seed, text, signature_bits)
+    _require_signature_capacity(payload, entries, payload_profile, _PluginPool())
 
     storage_mgr.move_current_to_previous(workspace)
     storage_mgr.clear_current(workspace)
@@ -1207,31 +1358,44 @@ def extract_file(
     cover: PathLike | None = None,
     output: PathLike | None = None,
     workspace: Path = WORKSPACE_DIR,
+    text: str | None = None,
+    signature_bits: int = DEFAULT_SIGNATURE_BITS,
 ) -> FileExtraction:
     """Odczyt znaku z pliku własnego jako funkcja: bez ``results.csv`` i bez zmiany ``workspace/current/``.
 
     Użytkownik podaje jawnie wtyczkę (z ``params``) i profil, a dla wtyczki nieślepej także
     oryginalny obraz nośny ``cover``. Logo wzorcowe ``logo`` jest opcjonalne i służy wyłącznie
-    do BER i NCC (bez niego oba pola są puste). Odzyskany znak trafia do folderu ``output``
-    jako ``<plik>__<wtyczka>-<hp>.png``; bez ``output`` wynik pozostaje wyłącznie w zwróconym obiekcie.
+    do BER i NCC (bez niego oba pola są puste). Z tekstem ``text`` odczyt jest weryfikacją podpisu:
+    głosowanie większościowe kopii i ``HD ≤ τ_L`` (``FileExtraction.signature``), a BER i NCC dotyczą
+    nośnika podpisu. Odzyskany znak trafia do folderu ``output`` jako ``<plik>__<wtyczka>-<hp>.png``;
+    bez ``output`` wynik pozostaje wyłącznie w zwróconym obiekcie.
 
     Raises:
         ValueError: Wtyczka nieślepa bez ``cover``, wtyczka nie obsługuje profilu, plik nie jest
-            obrazem albo folder wyjściowy leży w ``current/``.
+            obrazem, folder wyjściowy leży w ``current/``, podano jednocześnie ``logo`` i ``text``
+            albo podpis nie mieści się w pojemności wtyczki.
         FileNotFoundError: Brak pliku obrazu, logo lub nośnika.
     """
+    if logo is not None and text is not None:
+        raise ValueError("Logo wzorcowe i tekst podpisu wykluczają się: podaj jedno z nich.")
     payload_profile = payload_mgr.get_profile(profile)
     entry = resolve_plugins([plugin], payload_profile, workspace)[0]
     if not entry.info.is_blind and cover is None:
         raise ValueError(f"Wtyczka nieślepa {entry.info.key!r} wymaga oryginalnego obrazu nośnego (cover).")
     output_dir = None if output is None else _require_output_outside_session(output, workspace)
-    expected = None if logo is None else payload_mgr.logo_to_bits(payload_mgr.load_logo(logo), payload_profile)
+    signature_payload = None if text is None else make_payload(PAYLOAD_SIGNATURE, text=text, signature_bits=signature_bits)
+    if signature_payload is not None:
+        expected = signature_payload.bits("", payload_profile)
+    else:
+        expected = None if logo is None else payload_mgr.logo_to_bits(payload_mgr.load_logo(logo), payload_profile)
     reference = None if entry.info.is_blind else _to_plugin_space(load_image(cover), entry.info)[0]
     source_path = Path(source).resolve()
     plugin_instance = entry.create()
+    capacity = _capacity_bits(plugin_instance, payload_profile)
+    if signature_payload is not None:
+        _require_signature_length(signature_payload, entry, capacity)
     bits, seconds = _extract_one(plugin_instance, entry.info, load_image(source_path), payload_profile, reference)
     recovered_logo = payload_mgr.bits_to_logo(bits, payload_profile)
-    capacity = _capacity_bits(plugin_instance, payload_profile)
     written = None
     if output_dir is not None:
         stem = storage_mgr.embedded_stem(source_path.name, entry.info.key, entry.params)
@@ -1247,6 +1411,7 @@ def extract_file(
         ncc=None if expected is None else metrics.ncc(expected[:capacity], bits[:capacity]),
         extract_time_s=seconds,
         output=written,
+        signature=None if signature_payload is None else _signature_check(signature_payload, bits, capacity),
     )
 
 
@@ -1416,6 +1581,8 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
     dałby zerową różnicę, czyli sztuczny wektor stały zamiast odczytu z obrazu bez znaku. Oczekiwany
     ładunek to ładunek obrazu, którego oryginał służy detektorowi (dla wtyczki nieślepej – nośnika
     referencyjnego), więc fałszywy alarm oznacza „wykrycie” znaku właściciela w cudzym obrazie.
+    W sesji ``signature`` każdy odczyt daje też wiersz ``signature_results.csv`` z ``marked = False``
+    i ``attack = none`` (fałszywa weryfikacja podpisu), który zastępuje poprzednie wiersze nieznakowane.
     """
     manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace))
     payload_profile = payload_mgr.get_profile(manifest["profile"])
@@ -1431,6 +1598,7 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
 
     report = StageReport(STAGE_FPR)
     rows: list[dict[str, Any]] = []
+    signature_rows: list[dict[str, Any]] = []
     payload_bits: dict[str, np.ndarray] = {}
     pool = _PluginPool()
     progress = _Progress(len(image_names) * len(entries), on_progress)
@@ -1454,19 +1622,14 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
                     payload_bits[owner] = payload.bits(owner, payload_profile)
                 plugin = pool.get(entry)
                 bits, seconds = _extract_one(plugin, entry.info, cover, payload_profile, reference)
-                rows.append(
-                    _fpr_row(
-                        image_name,
-                        reference_name,
-                        entry,
-                        payload_profile,
-                        payload,
-                        _capacity_bits(plugin, payload_profile),
-                        payload_bits[owner],
-                        bits,
-                        seconds,
-                    )
+                capacity = _capacity_bits(plugin, payload_profile)
+                fpr_row = _fpr_row(
+                    image_name, reference_name, entry, payload_profile, payload, capacity, payload_bits[owner], bits, seconds
                 )
+                if payload.is_signature:
+                    unmarked = {**fpr_row, "attack": metrics.NO_ATTACK, "attack_params": storage_mgr.cascade_params_json(())}
+                    signature_rows.append(_signature_row(unmarked, payload, capacity, bits, fpr_row["ber"], marked=False))
+                rows.append(fpr_row)
             except Exception as error:
                 _record_error(report, error, context, workspace)
             progress.step()
@@ -1478,6 +1641,11 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
         report.fpr_results = pd.DataFrame(columns=list(storage_mgr.FPR_RESULT_COLUMNS))
         if not image_names:
             report.errors.append(f"Katalog {COVER_STAGE}/ jest pusty; brak obrazów nieznakowanych do planu FPR.")
+    if payload.is_signature:
+        written = storage_mgr.write_signature_results(signature_rows, marked=False, workspace=workspace)
+        if written is not None and signature_rows:
+            report.outputs.append(written)
+        report.signature_results = storage_mgr.read_signature_results(storage_mgr.current_dir(workspace))
     _mark_stage_done(manifest, STAGE_FPR)
     storage_mgr.write_manifest(manifest, workspace)
     return report
@@ -1522,6 +1690,83 @@ def _fpr_row(
         "false_positive": metrics.is_false_positive(ber_value),
         "extract_time_s": seconds,
     }
+
+
+def _require_signature_capacity(
+    payload: PayloadSpec, entries: Sequence[PluginEntry], profile: PayloadProfile, pool: _PluginPool
+) -> None:
+    """Przed nową analizą: ``L`` dzieli długość profilu, a pojemność każdej wtyczki mieści pełną kopię podpisu.
+
+    Raises:
+        ValueError: Długość profilu niepodzielna przez ``L`` albo wtyczka z ``capacity_bits // L < 1``.
+    """
+    if not payload.is_signature:
+        return
+    length = int(payload.signature_bits or 0)
+    if length < 1 or profile.n_bits % length != 0:
+        raise ValueError(f"Długość profilu {profile.name} ({profile.n_bits} bitów) nie jest wielokrotnością L={length}.")
+    for entry in entries:
+        _require_signature_length(payload, entry, _capacity_bits(pool.get(entry), profile))
+
+
+def _require_signature_length(payload: PayloadSpec, entry: PluginEntry, capacity: int) -> None:
+    length = int(payload.signature_bits or 0)
+    if capacity // length < 1:
+        raise ValueError(
+            f"Wtyczka {entry.info.key!r}: pojemność {capacity} bitów nie mieści pełnej kopii podpisu L={length}."
+        )
+
+
+def _decode_and_verify(
+    payload: PayloadSpec, extracted_bits: np.ndarray, capacity: int
+) -> tuple[payload_mgr.DecodedSignature, int, metrics.SignatureVerification]:
+    """Głosowanie pełnych kopii w ``capacity`` bitach i weryfikacja ``HD ≤ τ_L`` względem podpisu wzorcowego."""
+    length = int(payload.signature_bits or 0)
+    decoded = payload_mgr.decode_signature(extracted_bits, length, capacity)
+    tau_bits = metrics.signature_threshold(length)
+    return decoded, tau_bits, metrics.verify_signature(payload.signature_reference(), decoded.bits, tau_bits)
+
+
+def _signature_row(
+    base: Mapping[str, Any],
+    payload: PayloadSpec,
+    capacity: int,
+    extracted_bits: np.ndarray,
+    raw_ber: float,
+    marked: bool,
+) -> dict[str, Any]:
+    """Wiersz ``signature_results.csv`` z kolumnami identyfikującymi z ``base`` (wiersz wyników lub planu FPR)."""
+    decoded, tau_bits, verification = _decode_and_verify(payload, extracted_bits, capacity)
+    return {
+        **{key: base[key] for key in SIGNATURE_ROW_KEYS},
+        "marked": marked,
+        "capacity_bits": capacity,
+        "signature_bits": int(payload.signature_bits or 0),
+        "copies": decoded.copies,
+        "ties": decoded.ties,
+        "raw_ber": raw_ber,
+        "signature_ber": verification.signature_ber,
+        "hamming": verification.hamming,
+        "tau_bits": tau_bits,
+        "verified": verification.verified,
+        "exact": verification.exact,
+    }
+
+
+def _signature_check(payload: PayloadSpec, extracted_bits: np.ndarray, capacity: int) -> SignatureCheck:
+    decoded, tau_bits, verification = _decode_and_verify(payload, extracted_bits, capacity)
+    return SignatureCheck(
+        signature_bits=int(payload.signature_bits or 0),
+        expected_digest=payload.digest or "",
+        decoded_digest=payload_mgr.signature_hex(decoded.bits),
+        copies=decoded.copies,
+        ties=decoded.ties,
+        hamming=verification.hamming,
+        signature_ber=verification.signature_ber,
+        tau_bits=tau_bits,
+        verified=verification.verified,
+        exact=verification.exact,
+    )
 
 
 def _capacity_bits(plugin: BasePlugin, profile: PayloadProfile) -> int:

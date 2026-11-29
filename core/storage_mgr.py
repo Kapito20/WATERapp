@@ -94,6 +94,7 @@ STAGE_DIRS: tuple[str, ...] = (COVER_STAGE, EMBEDDED_STAGE, ATTACKED_STAGE, EXTR
 MANIFEST_NAME: str = "manifest.json"
 RESULTS_NAME: str = "results.csv"
 FPR_RESULTS_NAME: str = "fpr_results.csv"
+SIGNATURE_RESULTS_NAME: str = "signature_results.csv"
 ERRORS_LOG_NAME: str = "app_errors.jsonl"
 
 RESULT_COLUMNS: tuple[str, ...] = (
@@ -132,6 +133,31 @@ FPR_RESULT_COLUMNS: tuple[str, ...] = (
 )
 """Kolumny ``fpr_results.csv`` (plan analizy FPR); ``reference_image`` – nośnik
 referencyjny wtyczki nieślepej (pusty dla ślepej)."""
+
+SIGNATURE_RESULT_COLUMNS: tuple[str, ...] = (
+    "image",
+    "plugin",
+    "params",
+    "profile",
+    "payload",
+    "attack",
+    "attack_params",
+    "marked",
+    "capacity_bits",
+    "signature_bits",
+    "copies",
+    "ties",
+    "raw_ber",
+    "signature_ber",
+    "hamming",
+    "tau_bits",
+    "verified",
+    "exact",
+)
+"""Kolumny ``signature_results.csv`` (tryb ładunku ``signature``): ``marked = True`` – wiersz ``results.csv``
+po głosowaniu większościowym, ``marked = False`` – obraz nieznakowany z planu FPR; ``raw_ber`` – BER kanału
+przed głosowaniem, ``copies`` – pełne kopie podpisu w ``capacity_bits``."""
+SIGNATURE_BOOL_COLUMNS: tuple[str, ...] = ("marked", "verified", "exact")
 
 ANALYSIS_MODES: tuple[str, ...] = ("single", "benchmark", "fpr")
 
@@ -550,6 +576,8 @@ def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
     Ponowne wykonanie etapu nadpisuje jego katalog, a katalogi kolejnych etapów
     i ``results.csv`` (wynik oceny ostatniego etapu) przestają być aktualne. ``fpr_results.csv``
     zależy wyłącznie od ``0_cover/`` i listy algorytmów manifestu, więc znika tylko z nowym ``0_cover/``.
+    Tak samo wiersze ``marked = False`` pliku ``signature_results.csv``; wiersze ``marked = True``
+    (ocena po ekstrakcji) znikają razem z ``results.csv``.
 
     Returns:
         Ścieżka pustego katalogu etapu.
@@ -560,6 +588,9 @@ def reset_stage(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
     _remove_path(results_path(current_dir(workspace)))
     if stage == COVER_STAGE:
         _remove_path(fpr_results_path(current_dir(workspace)))
+        _remove_path(signature_results_path(current_dir(workspace)))
+    else:
+        write_signature_results([], marked=True, workspace=workspace)
     target = stage_dir(stage, workspace)
     target.mkdir(parents=True)
     return target
@@ -730,6 +761,11 @@ def fpr_results_path(session: Path) -> Path:
     return Path(session) / FPR_RESULTS_NAME
 
 
+def signature_results_path(session: Path) -> Path:
+    """Ścieżka ``signature_results.csv`` (tryb ładunku ``signature``) w katalogu sesji (bieżącej lub zapisanej)."""
+    return Path(session) / SIGNATURE_RESULTS_NAME
+
+
 def append_result_row(row: Mapping[str, Any], workspace: Path = WORKSPACE_DIR) -> Path:
     """Dopisuje wiersz do ``results.csv`` bieżącej sesji; nagłówek przy pierwszym wierszu.
 
@@ -811,6 +847,66 @@ def read_fpr_results(session: Path | None = None) -> pd.DataFrame:
     results["reference_image"] = results["reference_image"].fillna("")
     extra = [column for column in results.columns if column not in FPR_RESULT_COLUMNS]
     return results.reindex(columns=[*FPR_RESULT_COLUMNS, *extra])
+
+
+def write_signature_results(
+    rows: Sequence[Mapping[str, Any]], marked: bool, workspace: Path = WORKSPACE_DIR
+) -> Path | None:
+    """Zastępuje w ``signature_results.csv`` bieżącej sesji wiersze o wartości ``marked`` wierszami ``rows``.
+
+    Wiersze o drugiej wartości ``marked`` pozostają bez zmian (ocena po ekstrakcji i plan FPR zapisują
+    swoje części niezależnie); w pliku wiersze ``marked = True`` poprzedzają wiersze ``marked = False``.
+    Pusta lista usuwa wiersze ``marked``, a plik bez wierszy jest usuwany.
+
+    Raises:
+        ValueError: Klucze wiersza różne od ``SIGNATURE_RESULT_COLUMNS`` albo ``marked`` wiersza różne od argumentu.
+
+    Returns:
+        Ścieżka pliku ``signature_results.csv`` albo ``None``, gdy po zmianie plik nie istnieje.
+    """
+    for row in rows:
+        missing = [column for column in SIGNATURE_RESULT_COLUMNS if column not in row]
+        unexpected = sorted(set(row) - set(SIGNATURE_RESULT_COLUMNS))
+        if missing or unexpected:
+            raise ValueError(f"Wiersz signature_results.csv: brak kolumn {missing}, nadmiarowe kolumny {unexpected}.")
+        if as_bool(row["marked"]) != bool(marked):
+            raise ValueError(f"Wiersz signature_results.csv ma marked={row['marked']!r}, oczekiwano {bool(marked)}.")
+    path = signature_results_path(current_dir(workspace))
+    kept = _signature_rows_with_marked(path, not marked)
+    new_rows = [{column: row[column] for column in SIGNATURE_RESULT_COLUMNS} for row in rows]
+    ordered = [*new_rows, *kept] if marked else [*kept, *new_rows]
+    if not ordered:
+        _remove_path(path)
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as signature_file:
+        writer = csv.DictWriter(signature_file, fieldnames=SIGNATURE_RESULT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(ordered)
+    return path
+
+
+def read_signature_results(session: Path | None = None) -> pd.DataFrame:
+    """Wczytuje ``signature_results.csv`` sesji ``session`` (domyślnie bieżącej) w kolejności ``SIGNATURE_RESULT_COLUMNS``.
+
+    Sesja bez pliku (tryby ``logo`` i ``random``, starsze sesje) daje pustą ramkę z tymi kolumnami, bez błędu.
+    Kolumny ``marked``, ``verified`` i ``exact`` są typu ``bool``.
+    """
+    path = signature_results_path(current_dir() if session is None else Path(session))
+    if not path.is_file():
+        return pd.DataFrame(columns=list(SIGNATURE_RESULT_COLUMNS))
+    results = pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str, "payload": str})
+    for column in SIGNATURE_BOOL_COLUMNS:
+        results[column] = results[column].map(as_bool).astype(bool)
+    extra = [column for column in results.columns if column not in SIGNATURE_RESULT_COLUMNS]
+    return results.reindex(columns=[*SIGNATURE_RESULT_COLUMNS, *extra])
+
+
+def _signature_rows_with_marked(path: Path, marked: bool) -> list[dict[str, str]]:
+    if not path.is_file():
+        return []
+    with path.open(encoding="utf-8", newline="") as signature_file:
+        return [row for row in csv.DictReader(signature_file) if as_bool(row.get("marked")) == marked]
 
 
 def session_status(session: Path) -> dict[str, Any]:

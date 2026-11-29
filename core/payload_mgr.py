@@ -1,9 +1,11 @@
-"""Ładunek znaku wodnego: profile A i B, tryb ``logo`` i tryb ``random``.
+"""Ładunek znaku wodnego: profile A i B, tryby ``logo``, ``random`` i ``signature``.
 
 Ładunek to zawsze wektor ``uint8``
 o kształcie ``(n_bits,)`` z wartościami ``{0, 1}``.
 """
 
+import hashlib
+import unicodedata
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +19,12 @@ DEFAULT_RANDOM_SEED: int = 42
 GRAY_LEVEL_MAX: int = 255
 ALPHA_IMAGE_CHANNELS: int = 4
 SCALED_MASK_THRESHOLD: float = 0.5
+
+SIGNATURE_HASH_NAME: str = "sha3-256"
+SIGNATURE_LENGTHS: tuple[int, ...] = (32, 64, 128, 256)
+DEFAULT_SIGNATURE_BITS: int = 64
+SIGNATURE_TEXT_MAX_CHARS: int = 1024
+HEX_DIGITS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
 
 
 @dataclass(frozen=True)
@@ -184,6 +192,135 @@ def random_bits(image_name: str, profile: PayloadProfile, seed: int = DEFAULT_RA
         raise ValueError("Nazwa obrazu dla ładunku random nie może być pusta.")
     rng = np.random.default_rng([seed, zlib.crc32(name_stem.encode("utf-8"))])
     return rng.integers(0, 2, size=profile.n_bits, dtype=np.uint8)
+
+
+@dataclass(frozen=True)
+class DecodedSignature:
+    """Wynik dekodowania podpisu kodem powtórzeniowym z głosowaniem większościowym."""
+
+    bits: np.ndarray
+    copies: int
+    ties: int
+
+
+def signature_bits(text: str, n_bits: int = DEFAULT_SIGNATURE_BITS) -> np.ndarray:
+    """Wyznacza ``n_bits`` bitów (MSB-first) skrótu SHA3-256 tekstu po normalizacji Unicode NFC.
+
+    Skrót FIPS 202 jest obcinany do ``n_bits`` skrajnych lewych bitów (NIST SP 800-107 Rev. 1).
+
+    Raises:
+        ValueError: Pusty tekst (lub same białe znaki), tekst ponad ``SIGNATURE_TEXT_MAX_CHARS``
+            albo długość ``n_bits`` spoza ``SIGNATURE_LENGTHS``.
+    """
+    normalized = _validate_signature_text(text)
+    length = _validate_signature_length(n_bits)
+    digest = hashlib.sha3_256(normalized.encode("utf-8")).digest()
+    unpacked = np.unpackbits(np.frombuffer(digest, dtype=np.uint8), bitorder="big")
+    return unpacked[:length].copy()
+
+
+def signature_hex(bits: np.ndarray) -> str:
+    """Zapisuje wektor bitów podpisu w postaci szesnastkowej (``L / 4`` małych cyfr, MSB-first).
+
+    Raises:
+        ValueError: Długość spoza ``SIGNATURE_LENGTHS`` lub wartości spoza ``{0, 1}``.
+    """
+    flat = _require_nonempty_bits(bits)
+    _validate_signature_length(int(flat.size))
+    return np.packbits(flat, bitorder="big").tobytes().hex()
+
+
+def signature_from_hex(digest: str) -> np.ndarray:
+    """Odtwarza wektor bitów ``uint8`` z zapisu szesnastkowego (``L / 4`` cyfr, MSB-first).
+
+    Raises:
+        ValueError: Niepoprawny zapis szesnastkowy lub długość spoza ``SIGNATURE_LENGTHS``.
+    """
+    if not isinstance(digest, str) or not digest:
+        raise ValueError("Skrót szesnastkowy podpisu nie może być pusty.")
+    n_bits = len(digest) * 4
+    if n_bits not in SIGNATURE_LENGTHS or any(ch not in HEX_DIGITS for ch in digest):
+        allowed = ", ".join(str(length // 4) for length in SIGNATURE_LENGTHS)
+        raise ValueError(f"Oczekiwano zapisu szesnastkowego o długości {allowed} cyfr, otrzymano: {digest!r}.")
+    raw = bytes.fromhex(digest)
+    return np.unpackbits(np.frombuffer(raw, dtype=np.uint8), bitorder="big").copy()
+
+
+def repeat_signature(signature: np.ndarray, n_bits: int) -> np.ndarray:
+    """Powiela podpis na nośniku o długości ``n_bits``: kopia ``k`` leży na ``k·L … k·L + L − 1``.
+
+    Raises:
+        ValueError: Niepoprawny wektor bitów, niedodatnie ``n_bits`` lub ``n_bits`` niepodzielne przez ``L``.
+    """
+    flat = _require_nonempty_bits(signature)
+    length = int(flat.size)
+    target = _require_positive_int(n_bits, "długość nośnika n_bits")
+    if target % length != 0:
+        raise ValueError(f"Długość nośnika ({target}) musi być wielokrotnością długości podpisu ({length}).")
+    return np.tile(flat, target // length).astype(np.uint8)
+
+
+def decode_signature(
+    carrier: np.ndarray, signature_length: int, capacity_bits: int | None = None
+) -> DecodedSignature:
+    """Dekoduje podpis głosowaniem większościowym pełnych kopii w obrębie ``capacity_bits``.
+
+    Przy parzystej liczbie kopii remis (połowa zer i połowa jedynek) rozstrzyga kopia pierwsza,
+    a liczba pozycji z remisem trafia do ``ties``.
+
+    Raises:
+        ValueError: Niepoprawny wektor bitów, niepoprawne parametry albo ``r_eff = 0`` pełnych kopii.
+    """
+    flat = _require_nonempty_bits(carrier)
+    length = _require_positive_int(signature_length, "długość podpisu L")
+    usable = int(flat.size)
+    if capacity_bits is not None:
+        if isinstance(capacity_bits, bool) or not isinstance(capacity_bits, (int, np.integer)) or int(capacity_bits) < 0:
+            raise ValueError(f"Pojemność capacity_bits musi być nieujemną liczbą całkowitą, otrzymano: {capacity_bits!r}.")
+        usable = min(usable, int(capacity_bits))
+    copies = usable // length
+    if copies < 1:
+        raise ValueError(
+            f"Pojemność ({usable} bitów) nie mieści ani jednej pełnej kopii podpisu o długości {length} bitów."
+        )
+    matrix = flat[: copies * length].reshape(copies, length)
+    ones = matrix.sum(axis=0, dtype=np.int64)
+    is_tie = (2 * ones) == copies
+    majority = (2 * ones > copies).astype(np.uint8)
+    decoded = np.where(is_tie, matrix[0], majority).astype(np.uint8)
+    return DecodedSignature(bits=decoded, copies=copies, ties=int(np.sum(is_tie)))
+
+
+def _validate_signature_text(text: str) -> str:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Treść podpisu nie może być pusta ani składać się wyłącznie z białych znaków.")
+    if len(text) > SIGNATURE_TEXT_MAX_CHARS:
+        raise ValueError(
+            f"Treść podpisu przekracza limit {SIGNATURE_TEXT_MAX_CHARS} znaków (otrzymano: {len(text)})."
+        )
+    return unicodedata.normalize("NFC", text)
+
+
+def _validate_signature_length(n_bits: int) -> int:
+    if isinstance(n_bits, bool) or not isinstance(n_bits, (int, np.integer)) or int(n_bits) not in SIGNATURE_LENGTHS:
+        allowed = ", ".join(str(length) for length in SIGNATURE_LENGTHS)
+        raise ValueError(f"Długość podpisu L musi należeć do {{{allowed}}}, otrzymano: {n_bits!r}.")
+    return int(n_bits)
+
+
+def _require_positive_int(value: int, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) < 1:
+        raise ValueError(f"Parametr {name} musi być dodatnią liczbą całkowitą, otrzymano: {value!r}.")
+    return int(value)
+
+
+def _require_nonempty_bits(bits: np.ndarray) -> np.ndarray:
+    flat = np.asarray(bits).ravel()
+    if flat.size == 0:
+        raise ValueError("Wektor bitów nie może być pusty.")
+    if not np.isin(flat, (0, 1)).all():
+        raise ValueError("Wektor bitów może zawierać wyłącznie wartości 0 i 1.")
+    return flat.astype(np.uint8)
 
 
 def _has_alpha(decoded: np.ndarray) -> bool:

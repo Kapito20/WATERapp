@@ -193,10 +193,10 @@ def render_help(tab: Tab) -> None:
 
 
 def main() -> None:
-    """Arkusz ról kafelków, wielkość czcionki, nawigacja, pasek sesji (znacznik po wykonaniu widoku), okna „Styl” i „Pomoc”."""
+    """Arkusz ról kafelków, wielkość czcionki i obrazów, nawigacja, pasek sesji (znacznik po wykonaniu widoku), okna „Styl” i „Pomoc”."""
     st.set_page_config(page_title="WATERapp", layout="wide", initial_sidebar_state="collapsed")
     st.html(THEME_STYLESHEET)
-    ui.apply_font_size()
+    ui.apply_style_settings()
     pages = {tab.title: st.Page(tab.page, title=tab.title, icon=tab.icon, default=index == 0) for index, tab in enumerate(TABS)}
     current_page = st.navigation(list(pages.values()), position="top")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)

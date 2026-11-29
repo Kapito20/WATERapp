@@ -6,7 +6,7 @@ Plik własny jest przetwarzany jako funkcja bez zmiany sesji; ostatni wynik funk
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -160,12 +160,12 @@ def _render_session_results() -> None:
         )
         return
     ui.session_caption(manifest)
-    rows = _filtered_rows(manifest, results)
+    image_name, rows = _filtered_rows(manifest, results)
     if not rows:
-        st.info("Brak kombinacji wybranego algorytmu i ataku dla tego obrazu.")
-    with ui.input_errors():
-        for row in ui.paginated(rows, RESULT_PAGE_KEY, "Kombinacje"):
-            _render_result_tile(manifest, row)
+        st.info("Brak kombinacji wybranego obrazu, algorytmu i ataku.")
+    with ui.input_errors(), ui.paginated(rows, RESULT_PAGE_KEY, "Kombinacje") as shown:
+        for row in shown:
+            _render_result_tile(manifest, row, ui.image_chips(manifest, image_name, row["image"]))
     ui.lazy_expander("Tabela wyników (results.csv)", RESULTS_TABLE_KEY, partial(ui.results_table, results))
     ui.stage_links(
         [
@@ -178,11 +178,11 @@ def _render_session_results() -> None:
     )
 
 
-def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[dict[str, Any]]:
-    """Wiersze ``results.csv`` obrazu do podglądu po filtrach „Algorytm do podglądu” i „Atak do podglądu”."""
+def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> tuple[str, list[dict[str, Any]]]:
+    """Wybór „Obraz do podglądu” i wiersze ``results.csv`` po filtrach obrazu, algorytmu i ataku."""
     with st.container(horizontal=True):
-        image_name = ui.preview_image_name(manifest, key=FILTER_IMAGE_KEY)
-        image_rows = results[results["image"] == image_name]
+        image_name = ui.image_choice(manifest, FILTER_IMAGE_KEY)
+        image_rows = results[ui.all_or_one_mask(results["image"], image_name)]
         plugin_key = ui.all_or_one_choice(
             "Algorytm do podglądu", FILTER_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
         )
@@ -193,10 +193,10 @@ def _filtered_rows(manifest: Mapping[str, Any], results: pd.DataFrame) -> list[d
             ui.attack_option_label,
         )
     mask = ui.all_or_one_mask(image_rows["plugin"], plugin_key) & ui.all_or_one_mask(image_rows["attack"], attack_key)
-    return image_rows[mask].to_dict(orient="records")
+    return image_name, image_rows[mask].to_dict(orient="records")
 
 
-def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any]) -> None:
+def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any], image_badges: Sequence[ui.Badge]) -> None:
     verified = ui.row_attacked_file(row)
     extracted = ui.extracted_file(row)
     verified_role = ui.ROLE_EMBEDDED if row["attack"] == metrics.NO_ATTACK else ui.ROLE_ATTACKED
@@ -208,7 +208,9 @@ def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any]) -> 
     passed = ui.yes_no(row[ui.PASSED_COLUMN])
     identifier = f"extraction-{extracted.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        ui.badge_row([*ui.plugin_badges(row["plugin"], plugin_params), ui.attack_chip(ui.row_cascade(row))])
+        ui.badge_row(
+            [*image_badges, *ui.plugin_badges(row["plugin"], plugin_params), ui.attack_chip(ui.row_cascade(row))]
+        )
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, verified_role, verified),

@@ -21,6 +21,9 @@ Składnia opcji:
     ``fpr_results.csv``), a ``benchmark <folder> … --fpr`` wykonuje go na nośnikach benchmarku
     (zestawienie ``TPR@FPR``). ``report --session <sesja 1> --compare <sesja 2>`` zestawia wyniki
     dwóch sesji o tym samym zbiorze obrazów (np. Profil A vs B) bez uruchamiania silnika.
+    ``--payload signature --text "<tekst>" [--signature-bits 64]`` w ``embed``, ``run``, ``benchmark``
+    i ``fpr`` osadza skrót SHA3 tekstu z głosowaniem większościowym (``signature_results.csv``),
+    a ``extract --file … --text "<tekst>"`` weryfikuje podpis w pliku własnym.
 """
 
 import codecs
@@ -76,7 +79,10 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
 )
 
 ProfileName = StrEnum("ProfileName", {name: name for name in sorted(payload_mgr.PROFILES)})
-PayloadMode = StrEnum("PayloadMode", {mode: mode for mode in (engine.PAYLOAD_LOGO, engine.PAYLOAD_RANDOM)})
+PayloadMode = StrEnum("PayloadMode", {mode: mode for mode in engine.PAYLOAD_MODES})
+PresetPayloadMode = StrEnum("PresetPayloadMode", {mode: mode for mode in storage_mgr.PRESET_PAYLOAD_MODES})
+SignatureLength = StrEnum("SignatureLength", {f"L{length}": str(length) for length in payload_mgr.SIGNATURE_LENGTHS})
+DEFAULT_SIGNATURE_LENGTH = SignatureLength(str(payload_mgr.DEFAULT_SIGNATURE_BITS))
 PresetPlan = StrEnum("PresetPlan", {plan: plan for plan in storage_mgr.PRESET_PLANS})
 DEFAULT_PROFILE = ProfileName(engine.DEFAULT_PROFILE)
 
@@ -91,7 +97,17 @@ ATTACK_HELP = (
     f"Ataki: {', '.join(attack_mgr.attack_names())}."
 )
 PROFILE_HELP = "Profil ładunku: A = 1024 bity (logo 32x32), B = 4096 bitów (logo 64x64)."
-PAYLOAD_HELP = "Źródło ładunku: logo (plik --logo) albo random (ziarno --seed)."
+PAYLOAD_HELP = (
+    "Źródło ładunku: logo (plik --logo), random (ziarno --seed) albo signature "
+    "(skrót SHA3 tekstu --text powtórzony na nośniku profilu i dekodowany głosowaniem większościowym)."
+)
+PRESET_PAYLOAD_HELP = "Źródło ładunku: logo (plik --logo) albo random (ziarno --seed)."
+TEXT_HELP = (
+    f"Treść podpisu trybu signature (niepusta, do {payload_mgr.SIGNATURE_TEXT_MAX_CHARS} znaków; "
+    "normalizacja Unicode NFC przed SHA3-256)."
+)
+SIGNATURE_BITS_HELP = "Długość podpisu L w bitach (pierwsze L bitów SHA3-256); liczba kopii r = długość profilu / L."
+FILE_TEXT_HELP = "Tekst deklarowany dla --file: weryfikacja podpisu głosowaniem większościowym (wyklucza --logo)."
 LOGO_HELP = "Plik logo dla trybu logo (domyślnie src/logo.png)."
 SEED_HELP = "Ziarno trybu random."
 OUTPUT_HELP = "Folder wyjściowy wyniku dla --file (spoza workspace/current/)."
@@ -183,8 +199,13 @@ def embed_command(
     payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_LOGO),
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+    text: Annotated[str | None, typer.Option("--text", help=TEXT_HELP)] = None,
+    signature_bits: Annotated[
+        SignatureLength, typer.Option("--signature-bits", help=SIGNATURE_BITS_HELP)
+    ] = DEFAULT_SIGNATURE_LENGTH,
 ) -> None:
     """Etap embed: nowa analiza w workspace/current/ (0_cover/, 1_embedded/, manifest.json)."""
+    _require_signature_text(payload, text)
     with _user_errors(), _progress_bar("embed") as on_progress:
         report = engine.embed(
             source,
@@ -194,6 +215,8 @@ def embed_command(
             logo=logo,
             seed=seed,
             on_progress=on_progress,
+            text=text,
+            signature_bits=int(signature_bits.value),
         )
     _print_stage_outputs(report)
     _finish(report.errors)
@@ -235,26 +258,45 @@ def extract_command(
     logo: Annotated[Path | None, typer.Option("--logo", help="Logo wzorcowe dla --file (opcjonalne; tylko BER i NCC).")] = None,
     cover: Annotated[Path | None, typer.Option("--cover", help="Oryginalny nośnik dla wtyczki nieślepej (--file).")] = None,
     output: Annotated[Path | None, typer.Option("--output", "-o", help=OUTPUT_HELP)] = None,
+    text: Annotated[str | None, typer.Option("--text", help=FILE_TEXT_HELP)] = None,
+    signature_bits: Annotated[
+        SignatureLength, typer.Option("--signature-bits", help=SIGNATURE_BITS_HELP)
+    ] = DEFAULT_SIGNATURE_LENGTH,
 ) -> None:
     """Etap extract z oceną: 1_embedded/ (none) i 2_attacked/ → 3_extracted/ i results.csv.
 
     Z opcją --file: odczyt znaku z pliku własnego jako funkcja – odzyskany znak w folderze
     --output, BER i NCC tylko z --logo, bez results.csv i bez zmiany workspace/current/.
+    Z --text odczyt pliku jest weryfikacją podpisu (skrót oczekiwany i odczytany, HD/L, τ_L, werdykt).
     """
     if file is None:
-        if any(option is not None for option in (plugin, logo, cover, output)):
-            raise typer.BadParameter("Opcje --plugin, --logo, --cover i --output dotyczą wyłącznie ekstrakcji z --file.")
+        if any(option is not None for option in (plugin, logo, cover, output, text)):
+            raise typer.BadParameter(
+                "Opcje --plugin, --logo, --cover, --output i --text dotyczą wyłącznie ekstrakcji z --file."
+            )
         with _user_errors(), _pipeline_progress("extract") as (on_progress, on_evaluate_progress):
             report = engine.extract(on_progress=on_progress, on_evaluate_progress=on_evaluate_progress)
         _print_results(report.results)
         _print_results_location()
+        _print_signature_location(report.signature_results)
         _finish(report.errors)
         return
 
     if plugin is None or output is None:
         raise typer.BadParameter("Ekstrakcja z --file wymaga opcji --plugin i --output.")
+    if logo is not None and text is not None:
+        raise typer.BadParameter("Opcje --logo i --text wykluczają się: podaj logo wzorcowe albo tekst podpisu.")
     with _user_errors():
-        extraction = engine.extract_file(file, engine.parse_plugin_spec(plugin), profile.value, logo, cover, output)
+        extraction = engine.extract_file(
+            file,
+            engine.parse_plugin_spec(plugin),
+            profile.value,
+            logo,
+            cover,
+            output,
+            text=text,
+            signature_bits=int(signature_bits.value),
+        )
     _print_file_extraction(file, extraction)
 
 
@@ -267,8 +309,13 @@ def run_command(
     payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_LOGO),
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+    text: Annotated[str | None, typer.Option("--text", help=TEXT_HELP)] = None,
+    signature_bits: Annotated[
+        SignatureLength, typer.Option("--signature-bits", help=SIGNATURE_BITS_HELP)
+    ] = DEFAULT_SIGNATURE_LENGTH,
 ) -> None:
     """Analiza pojedyncza: embed → attack → extract (z oceną) dla jednego obrazu."""
+    _require_signature_text(payload, text)
     with _user_errors(), console.status("Potok embed → attack → extract → obliczanie metryk…"):
         report = engine.run(
             image,
@@ -278,9 +325,12 @@ def run_command(
             payload_mode=payload.value,
             logo=logo,
             seed=seed,
+            text=text,
+            signature_bits=int(signature_bits.value),
         )
     _print_results(report.results)
     _print_results_location()
+    _print_signature_location(report.signature_results)
     _finish(report.errors)
 
 
@@ -294,8 +344,13 @@ def benchmark_command(
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
     fpr: Annotated[bool, typer.Option("--fpr", help=FPR_OPTION_HELP)] = False,
+    text: Annotated[str | None, typer.Option("--text", help=TEXT_HELP)] = None,
+    signature_bits: Annotated[
+        SignatureLength, typer.Option("--signature-bits", help=SIGNATURE_BITS_HELP)
+    ] = DEFAULT_SIGNATURE_LENGTH,
 ) -> None:
     """Analiza statystyczna: folder obrazów × wtyczki × ataki, z raportem zbiorczym (z --fpr także plan FPR)."""
+    _require_signature_text(payload, text)
     with _user_errors(), _pipeline_progress("benchmark") as (on_progress, on_evaluate_progress):
         report = engine.benchmark(
             folder,
@@ -308,6 +363,8 @@ def benchmark_command(
             on_progress=on_progress,
             fpr=fpr,
             on_evaluate_progress=on_evaluate_progress,
+            text=text,
+            signature_bits=int(signature_bits.value),
         )
     if not report.results.empty:
         _print_summary(metrics.summarize_results(report.results), "Raport zbiorczy (benchmark)")
@@ -315,6 +372,7 @@ def benchmark_command(
     if report.fpr_results is not None:
         _print_fpr_tables(report.fpr_results, report.results, "Plan FPR (benchmark --fpr)")
         _print_fpr_location()
+    _print_signature_location(report.signature_results)
     _finish(report.errors)
 
 
@@ -326,8 +384,13 @@ def fpr_command(
     payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_RANDOM),
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
+    text: Annotated[str | None, typer.Option("--text", help=TEXT_HELP)] = None,
+    signature_bits: Annotated[
+        SignatureLength, typer.Option("--signature-bits", help=SIGNATURE_BITS_HELP)
+    ] = DEFAULT_SIGNATURE_LENGTH,
 ) -> None:
     """Plan analizy FPR: odczyt ładunku z nieznakowanych obrazów folderu (nowa analiza, fpr_results.csv)."""
+    _require_signature_text(payload, text)
     with _user_errors(), _progress_bar("fpr") as on_progress:
         report = engine.evaluate_fpr(
             folder,
@@ -337,10 +400,13 @@ def fpr_command(
             logo=logo,
             seed=seed,
             on_progress=on_progress,
+            text=text,
+            signature_bits=int(signature_bits.value),
         )
     if report.fpr_results is not None:
         _print_fpr_tables(report.fpr_results, None, "Plan FPR")
     _print_fpr_location()
+    _print_signature_location(report.signature_results)
     _finish(report.errors)
 
 
@@ -370,8 +436,14 @@ def report_command(
         if compare_dir is None and (storage_mgr.results_path(session_dir).is_file() or not has_fpr):
             results = storage_mgr.read_results(session_dir)
         fpr_results = storage_mgr.read_fpr_results(session_dir) if (compare_dir is None and has_fpr) else None
+        manifest = storage_mgr.read_manifest(session_dir) if storage_mgr.manifest_path(session_dir).is_file() else None
+        signature_results = storage_mgr.read_signature_results(session_dir) if compare_dir is None else None
+    if manifest is not None and compare is None:
+        console.print(f"Sesja {slot} · ładunek {_payload_label(manifest)}", highlight=False)
     if results is not None and compare is None:
         _print_summary(metrics.summarize_results(results), f"Raport zbiorczy: {slot}")
+    if signature_results is not None and not signature_results.empty:
+        _print_signature_summary(signature_results, f"Weryfikacja podpisu: {slot}")
     if fpr_results is not None and compare is None:
         _print_fpr_tables(fpr_results, results, f"Plan FPR: {slot}")
     if pdf is None:
@@ -453,6 +525,9 @@ def session_status() -> None:
     for stage, count in status["stages"].items():
         stages.add_row(stage, str(count))
     stages.add_row(storage_mgr.RESULTS_NAME, f"{status['result_rows']} wierszy")
+    signature_results = storage_mgr.read_signature_results(storage_mgr.current_dir())
+    if not signature_results.empty:
+        stages.add_row(storage_mgr.SIGNATURE_RESULTS_NAME, f"{len(signature_results)} wierszy")
     console.print(stages)
     _print_slots(slots)
 
@@ -567,7 +642,9 @@ def preset_save(
     plugins: Annotated[list[str], typer.Option("--plugin", "-p", help=PLUGIN_HELP)],
     attacks: Annotated[list[str] | None, typer.Option("--attack", "-a", help=ATTACK_HELP)] = None,
     profile: Annotated[ProfileName, typer.Option("--profile", help=PROFILE_HELP)] = DEFAULT_PROFILE,
-    payload: Annotated[PayloadMode, typer.Option("--payload", help=PAYLOAD_HELP)] = PayloadMode(engine.PAYLOAD_RANDOM),
+    payload: Annotated[
+        PresetPayloadMode, typer.Option("--payload", help=PRESET_PAYLOAD_HELP)
+    ] = PresetPayloadMode(engine.PAYLOAD_RANDOM),
     logo: Annotated[Path | None, typer.Option("--logo", help=LOGO_HELP)] = None,
     seed: Annotated[int, typer.Option("--seed", help=SEED_HELP)] = payload_mgr.DEFAULT_RANDOM_SEED,
     description: Annotated[str, typer.Option("--description", "-d", help="Krótki opis założeń presetu.")] = "",
@@ -813,7 +890,8 @@ def _print_comparison(first_slot: str, second_slot: str) -> None:
         manifests = (storage_mgr.read_manifest(first_dir), storage_mgr.read_manifest(second_dir))
     for number, (slot, manifest) in enumerate(zip((first_slot, second_slot), manifests, strict=True), start=1):
         console.print(
-            f"Sesja {number}: {slot} · profil {manifest['profile']} · ładunek {report_mgr.payload_text(manifest['payload'])} · "
+            f"Sesja {number}: {slot} · profil {manifest['profile']} · "
+            f"ładunek {report_mgr.payload_text(manifest['payload'], manifest['profile'])} · "
             f"obrazy: {len(manifest['images'])}",
             highlight=False,
         )
@@ -866,8 +944,51 @@ def _print_file_extraction(file: Path, extraction: engine.FileExtraction) -> Non
     table.add_row("extract_time_s", _format_cell("extract_time_s", extraction.extract_time_s))
     table.add_row("zapisano", str(extraction.output) if extraction.output is not None else MISSING_VALUE)
     console.print(table)
-    if extraction.ber is None:
-        console.print("BER i NCC puste: nie podano logo wzorcowego (--logo).")
+    if extraction.signature is not None:
+        _print_signature_check(extraction.signature)
+    elif extraction.ber is None:
+        console.print("BER i NCC puste: nie podano logo wzorcowego (--logo) ani tekstu podpisu (--text).")
+
+
+def _print_signature_check(check: engine.SignatureCheck) -> None:
+    """Weryfikacja podpisu pliku własnego: skróty, ``HD/L``, ``τ_L``, werdykt i odczyt dokładny."""
+    table = Table(title=f"Weryfikacja podpisu SHA3-256 (L = {check.signature_bits}, r = {check.copies})")
+    table.add_column("pole")
+    table.add_column("wartość", justify="right")
+    table.add_row("skrót oczekiwany", check.expected_digest)
+    table.add_row("skrót odczytany", check.decoded_digest)
+    table.add_row("HD/L", f"{check.hamming}/{check.signature_bits}")
+    table.add_row("τ_L", str(check.tau_bits))
+    table.add_row("remisy", str(check.ties))
+    table.add_row("podpis potwierdzony", _yes_no(check.verified))
+    table.add_row("odczyt dokładny", _yes_no(check.exact))
+    console.print(table)
+
+
+def _print_signature_summary(signature_results: pd.DataFrame, title: str) -> None:
+    """Tabela ``report_mgr.signature_summary``: udziały podpisów potwierdzonych i dokładnych z 95% CI Wilsona, średnie."""
+    text = report_mgr.format_signature_summary(report_mgr.signature_summary(signature_results))
+    _print_text_table(text, f"{title} – udziały k/n z {metrics.CONFIDENCE_LEVEL:.0%} CI Wilsona, średnie ± odchylenie")
+    console.print(report_mgr.SIGNATURE_LEGEND, highlight=False)
+
+
+def _require_signature_text(payload: StrEnum, text: str | None) -> None:
+    if payload.value == engine.PAYLOAD_SIGNATURE and text is None:
+        raise typer.BadParameter("Tryb --payload signature wymaga opcji --text z treścią podpisu.")
+    if payload.value != engine.PAYLOAD_SIGNATURE and text is not None:
+        raise typer.BadParameter("Opcja --text dotyczy wyłącznie trybu --payload signature.")
+
+
+def _payload_label(manifest: dict[str, Any]) -> str:
+    return engine.PayloadSpec(**manifest.get("payload", {"mode": engine.PAYLOAD_LOGO})).label
+
+
+def _print_signature_location(signature_results: pd.DataFrame | None) -> None:
+    if signature_results is None:
+        return
+    path = storage_mgr.signature_results_path(storage_mgr.current_dir())
+    verified = int(signature_results["verified"].sum()) if not signature_results.empty else 0
+    console.print(f"Wyniki podpisu: {path} (wiersze: {len(signature_results)}, podpisy potwierdzone: {verified})")
 
 
 def _print_file_outputs(outputs: Sequence[Path]) -> None:
@@ -908,6 +1029,7 @@ def _print_manifest(manifest: dict[str, Any]) -> None:
     table.add_row("mode", str(manifest.get("mode", "")))
     table.add_row("profile", str(manifest.get("profile", "")))
     table.add_row("payload", engine.format_spec_params(manifest.get("payload", {})))
+    table.add_row("payload_label", _payload_label(manifest))
     table.add_row("images", "\n".join(manifest.get("images", [])))
     table.add_row(
         "plugins",
