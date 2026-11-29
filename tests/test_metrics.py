@@ -148,9 +148,44 @@ def test_bit_metrics_reject_invalid_vectors(metric) -> None:
 
 
 def test_thresholds_pass_exactly_at_boundaries() -> None:
-    result = metrics.evaluate_thresholds(38.0, 0.95, 0.15, 0.85, attack="jpeg", baseline_passed=True)
+    result = metrics.evaluate_thresholds(
+        metrics.PSNR_MIN_DB,
+        metrics.SSIM_MIN,
+        metrics.BER_MAX_ATTACKED,
+        metrics.NCC_MIN,
+        attack="jpeg",
+        baseline_passed=True,
+    )
 
     assert result.passed
+
+
+def test_ncc_threshold_matches_attacked_ber_threshold() -> None:
+    assert metrics.NCC_MIN == pytest.approx(1.0 - 2.0 * metrics.BER_MAX_ATTACKED)
+    assert metrics.NCC_MIN == pytest.approx(0.70)
+
+
+def test_balanced_read_at_ber_threshold_meets_ncc_threshold() -> None:
+    bit_count, flips_per_value = 1000, 75
+    reference = np.repeat(np.array([0, 1], dtype=np.uint8), bit_count // 2)
+    extracted = reference.copy()
+    extracted[:flips_per_value] = 1
+    extracted[-flips_per_value:] = 0
+    ber_value = metrics.ber(reference, extracted)
+    ncc_value = metrics.ncc(reference, extracted)
+
+    assert ber_value == pytest.approx(metrics.BER_MAX_ATTACKED)
+    assert ncc_value == pytest.approx(metrics.NCC_MIN)
+    assert metrics.evaluate_thresholds(40.0, 0.99, ber_value, ncc_value + 1e-12, attack="jpeg", baseline_passed=True).passed
+
+
+def test_ncc_just_below_threshold_fails() -> None:
+    result = metrics.evaluate_thresholds(
+        40.0, 0.99, 0.0, metrics.NCC_MIN - 1e-9, attack="jpeg", baseline_passed=True
+    )
+
+    assert not result.ncc_ok
+    assert not result.passed
 
 
 @pytest.mark.parametrize(
@@ -159,7 +194,7 @@ def test_thresholds_pass_exactly_at_boundaries() -> None:
         (37.99, 0.99, 0.0, 1.0, "psnr_ok"),
         (40.0, 0.949, 0.0, 1.0, "ssim_ok"),
         (40.0, 0.99, 0.151, 1.0, "ber_ok"),
-        (40.0, 0.99, 0.0, 0.849, "ncc_ok"),
+        (40.0, 0.99, 0.0, 0.699, "ncc_ok"),
     ],
 )
 def test_thresholds_fail_on_single_violation(

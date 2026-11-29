@@ -40,10 +40,11 @@ Numery odpowiadają kolejności realizacji (przenumerowanie 2026-11-28). `logs/d
 | E.4 | 16.1 | wydania aplikacji | `audyt_poprawki.md` §16 |
 | D1.1–D1.5 | 17.1–17.5 | podpis tekstowy (dodatek D1) | `audyt_poprawki.md` §17 |
 | 13.3 (przebieg 2) | 18.1 | końcowa regresja GUI ↔ CLI | `poprawki_gui.md` §18 |
+| – (audyt 2026-11-29) | 19.0a, 19.0b, 19.0c | poprawki poaudytowe protokołu | `audyt_poprawki.md` §19.0 |
 | E.3, E.1, E.2 | 19.1, 19.2, 19.3 | benchmark, `README.md`, dokumentacja | `audyt_poprawki.md` §19 |
 | 14.1, 14.2 | 20.1, 20.2 | audyt końcowy | `audyt_poprawki.md` §20 |
 
-Do wykonania, w kolejności: `8.9` (przegląd celu 8, otwarty) oraz `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 18.1 → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`.
+Do wykonania, w kolejności: `8.9` (przegląd celu 8, otwarty) oraz `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 18.1 → 19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`.
 
 **Reguły pracy:**
 1. Wykonywane jest jedno zadanie na raz, w kolejności numerów. Po weryfikacji agent zatrzymuje się i czeka na potwierdzenie.
@@ -190,7 +191,12 @@ cel17 (dodatek D1 – wykonać po celu 14, przed `18.1`; szczegóły: `audyt_pop
 cel18 (końcowa regresja – wykonać po celu 17; szczegóły: `poprawki_gui.md` §18)
 18.1. Drugi przebieg weryfikacji regresyjnej i równoważności GUI ↔ CLI.
 
-cel19 (finalizacja, dokumentacja i pełny benchmark na 100 obrazach – kolejność: `19.1 → 19.2 → 19.3`, przebudowa wydań `16.1`, następnie cel 20; szczegóły: `audyt_poprawki.md` §19)
+cel19 (finalizacja, dokumentacja i pełny benchmark na 100 obrazach – kolejność: `19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3`, przebudowa wydań `16.1`, następnie cel 20; szczegóły: `audyt_poprawki.md` §19)
+19.0. Poprawki poaudytowe protokołu (audyt backendu 2026-11-29; zmieniają liczby benchmarku, więc poprzedzają `19.1`).
+ a) Scalanie luminancji addytywne z korektą gamy: `RGB + δY` (odwrotna macierz BT.601) z rzutowaniem pikseli poza gamą (`audyt_poprawki.md` §19.0 – etap `19.0a`). [wykonane]
+ b) Spójny próg `NCC_MIN = 1 − 2·BER_MAX_ATTACKED = 0,70` (Kundur i Hatzinakos 1998) i opis różnicy SSIM względem Wanga i in. 2004 (`audyt_poprawki.md` §19.0 – etap `19.0b`). [wykonane]
+ c) Górna granica Wilsona dla empirycznego FPR i notka o regule trzech (`audyt_poprawki.md` §19.0 – etap `19.0c`). [wykonane]
+ Wykonanie każdego podpunktu oznacz `[wykonane]` w `audyt_poprawki.md` oraz w `instrukcje.md`.
 19.1. Przeprowadzenie i zapis pełnego benchmarku statystycznego na 100 obrazach.
  Zaplanuj, przeprowadź i zapisz w `workspace/saved/` (format 18 kolumn + raporty PDF) pełny benchmark na deterministycznym zbiorze 100 obrazów (rozłącznym z treningiem D4) dla każdego z dostępnych trybów analizy: porównanie algorytmów klasycznych (Profil A i B), wpływ parametru ataku, kompromis parametru siły algorytmu, osobny benchmark `HiDDeN` oraz analiza FPR na obrazach nieznakowanych. Szczegóły i weryfikacja: `audyt_poprawki.md` §19.1. Oznacz `[wykonane]` w obu plikach.
 19.2. Aktualizacja `README.md`.

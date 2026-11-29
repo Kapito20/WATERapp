@@ -8,7 +8,7 @@ Szczegółowy harmonogram celów **9, 11, 13, 14, 16, 17, 19 i 20** z `instrukcj
 3. **Podwójne oznaczanie wykonania:** po zaliczeniu etapu agent oznacza go `[wykonane]` w tym pliku (`audyt_poprawki.md`), a po zamknięciu odpowiadającego punktu głównego (lub podpunktu) – także `[wykonane]` w `instrukcje.md` (oraz w `CLAUDE.md` §5 po zamknięciu całego celu).
 4. Po każdym etapie agent dopisuje wpis w `logs/dev_journal.md` w formacie z `CLAUDE.md` §4 (w tym wszystkie decyzje, odrzucone warianty i kalibracje).
 5. Sekcje `plik.md §n` czytaj narzędziem `python agents/tool/doc_section.py`, wtyczki sprawdzaj zbiorczo przez `python agents/tool/check_plugins.py --calibration`, a spójność dokumentacji przez `python agents/tool/check_docs.py`.
-6. **Kolejność wykonawcza** odpowiada numeracji (tabela dawny → nowy numer: `instrukcje.md`, sekcja „Numeracja”). Etapy wykonane: `9.1`–`16.1` z wyjątkiem przeglądu `8.9`. Pozostają: `8.9` (przegląd celu 8, otwarty) oraz `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 18.1 → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`. Dodatek D1 (cel 17, zlecony 2026-11-28) poprzedza `18.1`, aby regresja GUI ↔ CLI objęła tryb `signature`; benchmark `19.1` dostarcza liczb do `19.3`, a na końcu następuje audyt (cel 20).
+6. **Kolejność wykonawcza** odpowiada numeracji (tabela dawny → nowy numer: `instrukcje.md`, sekcja „Numeracja”). Etapy wykonane: `9.1`–`16.1` z wyjątkiem przeglądu `8.9`. Pozostają: `8.9` (przegląd celu 8, otwarty) oraz `17.1 → 17.2 → 17.3 → 17.4 → 17.5 → 18.1 → 19.0a → 19.0b → 19.0c → 19.1 → 19.2 → 19.3 → przebudowa wydań (16.1) → 20.1 → 20.2`. Dodatek D1 (cel 17, zlecony 2026-11-28) poprzedza `18.1`, aby regresja GUI ↔ CLI objęła tryb `signature`; poprawki poaudytowe `19.0a–19.0c` (zlecone 2026-11-29) zmieniają liczby benchmarku, więc poprzedzają `19.1`; benchmark `19.1` dostarcza liczb do `19.3`, a na końcu następuje audyt (cel 20).
 
 ---
 
@@ -320,7 +320,28 @@ Weryfikacja: sesje zapisane z raportami PDF (kod 0); wpis z wynikami i wnioskami
 
 ### 19. Finalizacja, dokumentacja i pełny benchmark statystyczny
 
-> **Uwaga kolejnościowa:** najpierw wykonaj **`19.1`** (pełny benchmark na 100 obrazach), następnie **`19.2`** (`README.md`) i **`19.3`** (`docs/dokumentacja.md`), tak aby dokumentacja końcowa opierała się na rzeczywistych, zapisanych wynikach ze 100 obrazów.
+> **Uwaga kolejnościowa:** najpierw wykonaj poprawki poaudytowe **`19.0a → 19.0b → 19.0c`** (zmieniają protokół i progi, więc muszą poprzedzić benchmark), potem **`19.1`** (pełny benchmark na 100 obrazach), następnie **`19.2`** (`README.md`) i **`19.3`** (`docs/dokumentacja.md`), tak aby dokumentacja końcowa opierała się na rzeczywistych, zapisanych wynikach ze 100 obrazów.
+
+#### 19.0. Poprawki poaudytowe protokołu (audyt backendu 2026-11-29, decyzja użytkownika)
+Źródło: wpis audytu w `logs/dev_journal.md` (2026-11-29). Każdy etap kończy się `pytest tests/`, `python agents/tool/check_plugins.py --calibration`, `python agents/tool/check_docs.py` i `pre-commit run --all-files`. Zapisane sesje `workspace/saved/*` powstały w poprzednim protokole – decyzja o ich ponowieniu lub archiwizacji zapada przy `19.1`.
+
+19.0a. Scalanie luminancji addytywne z korektą gamy (pomost YCbCr).
+* Problem: scalenie `Y'` z oryginalnymi `Cb`, `Cr` przez `cv2.COLOR_YCrCb2RGB` ponownie kwantuje chrominancję (samo przejście RGB → YCbCr → RGB: PSNR 52,1–52,9 dB, 33–40% próbek RGB zmienionych) i obcina piksele poza gamą RGB (98–100% zmienionych próbek Y; BER bez ataku LSB 0,0234 na `4.2.07_peppers`).
+* Rozwiązanie: odwrotna macierz BT.601 ma przy `Y` współczynnik 1 dla R, G i B, więc scalenie to `RGB + δY` (`δY = Y' − Y`, jak w `core/dl_attacks.perturb_luminance`); w pikselach poza gamą niedobór `Y` przenoszony na kanały nienasycone (rzutowanie POCS, Youla i Webb 1982; problem gamy przy zmianie luminancji: Naik i Murthy 2003), a niezgodność po przebiegach – szarość `(Y', Y', Y')`.
+* Pliki: `core/image_mgr.py` (`replace_luminance` zastępuje `merge_luminance`), `core/engine.py` (`_embed_one`), `test.py`, `tests/test_core.py`, `tests/test_adversarial.py`, `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` §2, `agents/project_rules/03_TOOLS_AND_ENV.md` §3, docstringi z liczbami kalibracji w `plugins/classic/` (`lsb_plugin.py`, `dct_plugin.py`, `dwt_plugin.py`, `dwt_svd_plugin.py`).
+Weryfikacja: `Y` scalonego obrazu równe `Y'` w każdym pikselu (testy własności), w gamie wynik `= cover + δY`, „BER po RGB” = 0 dla wszystkich wtyczek w `check_plugins.py --calibration`, PSNR 40 ± 1 dB na `src/example.png` zachowany. [wykonane]
+
+19.0b. Spójny próg NCC i opis SSIM.
+* Problem: dla wycentrowanego NCC zachodzi `NCC ≈ 1 − 2·BER` (2380 wierszy z atakiem, mediana odchyłki 0,0007), więc `NCC ≥ 0,85` zaostrzał `BER ≤ 0,15` do ≈ 0,077.
+* Rozwiązanie: `NCC_MIN = 1 − 2·BER_MAX_ATTACKED = 0,70` (Kundur i Hatzinakos 1998, równ. 4: `ρ = 1 − 2·P_E` dla bitów ±1); w dokumentacji metryk zdanie o różnicy SSIM skimage (okno 7×7) i Wanga i in. 2004 (Gauss 11×11, σ = 1,5) bez zmiany kodu SSIM.
+* Pliki: `core/metrics.py`, `tests/test_metrics.py`, `agents/project_rules/03_TOOLS_AND_ENV.md` §3.1–§3.2.
+Weryfikacja: test graniczny na `metrics.NCC_MIN`; `evaluate()` na kopii izolowanej `saved/classic_A_compare` – liczba `passed` przed i po. [wykonane]
+
+19.0c. Niepewność empirycznego FPR.
+* Problem: przy `N_neg` obrazach nieznakowanych `FPR ≤ α = 0,1%` oznacza zero fałszywych alarmów; dla `N_neg = 100` górna granica 95% wynosi 3,7% (Wilson), więc empiryczny próg `τ*` nie potwierdza α.
+* Rozwiązanie: komórka `fpr` podsumowania z górną granicą przedziału Wilsona (1927, `metrics.wilson_interval`); notka o regule trzech (Hanley i Lippman-Hand 1983: `N_neg ≥ 3/α` ≈ 3000 dla α = 0,1%) i o `binomial_tau` jako progu odniesienia.
+* Pliki: `core/report_mgr.py` (`format_fpr_summary`, notki FPR), `tests/test_report.py`, `agents/project_rules/03_TOOLS_AND_ENV.md` §3.1.
+Weryfikacja: test formatu komórki dla `0/100` i `k/n`; strona PDF planu FPR zapisana do PNG i obejrzana. [wykonane]
 
 #### 19.1. Przeprowadzenie i zapis pełnego benchmarku statystycznego na 100 obrazach
 Przeczytaj `01_PROJECT_ASSUMPTIONS.md` §4.4–§4.5 i `02_ARCHITECTURE.md` §3.

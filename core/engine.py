@@ -46,7 +46,7 @@ from core.image_mgr import (
     IMAGE_EXTENSIONS,
     image_files,
     load_image,
-    merge_luminance,
+    replace_luminance,
     require_distinct_stems,
     save_png,
     split_luminance,
@@ -1464,7 +1464,7 @@ def _embed_one(
     marked = plugin.embed(plugin_input, payload_bits)
     seconds = time.perf_counter() - start
     _require_plugin_image(marked, plugin_input.shape, info)
-    return (marked if chroma is None else merge_luminance(marked, chroma)), seconds
+    return (marked if chroma is None else replace_luminance(cover_rgb, marked)), seconds
 
 
 def _extract_one(

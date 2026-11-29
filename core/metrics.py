@@ -29,7 +29,9 @@ PSNR_MIN_DB: float = 38.0
 SSIM_MIN: float = 0.95
 BER_MAX_ATTACKED: float = 0.15
 BER_MAX_UNATTACKED: float = 0.01
-NCC_MIN: float = 0.85
+# Dla bitów ±1 korelacja znormalizowana to ρ = 1 − 2·P_E (Kundur i Hatzinakos 1998, równ. 4),
+# a wycentrowane NCC na {0, 1} spełnia NCC ≈ 1 − 2·BER, więc próg NCC odpowiada progowi BER po ataku.
+NCC_MIN: float = 1.0 - 2.0 * BER_MAX_ATTACKED
 
 RANDOM_GUESS_BER: float = 0.5
 """BER odczytu losowego: ekstrakcja bez informacji o znaku myli średnio połowę bitów."""
@@ -178,7 +180,9 @@ def psnr(cover: np.ndarray, watermarked: np.ndarray) -> float:
 def ssim(cover: np.ndarray, watermarked: np.ndarray) -> float:
     """SSIM między nośnikiem a obrazem ze znakiem, liczony na RGB z uśrednieniem kanałów.
 
-    Ta sama funkcja daje ``attack_ssim`` dla pary obraz ze znakiem → obraz po ataku.
+    Ta sama funkcja daje ``attack_ssim`` dla pary obraz ze znakiem → obraz po ataku. Okno
+    jednorodne 7×7 ``skimage`` (domyślne) różni się od wariantu Wanga i in. (2004) z oknem
+    Gaussa 11×11, σ = 1,5, więc wartości nie są wprost porównywalne z tabelami literatury.
 
     Raises:
         TypeError: Obraz nie jest ``np.ndarray`` typu ``uint8``.

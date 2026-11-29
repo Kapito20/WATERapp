@@ -38,6 +38,12 @@ OPERATION_UPSCALE: str = "upscale"
 UPSCALE_INTERPOLATION: int = cv2.INTER_LINEAR
 THUMBNAIL_INTERPOLATION: int = cv2.INTER_AREA
 
+PIXEL_MAX: int = 255
+BT601_LUMA_WEIGHTS: tuple[float, float, float] = (0.299, 0.587, 0.114)
+"""Wagi R, G, B luminancji ``Y`` (BT.601, pełny zakres) – kierunek korekty gamy w ``replace_luminance``."""
+LUMINANCE_CORRECTION_PASSES: int = 4
+"""Przebiegi przenoszenia niedoboru ``Y`` na kanały nienasycone przed zastąpieniem piksela szarością ``(Y', Y', Y')``."""
+
 
 @dataclass(frozen=True)
 class CropRegion:
@@ -335,21 +341,36 @@ def split_luminance(cover_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.ascontiguousarray(ycrcb[..., 0]), np.ascontiguousarray(ycrcb[..., 1:])
 
 
-def merge_luminance(y_channel: np.ndarray, chroma: np.ndarray) -> np.ndarray:
-    """Scala kanał ``Y'`` z oryginalną chrominancją ``(Cr, Cb)`` w nośnik RGB ``uint8``.
+def replace_luminance(cover_rgb: np.ndarray, y_channel: np.ndarray) -> np.ndarray:
+    """Zastępuje kanał ``Y`` nośnika RGB kanałem ``Y'`` przez dodanie ``δY = Y' − Y`` do R, G i B.
+
+    Odwrotna transformacja BT.601 ma przy ``Y`` współczynnik 1 dla każdego kanału, więc ``RGB + δY``
+    scala ``Y'`` z chrominancją nośnika bez ponownej kwantyzacji ``Cb`` i ``Cr``: piksele z ``δY = 0``
+    pozostają bez zmian, a pozostałe piksele mieszczące się w gamie zachowują ``Cb`` i ``Cr`` dokładnie.
+    W pikselu, którego ``RGB + δY`` wychodzi poza ``[0, 255]``, niedobór ``Y`` po obcięciu przejmują
+    kanały, które mogą się jeszcze przesunąć (rzutowanie POCS, Youla i Webb 1982); gdy
+    ``LUMINANCE_CORRECTION_PASSES`` przebiegów nie wystarczy, piksel przyjmuje szarość ``(Y', Y', Y')``.
+    Wynik spełnia zawsze ``split_luminance(wynik)[0] == Y'``.
 
     Raises:
         TypeError: Wejście nie jest ``np.ndarray`` typu ``uint8``.
-        ValueError: Kształty nie odpowiadają ``(512, 512)`` i ``(512, 512, 2)``.
+        ValueError: Kształty nie odpowiadają ``(512, 512, 3)`` i ``(512, 512)``.
     """
+    _require_cover_rgb(cover_rgb)
     _require_uint8(y_channel)
-    _require_uint8(chroma)
     if y_channel.shape != COVER_SHAPE_Y:
         raise ValueError(f"Kanał Y musi mieć kształt {COVER_SHAPE_Y}, otrzymano: {y_channel.shape}.")
-    if chroma.shape != (*COVER_SHAPE_Y, 2):
-        raise ValueError(f"Chrominancja musi mieć kształt {(*COVER_SHAPE_Y, 2)}, otrzymano: {chroma.shape}.")
-    ycrcb = np.dstack((y_channel, chroma))
-    return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2RGB)
+    target = y_channel.astype(np.int16)
+    shift = target - split_luminance(cover_rgb)[0].astype(np.int16)
+    merged = np.clip(cover_rgb.astype(np.int16) + shift[..., np.newaxis], 0, PIXEL_MAX)
+    for _ in range(LUMINANCE_CORRECTION_PASSES):
+        deficit = target - _luminance(merged)
+        if not deficit.any():
+            break
+        merged = _spread_luminance_deficit(merged, deficit)
+    unresolved = target != _luminance(merged)
+    merged[unresolved] = target[unresolved][:, np.newaxis]
+    return merged.astype(np.uint8)
 
 
 def save_png(image: np.ndarray, path: str | Path) -> Path:
@@ -374,6 +395,26 @@ def save_png(image: np.ndarray, path: str | Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     buffer.tofile(target)
     return target
+
+
+def _luminance(rgb: np.ndarray) -> np.ndarray:
+    """Kanał ``Y`` obrazu RGB w ``int16`` tą samą konwersją co ``split_luminance``."""
+    return cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2YCrCb)[..., 0].astype(np.int16)
+
+
+def _spread_luminance_deficit(rgb: np.ndarray, deficit: np.ndarray) -> np.ndarray:
+    """Przenosi niedobór ``Y`` pikseli niezgodnych na kanały zdolne do przesunięcia w jego kierunku."""
+    rows, cols = np.nonzero(deficit)
+    pixels = rgb[rows, cols]
+    needed = deficit[rows, cols][:, np.newaxis]
+    movable = np.where(needed > 0, pixels < PIXEL_MAX, pixels > 0)
+    # Y jest liniowe w R, G, B, więc przesunięcie wolnych kanałów o d / Σ w_wolne zmienia Y o d; niedobór
+    # różny od zera oznacza, że nie wszystkie kanały leżą na granicy, więc suma wag wolnych kanałów jest dodatnia.
+    free_weight = (movable * np.asarray(BT601_LUMA_WEIGHTS)).sum(axis=1, keepdims=True)
+    step = np.rint(needed / np.maximum(free_weight, min(BT601_LUMA_WEIGHTS)))
+    corrected = rgb.copy()
+    corrected[rows, cols] = np.clip(pixels + np.where(movable, step, 0.0), 0, PIXEL_MAX).astype(np.int16)
+    return corrected
 
 
 def _is_unavailable_locally(path: Path, raw: np.ndarray) -> bool:

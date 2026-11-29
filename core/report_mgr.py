@@ -279,16 +279,27 @@ TPR_TEXT_COLUMNS: tuple[str, ...] = (
     metrics.TAU_AT_TARGET_COLUMN,
     metrics.TPR_AT_TARGET_COLUMN,
 )
+FPR_RULE_OF_THREE_COUNT: int = math.ceil(3.0 / metrics.FPR_TARGET)
+"""Reguła trzech (Hanley i Lippman-Hand 1983): przy 0 zdarzeniach na ``N`` próbach górna granica 95% ≈ ``3/N``,
+więc zerowy empiryczny FPR potwierdza ``α`` dopiero od ``N ≥ 3/α`` obrazów nieznakowanych."""
+FPR_UNCERTAINTY_NOTE: str = (
+    f"Zero alarmów potwierdza α dopiero przy N_neg ≥ 3/α = {FPR_RULE_OF_THREE_COUNT} (reguła trzech, Hanley i "
+    "Lippman-Hand 1983); przy mniejszej próbie tau_at_target jest progiem empirycznym, a odniesieniem – binomial_tau."
+)
 FPR_LEGEND: str = (
-    f"fpr – udział obrazów nieznakowanych z BER ≤ τ = {metrics.BER_MAX_ATTACKED}; tau_at_target – największy próg "
-    f"siatki z empirycznym FPR ≤ α = {metrics.FPR_TARGET:.1%}; binomial_fpr – teoretyczny FPR losowej ekstrakcji "
-    "K = capacity_bits bitów przy τ (Macq i in. 2004); binomial_tau – próg τ, przy którym ten FPR nie przekracza α. "
-    "Wtyczka nieślepa: obrazem referencyjnym jest sąsiedni nośnik (kolumna reference_image fpr_results.csv)."
+    f"fpr – udział obrazów nieznakowanych z BER ≤ τ = {metrics.BER_MAX_ATTACKED}, w nawiasie górna granica 95% "
+    f"Wilsona (1927); tau_at_target – największy próg siatki z empirycznym FPR ≤ α = {metrics.FPR_TARGET:.1%}; "
+    "binomial_fpr – teoretyczny FPR losowej ekstrakcji K = capacity_bits bitów przy τ (Macq i in. 2004); "
+    "binomial_tau – próg τ, przy którym ten FPR nie przekracza α. "
+    "Wtyczka nieślepa: referencją jest sąsiedni nośnik (reference_image). "
+    f"{FPR_UNCERTAINTY_NOTE}"
 )
 TPR_LEGEND: str = (
     f"tpr, fpr – udział obrazów ze znakiem (results.csv) i nieznakowanych (fpr_results.csv) z BER ≤ τ = "
     f"{metrics.BER_MAX_ATTACKED}; tau_at_target – największy próg siatki z FPR ≤ α = {metrics.FPR_TARGET:.1%} na obrazach "
-    "nieznakowanych wariantu; tpr_at_target – TPR@FPR przy tym progu (0, gdy żaden próg nie spełnia α)."
+    "nieznakowanych wariantu; tpr_at_target – TPR@FPR przy tym progu (0, gdy żaden próg nie spełnia α). "
+    f"Przy n_negative < 3/α = {FPR_RULE_OF_THREE_COUNT} próg tau_at_target nie potwierdza α (reguła trzech, "
+    "Hanley i Lippman-Hand 1983)."
 )
 
 SeriesKey = tuple[str, str]
@@ -537,14 +548,14 @@ FPR_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
         "params": 0.14,
         SUMMARY_COUNT_COLUMN: 0.03,
         "capacity_bits": 0.07,
-        metrics.FALSE_POSITIVES_COLUMN: 0.08,
-        metrics.FPR_COLUMN: 0.05,
+        metrics.FALSE_POSITIVES_COLUMN: 0.07,
+        metrics.FPR_COLUMN: 0.09,
         "ber": 0.1,
         BER_RANGE_COLUMN: 0.1,
         "ncc": 0.1,
-        metrics.TAU_AT_TARGET_COLUMN: 0.08,
-        BINOMIAL_FPR_COLUMN: 0.09,
-        metrics.BINOMIAL_TAU_COLUMN: 0.1,
+        metrics.TAU_AT_TARGET_COLUMN: 0.07,
+        BINOMIAL_FPR_COLUMN: 0.08,
+        metrics.BINOMIAL_TAU_COLUMN: 0.09,
     }
 )
 TPR_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
@@ -664,7 +675,9 @@ SIGNATURE_DIFF_MARK: str = "^"
 FPR_TEXT_LEFT_COLUMNS: frozenset[str] = frozenset({"plugin", "params", "attack", "attack_params"})
 FPR_JITTER_WIDTH: float = 0.25
 FPR_AXIS_MARGIN: float = 0.05
-TABLE_LEGEND_TOP: float = 0.05
+TABLE_LEGEND_BOTTOM: float = 0.012
+"""Dolna krawędź legendy strony tabeli: legenda rośnie w górę, a do 3 linii mieści się pod ramką tabeli (0,06)."""
+TABLE_LEGEND_WIDTH_CHARACTERS: int = 210
 
 REGISTRY_CACHE_SIZE: int = 8
 """Najwięcej rejestrów nazw wtyczek w pamięci (``workspace/`` aplikacji i katalogi izolowane testów)."""
@@ -1718,7 +1731,10 @@ def fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None = None, w
 
 
 def format_fpr_summary(summary: pd.DataFrame) -> pd.DataFrame:
-    """Podsumowanie planu FPR jako tekst (CLI, PDF i GUI): kolumny ``FPR_TEXT_COLUMNS``."""
+    """Podsumowanie planu FPR jako tekst (CLI, PDF i GUI): kolumny ``FPR_TEXT_COLUMNS``.
+
+    Komórka ``fpr`` podaje udział i górną granicę 95% przedziału Wilsona (``format_fpr_with_upper_bound``).
+    """
     ber_decimals = METRIC_DECIMALS["ber"]
     text = pd.DataFrame(
         {
@@ -1727,7 +1743,10 @@ def format_fpr_summary(summary: pd.DataFrame) -> pd.DataFrame:
             SUMMARY_COUNT_COLUMN: summary[SUMMARY_COUNT_COLUMN].astype(int).astype(str),
             "capacity_bits": summary["capacity_bits"].astype(int).astype(str),
             metrics.FALSE_POSITIVES_COLUMN: summary[metrics.FALSE_POSITIVES_COLUMN].astype(int).astype(str),
-            metrics.FPR_COLUMN: [format_number(value, RATE_DECIMALS) for value in summary[metrics.FPR_COLUMN]],
+            metrics.FPR_COLUMN: [
+                format_fpr_with_upper_bound(false_positives, count)
+                for false_positives, count in zip(summary[metrics.FALSE_POSITIVES_COLUMN], summary[SUMMARY_COUNT_COLUMN])
+            ],
             "ber": [format_mean_std("ber", mean, std) for mean, std in zip(summary["ber_mean"], summary["ber_std"])],
             BER_RANGE_COLUMN: [
                 f"{format_number(low, ber_decimals)} – {format_number(high, ber_decimals)}"
@@ -1743,6 +1762,12 @@ def format_fpr_summary(summary: pd.DataFrame) -> pd.DataFrame:
         columns=list(FPR_TEXT_COLUMNS),
     )
     return text.reset_index(drop=True)
+
+
+def format_fpr_with_upper_bound(false_positives: int, count: int) -> str:
+    """Empiryczny FPR ``k/n`` z górną granicą 95% przedziału Wilsona, np. ``0.000 (≤ 0.037)`` dla ``0/100``."""
+    _, upper = metrics.wilson_interval(int(false_positives), int(count))
+    return f"{format_number(int(false_positives) / int(count), RATE_DECIMALS)} (≤ {format_number(upper, RATE_DECIMALS)})"
 
 
 def format_tpr_summary(tpr: pd.DataFrame) -> pd.DataFrame:
@@ -2996,7 +3021,7 @@ def _table_page(
     figure = Figure(figsize=A4_LANDSCAPE)
     figure.text(0.03, 0.95, title, fontsize=12, weight="bold")
     if subtitle:
-        figure.text(0.03, TABLE_LEGEND_TOP, textwrap.fill(subtitle, 210), fontsize=6.5, va="top")
+        figure.text(0.03, TABLE_LEGEND_BOTTOM, textwrap.fill(subtitle, TABLE_LEGEND_WIDTH_CHARACTERS), fontsize=6.5, va="bottom")
     axis = figure.add_axes(SUMMARY_TABLE_BOX)
     axis.set_axis_off()
     axis.set_xlim(0, 1)

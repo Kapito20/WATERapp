@@ -56,21 +56,25 @@ def _oracle_info(key: str) -> engine.PluginInfo:
 
 @pytest.fixture(scope="module")
 def validation_covers() -> list[tuple[np.ndarray, np.ndarray]]:
-    """Kanał Y i chrominancja 20 obrazów walidacyjnych po regule 512x512 (jak ``engine.embed``)."""
+    """Kanał Y i nośnik RGB 20 obrazów walidacyjnych po regule 512x512 (jak ``engine.embed``)."""
     if not BOWS2_COVER_DIR.is_dir():
         pytest.skip(f"Brak zbioru walidacyjnego: {BOWS2_COVER_DIR}.")
     names = sorted(path.name for path in BOWS2_COVER_DIR.iterdir() if image_mgr.is_image_name(path.name))
     if len(names) <= VALIDATION_POSITIONS[-1]:
         pytest.skip(f"Zbiór {BOWS2_COVER_DIR} ma {len(names)} obrazów, potrzeba co najmniej {VALIDATION_POSITIONS[-1] + 1}.")
-    return [image_mgr.split_luminance(image_mgr.load_image(BOWS2_COVER_DIR / names[position])) for position in VALIDATION_POSITIONS]
+    return [_luminance_and_cover(image_mgr.load_image(BOWS2_COVER_DIR / names[position])) for position in VALIDATION_POSITIONS]
+
+
+def _luminance_and_cover(cover_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    return image_mgr.split_luminance(cover_rgb)[0], cover_rgb
 
 
 def _attacked_luminance(
     plugin: Any, cover: tuple[np.ndarray, np.ndarray], bits: np.ndarray, condition: tuple[str, dict[str, Any]] | None
 ) -> np.ndarray:
-    """Potok silnika: osadzanie w Y, scalenie z chrominancją, atak na RGB i ponowny pomost RGB → Y."""
-    luminance, chroma = cover
-    watermarked = image_mgr.merge_luminance(plugin.embed(luminance, bits), chroma)
+    """Potok silnika: osadzanie w Y, zastąpienie Y nośnika RGB, atak na RGB i ponowny pomost RGB → Y."""
+    luminance, cover_rgb = cover
+    watermarked = image_mgr.replace_luminance(cover_rgb, plugin.embed(luminance, bits))
     if condition is not None:
         name, params = condition
         watermarked = attack_mgr.apply_attack(watermarked, name, params)
@@ -170,7 +174,7 @@ def test_round_ste_quantizes_forward_and_passes_gradient_inside_range() -> None:
 def test_soft_bit_error_rate_gradient_is_finite_and_nonzero(plugin_key: str) -> None:
     info = _oracle_info(plugin_key)
     surrogate = surrogate_extractors.surrogate_for(info, PAYLOAD_LENGTH)
-    cover = image_mgr.split_luminance(image_mgr.load_image(PROJECT_ROOT / "src" / "example.png"))
+    cover = _luminance_and_cover(image_mgr.load_image(PROJECT_ROOT / "src" / "example.png"))
     bits = np.random.default_rng(0).integers(0, 2, PAYLOAD_LENGTH, dtype=np.uint8)
     plugin = surrogate.keyed_plugin(KEYS[0])
     watermarked = _attacked_luminance(plugin, cover, bits, CONDITIONS["gaussian_noise"])

@@ -55,10 +55,12 @@
 }
 
 /* Okna „Styl” i „Pomoc” przy prawej krawędzi paska nawigacji; z-index tuż nad nagłówkiem Streamlit (999990). */
-.st-key-header-tools {
+div.st-key-header-tools {
   position: fixed;
   top: 0;
   right: 1rem;
+  /* Domyślne 100% szerokości kontenera zasłoniłoby zakładki i przechwyciło ich kliknięcia. */
+  width: auto;
   z-index: 999991;
   height: 3.75rem;
   flex-wrap: nowrap;

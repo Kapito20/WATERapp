@@ -56,7 +56,8 @@ Odstępstwa od artykułu:
 - Remis w głosowaniu rozstrzyga ``np.random.default_rng(seed)`` (deterministycznie).
 - Brak kompensacji obcinania do [0, 255] i zaokrąglenia do uint8 (artykuł ich nie
   rozważa); błąd ±0,5 piksela jest pokrywany przez głosowanie większościowe (BER = 0 bez
-  ataku w trybie „all”).
+  ataku w trybie „all” dla profilu A; profil B ma 21 głosów na bit i na src/example.png
+  BER 0,0078 bez ataku – pozycje z małym Δ w gładkich obszarach).
 - Nośnikiem jest kanał Y z pomostu YCbCr o rozmiarze 512x512; artykuł używa obrazu
   szarego „barb”.
 """

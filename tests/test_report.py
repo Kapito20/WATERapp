@@ -7,6 +7,7 @@ import logging
 import math
 import re
 import shutil
+import textwrap
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -869,13 +870,41 @@ def test_format_fpr_and_tpr_summaries_as_text(results: pd.DataFrame) -> None:
     assert list(fpr_text.columns) == list(report_mgr.FPR_TEXT_COLUMNS)
     assert list(tpr_text.columns) == list(report_mgr.TPR_TEXT_COLUMNS)
     lsb = fpr_text[fpr_text["plugin"] == "lsb"].iloc[0]
-    assert lsb[metrics.FPR_COLUMN] == "0.000" and lsb[report_mgr.BER_RANGE_COLUMN] == "0.4600 – 0.5300"
+    zero_of_three_upper = metrics.wilson_interval(0, 3)[1]
+    assert lsb[metrics.FPR_COLUMN] == f"0.000 (≤ {zero_of_three_upper:.3f})"
+    assert lsb[report_mgr.BER_RANGE_COLUMN] == "0.4600 – 0.5300"
     assert lsb[report_mgr.BINOMIAL_FPR_COLUMN] == "8.1e-123"
     assert lsb[metrics.BINOMIAL_TAU_COLUMN] == f"{metrics.binomial_threshold(1024):.4f}"
     assert set(report_mgr.FPR_COLUMN_WIDTHS) == set(report_mgr.FPR_TEXT_COLUMNS)
     assert set(report_mgr.TPR_COLUMN_WIDTHS) == set(report_mgr.TPR_TEXT_COLUMNS)
     assert sum(report_mgr.FPR_COLUMN_WIDTHS.values()) == pytest.approx(1.0)
     assert sum(report_mgr.TPR_COLUMN_WIDTHS.values()) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("false_positives", "count", "expected"),
+    [(0, 100, "0.000 (≤ 0.037)"), (5, 100, "0.050 (≤ 0.112)"), (3, 3, "1.000 (≤ 1.000)"), (0, 3000, "0.000 (≤ 0.001)")],
+)
+def test_fpr_cell_shows_wilson_upper_bound(false_positives: int, count: int, expected: str) -> None:
+    upper = metrics.wilson_interval(false_positives, count)[1]
+
+    assert report_mgr.format_fpr_with_upper_bound(false_positives, count) == expected
+    assert expected.endswith(f"(≤ {upper:.3f})")
+
+
+def test_fpr_legends_state_rule_of_three() -> None:
+    assert report_mgr.FPR_RULE_OF_THREE_COUNT == 3000
+    assert "Wilsona" in report_mgr.FPR_LEGEND
+    for legend in (report_mgr.FPR_LEGEND, report_mgr.TPR_LEGEND):
+        assert "3000" in legend and "Hanley i Lippman-Hand 1983" in legend
+    assert "binomial_tau" in report_mgr.FPR_UNCERTAINTY_NOTE
+
+
+@pytest.mark.parametrize("legend_name", ["COMPARISON_LEGEND", "FPR_LEGEND", "TPR_LEGEND", "SIGNATURE_LEGEND"])
+def test_table_legends_fit_below_table_box(legend_name: str) -> None:
+    lines = textwrap.wrap(getattr(report_mgr, legend_name), report_mgr.TABLE_LEGEND_WIDTH_CHARACTERS)
+
+    assert len(lines) <= 3
 
 
 @pytest.mark.parametrize(

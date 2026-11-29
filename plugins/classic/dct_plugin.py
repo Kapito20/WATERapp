@@ -34,7 +34,7 @@ Ograniczenia i pojemność:
 - Metoda jest krucha: atak zmieniający status ciągu zer choćby jednego zbioru przesuwa
   wszystkie kolejne bity (osadzanie sekwencyjne w zbiorach osadzalnych).
 - Hiperparametry domyślne: seed=42, quant_scale=0.7 (rys. 9; profil A na src/example.png:
-  PSNR 39,97 dB), num_sets=2. Profil B przy tej samej sile: PSNR 34,37 dB, SSIM 0,930.
+  PSNR 40,95 dB z logo src/logo.png), num_sets=2. Profil B przy tej samej sile: PSNR 35,58 dB, SSIM 0,943.
 
 Odstępstwa od artykułu:
 - Kwantowane są wyłącznie współczynniki pierwszych ``num_sets`` zbiorów w blokach niosących

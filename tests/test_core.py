@@ -226,25 +226,66 @@ def test_load_image_forces_512_rgb(example_cover: np.ndarray) -> None:
     assert example_cover.dtype == np.uint8
 
 
-def test_ycbcr_round_trip_error_at_most_one_level(example_cover: np.ndarray) -> None:
-    y_channel, chroma = image_mgr.split_luminance(example_cover)
+def test_replace_luminance_with_unchanged_y_returns_cover(example_cover: np.ndarray) -> None:
+    y_channel, _ = image_mgr.split_luminance(example_cover)
 
-    restored = image_mgr.merge_luminance(y_channel, chroma)
+    restored = image_mgr.replace_luminance(example_cover, y_channel)
 
     assert y_channel.shape == image_mgr.COVER_SHAPE_Y
-    assert restored.shape == example_cover.shape
-    assert np.abs(restored.astype(np.int16) - example_cover.astype(np.int16)).max() <= 1
+    np.testing.assert_array_equal(restored, example_cover)
 
 
 def test_grayscale_round_trip_is_lossless() -> None:
     gray = np.random.default_rng(1).integers(0, 256, image_mgr.COVER_SHAPE_Y, dtype=np.uint8)
     cover = image_mgr.to_cover(gray)
 
-    y_channel, chroma = image_mgr.split_luminance(cover)
-    restored = image_mgr.merge_luminance(y_channel, chroma)
+    y_channel, _ = image_mgr.split_luminance(cover)
+    restored = image_mgr.replace_luminance(cover, y_channel)
 
     np.testing.assert_array_equal(y_channel, gray)
     np.testing.assert_array_equal(restored, cover)
+
+
+def test_replace_luminance_adds_shift_to_in_gamut_pixels_and_keeps_chroma() -> None:
+    rng = np.random.default_rng(2)
+    cover = rng.integers(60, 196, image_mgr.COVER_SHAPE_RGB, dtype=np.uint8)
+    cover_y, cover_chroma = image_mgr.split_luminance(cover)
+    shift = rng.integers(-12, 13, image_mgr.COVER_SHAPE_Y)
+    target = (cover_y.astype(np.int16) + shift).astype(np.uint8)
+
+    merged = image_mgr.replace_luminance(cover, target)
+
+    np.testing.assert_array_equal(merged.astype(np.int16), cover.astype(np.int16) + shift[..., np.newaxis])
+    merged_y, merged_chroma = image_mgr.split_luminance(merged)
+    np.testing.assert_array_equal(merged_y, target)
+    np.testing.assert_array_equal(merged_chroma, cover_chroma)
+
+
+@pytest.mark.parametrize("target_kind", ["random", "black", "white", "shifted"])
+def test_replace_luminance_reaches_target_y_for_saturated_colors(target_kind: str) -> None:
+    rng = np.random.default_rng(3)
+    cover = rng.choice(np.array([0, 1, 2, 128, 253, 254, 255], dtype=np.uint8), size=image_mgr.COVER_SHAPE_RGB)
+    cover_y, _ = image_mgr.split_luminance(cover)
+    targets = {
+        "random": rng.integers(0, 256, image_mgr.COVER_SHAPE_Y, dtype=np.uint8),
+        "black": np.zeros(image_mgr.COVER_SHAPE_Y, dtype=np.uint8),
+        "white": np.full(image_mgr.COVER_SHAPE_Y, 255, dtype=np.uint8),
+        "shifted": np.clip(cover_y.astype(np.int16) + rng.choice([-12, 12], image_mgr.COVER_SHAPE_Y), 0, 255).astype(np.uint8),
+    }
+
+    merged = image_mgr.replace_luminance(cover, targets[target_kind])
+
+    assert merged.dtype == np.uint8 and merged.shape == image_mgr.COVER_SHAPE_RGB
+    np.testing.assert_array_equal(image_mgr.split_luminance(merged)[0], targets[target_kind])
+
+
+def test_replace_luminance_rejects_wrong_shapes(example_cover: np.ndarray) -> None:
+    y_channel, _ = image_mgr.split_luminance(example_cover)
+
+    with pytest.raises(ValueError, match="Kanał Y"):
+        image_mgr.replace_luminance(example_cover, y_channel[:256])
+    with pytest.raises(ValueError, match="Nośnik"):
+        image_mgr.replace_luminance(example_cover[..., 0], y_channel)
 
 
 def test_png_save_is_lossless(example_cover: np.ndarray, tmp_path: Path) -> None:
@@ -2337,10 +2378,10 @@ def test_contract_test_metrics_match_core_on_effective_capacity() -> None:
     profile = payload_mgr.PROFILES["B"]
     plugin = engine.get_plugin("dwt").plugin_class(level=4)
     cover = image_mgr.load_image(EXAMPLE_IMAGE)
-    y_channel, chroma = image_mgr.split_luminance(cover)
+    y_channel, _ = image_mgr.split_luminance(cover)
     payload = payload_mgr.logo_to_bits(payload_mgr.load_logo(EXAMPLE_LOGO), profile)
     marked = plugin.embed(y_channel, payload)
-    marked_rgb = image_mgr.merge_luminance(marked, chroma)
+    marked_rgb = image_mgr.replace_luminance(cover, marked)
     extracted = plugin.extract(marked, expected_length=profile.n_bits)
     capacity = plugin.effective_capacity_bits()
 

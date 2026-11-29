@@ -23,9 +23,11 @@ Ograniczenia i pojemność:
 - Domyślna siatka: wiersze 199, 204, …, 509 (63) × kolumny 0, 5, …, 510 (103) = 6489
   pikseli × 2 bity = 12 978 bitów; profile A (1024) i B (4096).
 - Zmiana 3. i 4. LSB to błąd do ±12 poziomów na piksel nośny; dla losowych bitów
-  ``E[ΔY²] = 0.5 · 4² + 0.5 · 8² = 40``. Siła jest stała (bez kalibracji PSNR 40 dB).
+  ``E[ΔY²] = 0.5 · 4² + 0.5 · 8² = 40``, czyli PSNR (Y) = 10·log10(255² · 512² / (40 · N/2))
+  dla N bitów: 59,2 dB (profil A) i 53,2 dB (profil B); Bamatraf i in. podają dla 512x512
+  61,1–61,8 dB (128 B) i 52,5–52,8 dB (1023 B). Siła jest stała (bez kalibracji PSNR 40 dB).
 - Metoda jest krucha: każda zmiana wartości piksela z przeniesieniem przez bit 2
-  (np. 7 → 8 przy ±1 z konwersji YCbCr) przekłamuje odczyt.
+  (np. 7 → 8 przy ±1 z kompresji lub szumu) przekłamuje odczyt.
 - Hiperparametry domyślne: start_row=199, start_col=0, step=5, lower_bit_plane=2.
 
 Odstępstwa od artykułu:

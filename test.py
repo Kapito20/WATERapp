@@ -30,7 +30,7 @@ from typing import Any, Callable
 import numpy as np
 
 from core import engine, metrics, payload_mgr
-from core.image_mgr import load_image, merge_luminance, split_luminance
+from core.image_mgr import load_image, replace_luminance, split_luminance
 from plugins.base_plugin import BasePlugin
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -366,10 +366,7 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
     cover_rgb = load_image(args.image)
     payload_bits = build_payload_bits(args.logo, profile)
     bridge = uses_luminance_bridge(config)
-    if bridge:
-        plugin_input, chroma = split_luminance(cover_rgb)
-    else:
-        plugin_input, chroma = cover_rgb, None
+    plugin_input = split_luminance(cover_rgb)[0] if bridge else cover_rgb
     pristine_input = plugin_input.copy()
     reference_image = None if is_blind else pristine_input.copy()
 
@@ -423,7 +420,7 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
             raised, detail = raises_value_error_without_reference(fresh_plugin, watermarked, profile.length)
             report.check("Wtyczka nieślepa zgłasza ValueError przy reference_image=None", raised, detail)
 
-    watermarked_rgb = merge_luminance(watermarked, chroma) if bridge else watermarked
+    watermarked_rgb = replace_luminance(cover_rgb, watermarked) if bridge else watermarked
     psnr_rgb = metrics.psnr(cover_rgb, watermarked_rgb)
     ssim_rgb = metrics.ssim(cover_rgb, watermarked_rgb)
     if args.psnr_range is not None:
