@@ -9,8 +9,9 @@ Uruchomienie z korzenia repozytorium; wydania powstają w katalogu nadrzędnym (
 
 ``WMBench`` zawiera README, licencję, zależności bez narzędzi deweloperskich, silnik ``core/``, CLI,
 GUI, wtyczki bazowe z wagami, ``test.py`` i ``test_plugin.py`` (bramka wczytania wtyczki użytkownika)
-oraz ``workspace/`` z datasetami, logo ładunku, wtyczkami użytkownika i niezapisanymi sesjami
-``current/`` i ``previous/``; ``saved/``, ``uploads/`` i dziennik błędów są puste. ``WATERapp_SDK`` zawiera kontrakt i szablon wtyczki, wtyczki wzorcowe (klasyczne i HiDDeN),
+oraz ``workspace/`` z datasetami, logo ładunku, wtyczkami użytkownika, presetami analizy i niezapisanymi
+sesjami ``current/`` i ``previous/``; ``saved/``, ``uploads/`` i dziennik błędów są puste.
+``WATERapp_SDK`` zawiera kontrakt i szablon wtyczki, wtyczki wzorcowe (klasyczne i HiDDeN),
 moduły ``core`` wymagane przez ``test.py`` i ``test_plugin.py`` oraz obrazy testowe – bez GUI, CLI
 i ataków DL.
 
@@ -120,12 +121,14 @@ RELEASES: dict[str, Release] = {
             DOWNLOADED_HIDDEN_WEIGHTS,
             "workspace/payloads/*",
             "workspace/plugins/*_plugin.py",
+            "workspace/presets/*.json",
         ),
         trees=("workspace/datasets", "workspace/current", "workspace/previous"),
         empty_dirs=(
             "workspace/datasets",
             "workspace/payloads",
             "workspace/plugins",
+            "workspace/presets",
             "workspace/uploads",
             "workspace/current",
             "workspace/previous",

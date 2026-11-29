@@ -91,7 +91,7 @@ def _render_preset_save() -> None:
         key=PRESET_SOURCE_KEY,
         help=(
             "„Konfiguracja z Lab” zapisuje bieżący układ zakładek (z zakresami start..stop..step); "
-            "„Bieżąca sesja (current)” tworzy preset na podstawie manifest.json aktywnej sesji."
+            "„Bieżąca sesja (current)” tworzy preset na podstawie konfiguracji aktywnej sesji."
         ),
     )
     plugins = engine.discover_plugins()
@@ -114,7 +114,7 @@ def _render_preset_save() -> None:
         st.caption("Bieżąca sesja jest pusta (brak manifest.json).")
     with st.form("session-preset-save-form", border=False, height="stretch"):
         name = st.text_input(
-            "Nazwa presetu w workspace/presets/",
+            "Nazwa presetu",
             help="Litery, cyfry, '_', '.', '-'; pierwszy znak to litera lub cyfra.",
         )
         description = st.text_input(
@@ -149,7 +149,7 @@ def _render_preset_delete(presets: Sequence[str]) -> None:
     st.markdown("**Usunięcie presetu**")
     _show_notice(PRESET_DELETE_NOTICE_KEY)
     if not presets:
-        st.caption("Brak presetów w workspace/presets/.")
+        st.caption("Brak zapisanych presetów.")
         return
     if st.session_state.get(PRESET_DELETE_SELECT_KEY) not in presets:
         st.session_state[PRESET_DELETE_SELECT_KEY] = presets[0]
@@ -189,7 +189,7 @@ def _slots_with_session(include_current: bool) -> list[str]:
 def _render_save() -> None:
     st.markdown("**Zapis bieżącej sesji**")
     with st.form("session-save-form", border=False, height="stretch"):
-        name = st.text_input("Nazwa sesji w workspace/saved/", help="Litery, cyfry, '_', '.', '-'.")
+        name = st.text_input("Nazwa sesji", help="Litery, cyfry, '_', '.', '-'.")
         overwrite = st.checkbox("Nadpisz istniejącą sesję o tej nazwie")
         st.space("stretch")
         submitted = st.form_submit_button("Zapisz sesję", type="primary", width="stretch")
@@ -206,7 +206,7 @@ def _render_restore(restorable: Sequence[str]) -> None:
         return
     with st.form("session-restore-form", border=False, height="stretch"):
         slot = st.selectbox("Slot", restorable)
-        st.caption("Bieżąca sesja trafi do previous/; przywrócenie previous zamienia sloty miejscami.")
+        st.caption("Bieżąca sesja trafi do slotu previous; przywrócenie previous zamienia sloty miejscami.")
         st.space("stretch")
         submitted = st.form_submit_button("Przywróć sesję", type="primary", width="stretch")
     if submitted:
@@ -238,7 +238,7 @@ def _render_delete(saved: Sequence[str]) -> None:
     st.markdown("**Usunięcie sesji zapisanej**")
     _show_notice(DELETE_NOTICE_KEY)
     if not saved:
-        st.caption("Brak sesji w workspace/saved/.")
+        st.caption("Brak sesji zapisanych.")
         return
     name = st.selectbox("Sesja zapisana", saved)
     confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji", key=DELETE_CONFIRM_KEY)
@@ -258,9 +258,8 @@ def _render_delete(saved: Sequence[str]) -> None:
 def _render_clear() -> None:
     st.markdown("**Wyczyszczenie bieżącej sesji**")
     st.caption(
-        "Przenosi bieżącą sesję do previous/ (wcześniejsza previous/ jest usuwana) i przywraca ustawienia domyślne "
-        f"wszystkich zakładek: nośnik `{ui.display_path(ui.DEFAULT_COVER)}`, logo `{ui.display_path(engine.DEFAULT_LOGO)}`, "
-        "otwarte panele konfiguracji."
+        "Przenosi bieżącą sesję do slotu previous (wcześniejsza sesja poprzednia jest usuwana) i przywraca ustawienia "
+        "domyślne wszystkich zakładek: przykładowy nośnik i logo, otwarte panele konfiguracji."
     )
     _show_notice(CLEAR_NOTICE_KEY)
     confirmed = st.checkbox("Potwierdzam wyczyszczenie bieżącej sesji", key=CLEAR_CONFIRM_KEY)

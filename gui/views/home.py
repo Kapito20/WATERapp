@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import streamlit as st
 
-from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
+from core import attack_mgr, engine, image_mgr, metrics, payload_mgr
 from gui import views as ui
 
 LAB_PAGE: str = "views/lab.py"
@@ -22,14 +22,14 @@ USER_PLUGIN_BADGE: str = "Użytkownika"
 USER_PLUGIN_BADGE_COLOR: str = "violet"
 PLUGIN_GUIDE: str = "szablonu plugins/plugin_template.py i kontraktu plugins/base_plugin.py"
 LOAD_PLUGIN_HELP: str = (
-    f"Plik <klucz>_plugin.py (klucz identyfikuje algorytm, bez autora i roku) przygotowany według {PLUGIN_GUIDE}. "
-    "Przed przyjęciem przechodzi automatyczne testy test_plugin.py: skan Zero I/O, kontrakt dla każdego profilu "
+    f"Plik <klucz>_plugin.py przygotowany według {PLUGIN_GUIDE}. "
+    "Przed przyjęciem przechodzi automatyczne testy: skan Zero I/O, kontrakt dla każdego profilu "
     f"i potok z {len(attack_mgr.classical_attack_names())} atakami klasycznymi. Wtyczka niezaliczona nie jest "
     "zapisywana. Komendy CLI wczytania i usunięcia wtyczki – "
     "okno „Pomoc”."
 )
 REMOVE_PLUGIN_HELP: str = (
-    "Usuwa kopię z workspace/plugins/; plik źródłowy i wyniki zapisanych sesji pozostają bez zmian, "
+    "Usuwa wczytany algorytm z aplikacji; plik źródłowy i wyniki zapisanych sesji pozostają bez zmian, "
     "ale etapów tych sesji nie da się wykonać ponownie."
 )
 PLUGIN_GRID_COLUMNS: int = 3
@@ -114,8 +114,7 @@ def _render_overview(plugin_count: int) -> None:
         st.markdown(
             "Każdy algorytm przechodzi ten sam protokół: :blue[osadzenie] znaku w obrazie nośnym, "
             ":blue[atak] z zamkniętej listy zniekształceń, :blue[ekstrakcja] i :blue[ocena] metrykami "
-            "niewidoczności i odporności. Wyniki trafiają do `results.csv` sesji, więc porównanie jest "
-            "powtarzalne i niezależne od interfejsu (GUI albo CLI)."
+            "niewidoczności i odporności. Wyniki każdej analizy trafiają do tabeli wyników sesji roboczej."
         )
         if st.button("Zaplanuj badanie", type="secondary"):
             st.switch_page(LAB_PAGE, query_params=PLANNER_QUERY)
@@ -195,7 +194,7 @@ def _assumptions(plugin_count: int) -> list[Assumption]:
         Assumption("Rozdzielczość", f"{side}x{side}", "pomost RGB ↔ YCbCr, kanał Y"),
         *profiles,
         Assumption("Ataki", ui.attack_count_label(), "zamknięta lista, także kaskady"),
-        Assumption("Wtyczki", str(plugin_count), "bazowe z plugins/ i własne z workspace/plugins/"),
+        Assumption("Wtyczki", str(plugin_count), "wbudowane i wczytane przez użytkownika"),
     ]
 
 
@@ -291,15 +290,13 @@ def _render_fpr_card() -> None:
             )
         with description_column:
             st.markdown(
-                f"- Analiza FPR uruchamiany w zakładce `Lab` (wyniki w zakładce `Analiza`, zapis do "
-                f"`{storage_mgr.FPR_RESULTS_NAME}`, bez zmiany `{storage_mgr.RESULTS_NAME}`) ocenia ryzyko "
-                "fałszywego wykrycia znaku: wywołuje `extract()` wyłącznie na nieznakowanych obrazach nośnych `I_j` "
-                "(bez osadzania i bez ataków) i zlicza fałszywe alarmy spełniające `BER ≤ τ`.\n"
+                "- Analiza FPR uruchamiana w zakładce Lab (wyniki w zakładce Analiza) ocenia ryzyko fałszywego wykrycia "
+                "znaku: odczytuje znak wyłącznie z nieznakowanych obrazów nośnych `I_j` (bez osadzania i bez ataków) "
+                "i zlicza fałszywe alarmy spełniające `BER ≤ τ`.\n"
                 "- Empiryczna krzywa `FPR(τ)` jest zestawiana z teoretyczną referencją rozkładu dwumianowego "
-                "`Bin(K, 1/2)` dla losowego odczytu `K` bitów (`capacity_bits`). Dla wtyczek nieślepych "
-                "(`is_blind=False`) jako obraz referencyjny przekazywany jest sąsiedni nieznakowany nośnik "
-                "(wymagane co najmniej 2 obrazy).\n"
-                f"- Po dołączeniu benchmarku z atakami (`{storage_mgr.RESULTS_NAME}`) wyznaczany jest wskaźnik "
+                "`Bin(K, 1/2)` dla losowego odczytu `K` bitów (pojemność algorytmu). Algorytm nieślepy otrzymuje "
+                "jako obraz referencyjny sąsiedni nieznakowany nośnik (wymagane co najmniej 2 obrazy).\n"
+                "- Po dołączeniu benchmarku z atakami wyznaczany jest wskaźnik "
                 ":blue[TPR@FPR]: udział obrazów ze znakiem o `BER ≤ τ*`, gdzie `τ*` to najwyższy próg siatki "
                 "z empirycznym `FPR(τ*) ≤ α`."
             )

@@ -2657,9 +2657,9 @@ def dataset_folder_control(key: str) -> Path | None:
     """
     folders = {display_path(folder): folder for folder in dataset_folders()}
     if not folders:
-        st.info("Brak obrazów w workspace/datasets/ i workspace/uploads/. Wczytaj obraz lub folder z dysku.")
+        st.info("Brak folderów obrazów. Wczytaj obraz lub folder z dysku.")
         return None
-    return choice_control("Folder obrazów (workspace/datasets/, workspace/uploads/)", folders, key)
+    return choice_control("Folder obrazów (zbiory danych i foldery wczytane z dysku)", folders, key)
 
 
 def plugin_param_label(name: str, spec: Mapping[str, Any]) -> str:
@@ -3508,7 +3508,7 @@ def _colorize_difference(difference: np.ndarray, zmax: int) -> np.ndarray:
 
 
 def _logo_import_preview(pending: Sequence[Path]) -> None:
-    st.caption(f"Logo trafia do `{display_path(storage_mgr.payloads_dir())}/` bez zmiany rozmiaru.")
+    st.caption("Logo trafia na listę plików logo bez zmiany rozmiaru.")
     for column, source in zip(st.columns(min(len(pending), GRID_COLUMNS)), pending[:GRID_COLUMNS]):
         with column:
             st.image(
@@ -3859,7 +3859,7 @@ def _step_editor(target: StepEditorTarget, preview: PreviewSource) -> None:
     key = f"{ATTACK_EDITOR_KEY}-{target.generation}"
     st.caption(
         f"{_editor_title(target, position, (entry_index or 0) + 1)} · "
-        "podgląd liczony w RAM (attack_mgr.apply_attack), bez zapisu do sesji."
+        "podgląd bez zapisu do sesji."
     )
     names = attack_mgr.attack_names()
     name = st.selectbox("Atak", names, index=names.index(initial_name), key=f"{key}-attack")

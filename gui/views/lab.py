@@ -56,7 +56,7 @@ LABEL_TO_PRESET_PLAN: Mapping[str, str] = ui.LABEL_TO_PRESET_PLAN
 PLAN_DESCRIPTIONS: Mapping[str, str] = {
     PLAN_SINGLE: (
         "Jeden obraz nośny, algorytmy z listy i lista ataków w jednym przebiegu embed → attack → extract z oceną: "
-        "macierz wizualna etapów poniżej i results.csv bieżącej sesji."
+        "macierz wizualna etapów poniżej i tabela metryk bieżącej sesji."
     ),
     PLAN_COMPARE: (
         "Każdy algorytm z listy (także ten sam algorytm z innymi parametrami) przetwarza ten sam folder i tę samą "
@@ -75,11 +75,11 @@ PLAN_DESCRIPTIONS: Mapping[str, str] = {
     ),
     PLAN_FPR: (
         "Odczyt ładunku każdym algorytmem z listy z nieznakowanych obrazów folderu (bez osadzania i ataków): "
-        "fałszywe alarmy BER ≤ τ, krzywa FPR(τ) i referencja dwumianowa w fpr_results.csv. Przełącznik dołącza "
+        "fałszywe alarmy BER ≤ τ, krzywa FPR(τ) i referencja dwumianowa. Przełącznik dołącza "
         "benchmark z listą ataków na tych samych obrazach – zestawienie TPR@FPR."
     ),
     PLAN_PRESET: (
-        "Wybierz zapisany preset analizy z workspace/presets/ i wczytaj go jednym kliknięciem – po załadowaniu "
+        "Wybierz zapisany preset analizy i wczytaj go jednym kliknięciem – po załadowaniu "
         "widok automatycznie przełączy się do panelu odpowiedniego planu. Zapis i usuwanie presetów znajdziesz "
         "w zakładce Sesja."
     ),
@@ -181,8 +181,8 @@ def render() -> None:
     ui.page_header(
         "Lab – Planer analiz",
         "Lab planuje i uruchamia analizę: pojedynczą (jeden obraz) albo badanie statystyczne folderu (porównanie "
-        "algorytmów, przebieg parametru ataku lub algorytmu, FPR); nowa analiza przenosi bieżącą sesję do "
-        "workspace/previous/.",
+        "algorytmów, przebieg parametru ataku lub algorytmu, FPR); nowa analiza zachowuje bieżącą sesję jako "
+        "sesję poprzednią.",
     )
     _apply_queries()
     plugins = engine.discover_plugins()
@@ -195,7 +195,7 @@ def render() -> None:
     _render_stage_grid(manifest, results)
     if results is not None:
         with ui.tile(ui.TILE_NEUTRAL, "lab-results"):
-            st.subheader("Tabela metryk (results.csv)")
+            st.subheader("Tabela metryk")
             ui.results_table(results)
     if _has_session_results(storage_mgr.current_dir()):
         ui.stage_links(
@@ -246,9 +246,8 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
             "Dołącz benchmark z listą ataków (TPR@FPR)",
             key=FPR_BENCHMARK_KEY,
             help=(
-                "Wyłączony: wyłącznie odczyt z nieznakowanych obrazów (engine.evaluate_fpr, CLI fpr; lista ataków nieużywana). "
-                "Włączony: osadzenie, lista ataków i ekstrakcja, a potem plan FPR na tych samych nośnikach "
-                "(engine.benchmark z fpr=True, CLI benchmark --fpr)."
+                "Wyłączony: wyłącznie odczyt z nieznakowanych obrazów (lista ataków nieużywana). "
+                "Włączony: osadzenie, lista ataków i ekstrakcja, a potem plan FPR na tych samych nośnikach."
             ),
         )
     else:
@@ -356,9 +355,9 @@ def _render_preset_loader(plugins: Mapping[str, engine.PluginInfo]) -> None:
     """Szósta opcja paska planów: wybór presetu z ``workspace/presets/`` i załadowanie do panelu jego planu."""
     presets = storage_mgr.list_presets()
     with ui.tile(ui.TILE_INPUT, "lab-preset-load"):
-        st.markdown("**Wczytaj preset z workspace/presets/**")
+        st.markdown("**Zapisane presety analizy**")
         if not presets:
-            st.info("Brak presetów w workspace/presets/. Zapisz konfigurację jako preset w zakładce Sesja.")
+            st.info("Brak zapisanych presetów. Zapisz konfigurację jako preset w zakładce Sesja.")
             return
         if st.session_state.get(PRESET_LOAD_SELECT_KEY) not in presets:
             st.session_state[PRESET_LOAD_SELECT_KEY] = presets[0]

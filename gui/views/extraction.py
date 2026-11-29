@@ -156,7 +156,7 @@ def _render_session_controls() -> bool:
                 (f"{attacked} obrazów po ataku", "gray"),
             ]
         )
-        st.caption("Wtyczki z params i profil pochodzą z manifestu sesji; wtyczki nieślepe otrzymują obraz oryginalny.")
+        st.caption("Algorytmy, ich parametry i profil pochodzą z konfiguracji sesji; algorytmy nieślepe otrzymują obraz oryginalny.")
     ready = ui.action_ready([] if embedded else ["obrazów ze znakiem w bieżącej sesji (zakładka Osadzanie)"])
     return st.button(
         "Wyodrębnij i oceń",

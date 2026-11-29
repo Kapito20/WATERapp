@@ -64,7 +64,7 @@ ATTACK_MARKER_LEGEND: str = "legend2"
 PASSED_SHARE_TITLE: str = f"Udział {ui.PASSED_COLUMN} = {ui.YES}"
 PASSED_SHARE_DECIMALS: int = 2
 COUNT_HELP: str = (
-    f"Liczba wierszy {storage_mgr.RESULTS_NAME} (obrazów) na punkt wykresu – reguła grupowania raportu zbiorczego."
+    "Liczba obrazów na punkt wykresu – grupowanie jak w raporcie zbiorczym."
 )
 POOLED_COUNT_HELP: str = (
     "Liczba obrazów na punkt wykresu: BER obrazu to średnia po kategoriach ataków (nazwach) średnich BER w obrębie "
@@ -112,7 +112,7 @@ VIEW_DESCRIPTIONS: Mapping[str, str] = {
 }
 VIEW_HELP: str = (
     "Porównanie algorytmów – kafelki porównujące algorytmy; Wpływ parametru – przebiegi parametru ataku i algorytmu; "
-    "Weryfikacja podpisu (wyłącznie sesja z ładunkiem podpisu tekstowego) – kafelki weryfikacji podpisu z signature_results.csv."
+    "Weryfikacja podpisu (wyłącznie sesja z ładunkiem podpisu tekstowego) – kafelki weryfikacji podpisu."
 )
 UNCERTAINTY_HELP: str = (
     "Miara niepewności dla wąsów i pasm na wykresach: 95% przedział ufności (t-Studenta), "
@@ -138,7 +138,7 @@ VIEW_SCENARIOS: Mapping[str, tuple[str, ...]] = {
 }
 SIGNATURE_KPI_LABEL: str = "Podpisy potwierdzone"
 SIGNATURE_KPI_HELP: str = (
-    "Wiersze signature_results.csv obrazów podpisanych z HD ≤ τ_L (podpis potwierdzony) / wszystkie wiersze podpisane."
+    "Odczyty obrazów podpisanych z HD ≤ τ_L (podpis potwierdzony) / wszystkie odczyty obrazów podpisanych."
 )
 SIGNATURE_TILE_PREFIX: str = "analysis-signature"
 SIGNATURE_AXIS_SHARE: str = "Udział obrazów"
@@ -184,6 +184,8 @@ ATTACK_SYMBOLS: tuple[str, ...] = (
     "pentagon",
 )
 CHART_HEIGHT: int = 390
+LEGEND_ROW_HEIGHT: int = 30
+LEGEND_ENTRIES_PER_ROW: int = 3
 DEGRADATION_SWEEP_HEIGHT: int = 430
 HOVER_FONT_SIZE: int = 14
 CHART_FONT_SIZE: int = 12
@@ -214,6 +216,8 @@ BER_MATRIX_TICK_LINE_PX: int = 16
 BER_MATRIX_X_TITLE_PX: int = 40
 BER_MATRIX_SCROLL_ROWS: int = 18
 BER_MATRIX_VIEWPORT_HEIGHT: int = 580
+BER_MATRIX_FULL_PRECISION_COLUMNS: int = 11
+BER_MATRIX_DENSE_DECIMALS: int = 2
 BER_COLORBAR_TITLE: str = "Średni BER"
 BER_COLORBAR_TICKS: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
 TPR_COLORBAR_TICKS: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
@@ -239,6 +243,7 @@ MISSING_CELL_NOTE: str = (
 )
 MISSING_CELL_TRACE: str = "brak wyniku"
 DIRECT_LABEL_POSITIONS: tuple[str, ...] = ("top center", "bottom center", "middle right", "middle left")
+REFERENCE_LABEL_POSITIONS: tuple[str, ...] = ("top left", "top right", "bottom left", "bottom right")
 DIRECT_LABEL_FONT_SIZE: int = 12
 DIRECT_LABEL_CHAR_PX: float = 7.0
 DIRECT_LABEL_HEIGHT_PX: float = 16.0
@@ -252,14 +257,15 @@ FPR_TAU_TEXT: str = f"τ = {metrics.BER_MAX_ATTACKED}"
 FPR_TARGET_TEXT: str = f"α = {metrics.FPR_TARGET:.1%}"
 FPR_TAU_AXIS_TITLE: str = "Próg τ (BER)"
 FPR_AXIS_TITLE: str = "FPR"
-FPR_COUNT_HELP: str = f"Liczba obrazów nieznakowanych ({storage_mgr.FPR_RESULTS_NAME}) na wariant algorytmu."
-FPR_TAU_HELP: str = "Fałszywy alarm: ekstrakcja z obrazu nieznakowanego daje BER ≤ τ (próg BER po ataku, metrics.BER_MAX_ATTACKED)."
+FPR_COUNT_HELP: str = "Liczba obrazów nieznakowanych na wariant algorytmu."
+FPR_TAU_HELP: str = "Fałszywy alarm: ekstrakcja z obrazu nieznakowanego daje BER ≤ τ (ten sam próg co BER po ataku)."
 FPR_TARGET_HELP: str = "Docelowy FPR dla TPR@FPR i progu dwumianowego (WAVES: TPR@0.1%FPR)."
 FPR_NO_TPR_TEXT: str = (
-    f"TPR@FPR wymaga {storage_mgr.RESULTS_NAME} w tej samej sesji: przełącznik „Dołącz benchmark z listą ataków” "
+    "TPR@FPR wymaga wyników benchmarku z atakami w tej samej sesji: przełącznik „Dołącz benchmark z listą ataków” "
     "planu „Analiza FPR” w zakładce Lab albo CLI benchmark --fpr."
 )
 FPR_AXIS_MARGIN: float = 0.05
+FPR_TAU_AXIS_PADDING: float = 0.01
 BINOMIAL_LINE_COLOR: str = "gray"
 
 SeriesStyles = tuple[dict[str, str], dict[str, int]]
@@ -335,8 +341,8 @@ def render() -> None:
     """Źródło wyników z konfiguracją sesji i zestawieniem z drugą sesją, pasek KPI, kafelki scenariuszy i raport zbiorczy."""
     actions = ui.page_header(
         "Analiza statystyczna",
-        "Podgląd wyników wybranej sesji: konfiguracja z manifest.json, kafelki scenariuszy i raport zbiorczy "
-        "(średnia ± odchylenie, 95% CI, n) z results.csv; badania planuje i uruchamia zakładka Lab.",
+        "Podgląd wyników wybranej sesji: konfiguracja analizy, kafelki scenariuszy i raport zbiorczy "
+        "(średnia ± odchylenie, 95% CI, n); badania planuje i uruchamia zakładka Lab.",
     )
     _apply_queries()
     notices = st.container()
@@ -354,8 +360,7 @@ def render() -> None:
     elif results is None:
         with ui.tile(ui.TILE_NEUTRAL, "analysis-empty"):
             st.info(
-                f"Brak {storage_mgr.RESULTS_NAME} i {storage_mgr.FPR_RESULTS_NAME} w wybranej sesji – zaplanuj i uruchom "
-                "analizę w zakładce Lab."
+                "Wybrana sesja nie ma wyników benchmarku ani analizy FPR – zaplanuj i uruchom analizę w zakładce Lab."
             )
             ui.stage_links([ui.StageLink(LAB_PAGE, "Przejdź do zakładki Lab", LAB_PLAN_QUERY, "Otwiera konfigurację analizy.")])
     else:
@@ -371,7 +376,7 @@ def render() -> None:
             type="secondary",
             disabled=not storage_mgr.manifest_path(session).is_file(),
             help=(
-                "Raport PDF wybranej sesji (report_mgr.export_pdf), jak CLI report --pdf; przy włączonym zestawieniu "
+                "Raport PDF wybranej sesji, jak CLI report --pdf; przy włączonym zestawieniu "
                 "z drugą sesją – raport zestawienia, jak CLI report --pdf --compare."
             ),
         )
@@ -396,7 +401,7 @@ def _render_source() -> tuple[Path, Path | None]:
     with ui.tile(ui.TILE_NEUTRAL, "analysis-source"):
         st.subheader("Źródło wyników")
         session = ui.choice_control(
-            "Sesja (results.csv)",
+            "Sesja",
             ui.session_choices(),
             SOURCE_KEY,
             help_text="Slot sesji: current (bieżąca), previous (poprzednia) albo saved/<nazwa> (zapisana w zakładce Sesja).",
@@ -415,24 +420,39 @@ def _render_source() -> tuple[Path, Path | None]:
 
 
 def _comparison_session(first: Path) -> Path | None:
-    """Wybór sesji 2 zestawienia (sloty z ``results.csv`` poza sesją 1); brak którejś sesji – ``st.info``."""
+    """Wybór sesji 2 zestawienia: sesje z wynikami benchmarku i tym samym zbiorem obrazów co sesja 1."""
+    first_images = _session_image_names(first)
     choices = {
         label: path
         for label, path in ui.session_choices().items()
-        if path != first and storage_mgr.results_path(path).is_file()
+        if path != first
+        and storage_mgr.results_path(path).is_file()
+        and (first_images is None or _session_image_names(path) in (None, first_images))
     }
     second = ui.choice_control(
         "Sesja porównywana",
         choices,
         COMPARE_SESSION_KEY,
-        help_text="Slot sesji z results.csv (current, previous albo saved/<nazwa>) o tym samym zbiorze obrazów co sesja 1.",
+        help_text=(
+            "Sesja z wynikami benchmarku (current, previous albo zapisana) o tym samym zbiorze obrazów co sesja 1; "
+            "sesje z innymi obrazami nie są wymieniane."
+        ),
     )
-    missing = [] if storage_mgr.results_path(first).is_file() else [f"sesji 1 z {storage_mgr.RESULTS_NAME} („Sesja”)"]
+    missing = [] if storage_mgr.results_path(first).is_file() else ["sesji 1 z wynikami benchmarku („Sesja”)"]
     if second is None:
-        missing.append(f"sesji 2 z {storage_mgr.RESULTS_NAME} (zapisz sesję w zakładce Sesja)")
+        missing.append("sesji 2 z wynikami benchmarku na tych samych obrazach (zapisz sesję w zakładce Sesja)")
     if not ui.action_ready(missing):
         return None
     return second
+
+
+def _session_image_names(session: Path) -> frozenset[str] | None:
+    """Nazwy plików obrazów z ``manifest.json`` sesji (``None`` bez czytelnego manifestu – sesja nie jest odrzucana)."""
+    try:
+        images = storage_mgr.read_manifest(session).get("images", [])
+    except (OSError, ValueError):
+        return None
+    return frozenset(Path(str(image)).name for image in images)
 
 
 def _render_session_comparison(first: Path, second: Path) -> None:
@@ -734,7 +754,7 @@ def _render_kpis(results: pd.DataFrame, signature_results: pd.DataFrame) -> None
         verified = int(marked["verified"].map(storage_mgr.as_bool).sum())
         last = (SIGNATURE_KPI_LABEL, f"{verified} / {len(marked)}", SIGNATURE_KPI_HELP)
     counts: tuple[tuple[str, int | str, str | None], ...] = (
-        (f"Wiersze {storage_mgr.RESULTS_NAME}", len(results), None),
+        ("Wiersze wyników", len(results), None),
         ("Obrazy", results["image"].nunique(), None),
         ("Wtyczki", results[ui.PLUGIN_COLUMN].nunique(), None),
         last,
@@ -836,7 +856,7 @@ def _mark_image_control(images: Sequence[str]) -> str:
         "Obraz macierzy znaków",
         images,
         key=CHART_IMAGE_KEY,
-        help="Obraz źródłowy, którego znaki odzyskane (3_extracted/) pokazuje kafelek „Znaki odzyskane: algorytm × atak”.",
+        help="Obraz źródłowy, którego znaki odzyskane pokazuje kafelek „Znaki odzyskane: algorytm × atak”.",
     )
 
 
@@ -1624,14 +1644,26 @@ def _discrete_points_figure(
             )
         )
     step = max(1, int(np.ceil(len(labels) / report_mgr.BAR_LABEL_MAX_ITEMS)))
+    shown_labels = labels[::step]
     figure.update_xaxes(
         tickmode="array",
         tickvals=list(range(0, len(labels), step)),
-        ticktext=labels[::step],
+        ticktext=shown_labels,
         range=[-0.5, max(0.5, len(labels) - 0.5)],
+        **_category_tick_angle(shown_labels),
     )
     figure.update_layout(showlegend=False)
     return figure
+
+
+def _category_tick_angle(labels: Sequence[str]) -> dict[str, int]:
+    """Stały kąt etykiet osi kategorii, gdy nie mieszczą się poziomo.
+
+    Plotly obraca je wtedy samoczynnie w prawo, a etykieta ostatniej kategorii wychodzi poza prawy margines
+    wykresu i jest ucinana; obrót w lewo kończy każdą etykietę przy jej znaczniku.
+    """
+    width = sum(len(str(label)) + 2 for label in labels) * DIRECT_LABEL_CHAR_PX * ui.font_scale().chart_scale
+    return {"tickangle": BER_MATRIX_TICK_ANGLE} if width > DIRECT_LABEL_PLOT_PX[0] else {}
 
 
 def _robustness_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
@@ -2186,6 +2218,8 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
             subfamily_table[x_column].to_numpy(dtype=float),
             subfamily_table[y_column].to_numpy(dtype=float),
             y_references=(0.0, metrics.RANDOM_GUESS_BER) if robustness_metric == BER_METRIC else (),
+            reference_labels=_tradeoff_reference_labels(robustness_metric),
+            x_references=(report_mgr.METRIC_THRESHOLDS[quality_metric][0].value,),
         )
 
     figure.update_layout(
@@ -2197,7 +2231,8 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         line_dash=THRESHOLD_LINE_DASH,
         line_color=THRESHOLD_LINE_COLOR,
         annotation_text=psnr_threshold.label,
-        annotation_position="top right",
+        # Górny narożnik zajmuje etykieta linii odczytu losowego BER = 0.5.
+        annotation_position="bottom right",
     )
     _show_chart(
         figure,
@@ -2205,6 +2240,7 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         robustness_metric,
         context.key,
         thresholds=report_mgr.ATTACKED_BER_THRESHOLDS,
+        height=CHART_HEIGHT + LEGEND_ROW_HEIGHT * math.ceil(_legend_entry_count(figure) / LEGEND_ENTRIES_PER_ROW),
         zero_floor=True,
         top_padding=True,
         alt="Kompromis niewidoczność (PSNR) a odporność (średni BER) z empiryczną frontierą Pareto",
@@ -2219,6 +2255,14 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
     if pareto_shown:
         notes.append("Turkusowy obrys i linia schodkowa: empiryczna frontiera Pareto (wyższy PSNR, niższy BER).")
     st.caption(" ".join(notes))
+
+
+def _tradeoff_reference_labels(robustness_metric: str) -> list[tuple[float, str]]:
+    """Etykiety linii progów wykresu kompromisu ``(wartość, tekst)``, jak rysuje je ``_show_chart``."""
+    labels = [(threshold.value, threshold.label) for threshold in report_mgr.ATTACKED_BER_THRESHOLDS]
+    if robustness_metric == BER_METRIC:
+        labels.append((metrics.RANDOM_GUESS_BER, report_mgr.RANDOM_GUESS_LABEL))
+    return labels
 
 
 class DirectLabel(NamedTuple):
@@ -2240,14 +2284,19 @@ def _add_direct_labels(
     x_values: np.ndarray,
     y_values: np.ndarray,
     y_references: Sequence[float] = (),
+    reference_labels: Sequence[tuple[float, str]] = (),
+    x_references: Sequence[float] = (),
 ) -> None:
     """Etykiety serii jednopunktowych: jedna na wariant i zachłanny wybór położenia bez nakładania (jak PDF).
 
     Wariant ma ten sam PSNR osadzenia w każdej podrodzinie ataków, więc jego etykieta stoi raz – nad najwyższym
-    punktem. ``y_references`` – wartości rozszerzające oś Y (progi, odczyt losowy BER).
+    punktem. ``y_references`` – wartości rozszerzające oś Y (progi, odczyt losowy BER); ``reference_labels`` –
+    etykiety linii progów ``(wartość, tekst)`` w lewym górnym narożniku linii, które etykiety wariantów omijają;
+    ``x_references`` – wartości rozszerzające oś X (pionowa linia progu PSNR).
     """
     unique = _unique_direct_labels(labels)
-    x_scale = DIRECT_LABEL_PLOT_PX[0] / _axis_span(x_values)
+    axis_x = np.append(x_values, np.asarray(x_references, dtype=float))
+    x_scale = DIRECT_LABEL_PLOT_PX[0] / _axis_span(axis_x)
     y_scale = DIRECT_LABEL_PLOT_PX[1] / _axis_span(np.append(y_values, np.asarray(y_references, dtype=float)))
     half_marker = LARGE_POINT_SIZE / 2.0
     placed: list[LabelBox] = [
@@ -2255,6 +2304,15 @@ def _add_direct_labels(
         for x, y in zip(x_values, y_values)
         if np.isfinite(x) and np.isfinite(y)
     ]
+    finite_x = axis_x[np.isfinite(axis_x)]
+    if finite_x.size:
+        axis_left = (float(finite_x.min()) - float(np.ptp(finite_x)) * DIRECT_LABEL_AXIS_PADDING) * x_scale
+        scale = ui.font_scale().chart_scale
+        for value, text in reference_labels:
+            bottom = value * y_scale + DIRECT_LABEL_GAP_PX / 2.0
+            placed.append(
+                (axis_left, bottom, axis_left + len(text) * DIRECT_LABEL_CHAR_PX * scale, bottom + DIRECT_LABEL_HEIGHT_PX * scale)
+            )
     anchors_y: list[float] = []
     positions: list[str] = []
     for label in unique:
@@ -2392,8 +2450,7 @@ def _attack_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
             )
         else:
             st.caption(
-                f"Brak {ATTACK_QUALITY_METRIC} w {storage_mgr.RESULTS_NAME} – sesja zapisana przed dodaniem kolumny "
-                "(wiersze starszych sesji mają wartość pustą)."
+                "Sesja nie zawiera jakości obrazu po ataku (PSNR po ataku)."
             )
     _sweep_caption(frame, context.uncertainty, dense_hidden)
 
@@ -2759,6 +2816,7 @@ def _ber_matrix_figure(
     shares = _matrix(frame, report_mgr.PASSED_SHARE_COLUMN, series, attacks)
     counts = _matrix(frame, metrics.SUMMARY_COUNT_COLUMN, series, attacks)
     decimals = metrics.METRIC_DECIMALS[BER_METRIC]
+    cell_decimals = decimals if len(attacks) <= BER_MATRIX_FULL_PRECISION_COLUMNS else BER_MATRIX_DENSE_DECIMALS
 
     z_values = means.to_numpy(dtype=float)
     shares_arr = shares.to_numpy(dtype=float)
@@ -2775,7 +2833,7 @@ def _ber_matrix_figure(
             if inverted:
                 has_inversion = True
                 hover_notes[row_idx, col_idx] = "<br><b>Inwersja bitów (BER > 0.5)</b>"
-                cell_text = f"<b>{ui.format_metric(BER_METRIC, val)}*</b>"
+                cell_text = f"<b>{report_mgr.format_number(val, cell_decimals)}*</b>"
                 shapes.append(
                     {
                         "type": "rect",
@@ -2791,7 +2849,7 @@ def _ber_matrix_figure(
                 )
             else:
                 hover_notes[row_idx, col_idx] = ""
-                cell_text = ui.format_metric(BER_METRIC, val)
+                cell_text = report_mgr.format_number(val, cell_decimals)
             text_color = report_mgr.heatmap_cell_text_color(val, 0.0, metrics.RANDOM_GUESS_BER, resolved_scale)
             annotations.append(
                 {
@@ -2871,6 +2929,11 @@ def _ber_matrix_notes(matrix: MatrixFigure, colorscale: str) -> list[str]:
         f"{metrics.RANDOM_GUESS_BER} (odczyt losowy); wartość powyżej {metrics.RANDOM_GUESS_BER} to inwersja bitów, "
         "oznaczana gwiazdką `*` i cyjanowym obramowaniem komórki, bez zrównywania z `0.50`."
     ]
+    if matrix.n_attacks > BER_MATRIX_FULL_PRECISION_COLUMNS:
+        notes.append(
+            f"Przy ponad {BER_MATRIX_FULL_PRECISION_COLUMNS} wariantach ataku komórki pokazują "
+            f"{BER_MATRIX_DENSE_DECIMALS} miejsca po przecinku; pełna wartość jest w dymku."
+        )
     if matrix.has_inversion:
         notes.append("Macierz zawiera komórki z **inwersją bitów (`BER > 0.5`)**.")
     if matrix.has_missing:
@@ -3405,21 +3468,17 @@ def _show_chart(
 ) -> None:
     """Tytuły osi z metryką i jednostką, linie progów z ``core.metrics``, wielkość czcionki i tło z okna „Styl”."""
     active_thresholds = report_mgr.METRIC_THRESHOLDS.get(metric or "", ()) if thresholds is None else thresholds
-    for value, text in active_thresholds:
+    reference_lines = [(value, text, THRESHOLD_LINE_DASH) for value, text in active_thresholds]
+    if metric == BER_METRIC:
+        reference_lines.append((metrics.RANDOM_GUESS_BER, report_mgr.RANDOM_GUESS_LABEL, RANDOM_GUESS_LINE_DASH))
+    positions = _reference_label_positions(figure, [(value, text) for value, text, _ in reference_lines], log_y=log_y)
+    for (value, text, dash), position in zip(reference_lines, positions, strict=True):
         figure.add_hline(
             y=value,
-            line_dash=THRESHOLD_LINE_DASH,
+            line_dash=dash,
             line_color=THRESHOLD_LINE_COLOR,
             annotation_text=text,
-            annotation_position="top left",
-        )
-    if metric == BER_METRIC:
-        figure.add_hline(
-            y=metrics.RANDOM_GUESS_BER,
-            line_dash=RANDOM_GUESS_LINE_DASH,
-            line_color=THRESHOLD_LINE_COLOR,
-            annotation_text=report_mgr.RANDOM_GUESS_LABEL,
-            annotation_position="top left",
+            annotation_position=position,
         )
     if log_y:
         figure.update_yaxes(type="log")
@@ -3449,6 +3508,125 @@ def _show_chart(
             font={"color": report_mgr.DARK_TEXT_HEX},
         )
     st.plotly_chart(figure, theme=theme.theme, key=key, config=dict(CHART_CONFIG), alt=alt_text)
+
+
+def _legend_entry_count(figure: go.Figure) -> int:
+    """Liczba pozycji legendy figury: nazwane ślady, które nie mają ``showlegend=False``."""
+    return sum(1 for trace in figure.data if trace.name and trace.showlegend is not False)
+
+
+def _reference_label_positions(figure: go.Figure, references: Sequence[tuple[float, str]], log_y: bool = False) -> list[str]:
+    """Narożnik etykiety każdej linii progu z ``REFERENCE_LABEL_POSITIONS`` o najmniejszej kolizji z danymi.
+
+    Przeszkodami są punkty śladów, etykiety wartości i etykiety bezpośrednie oraz etykiety progów już
+    rozmieszczone; przy braku kolizji zostaje pierwsze położenie (lewy górny narożnik linii).
+    """
+    default = [REFERENCE_LABEL_POSITIONS[0]] * len(references)
+    if not references or getattr(figure, "_grid_ref", None):
+        return default
+    points, texts = _figure_marks(figure, log_y)
+    if not points and not texts:
+        return default
+    reference_values = [_axis_value(value, log_y) for value, _ in references]
+    x_values = [x for x, _ in points] + [x for x, _, _, _ in texts]
+    y_values = [y for _, y in points] + [y for _, y, _, _ in texts] + [value for value in reference_values if value is not None]
+    x_low, x_high = _x_bounds(figure, x_values)
+    y_low, y_high = _padded_bounds(y_values)
+    scale = ui.font_scale().chart_scale
+    plot_width, plot_height = DIRECT_LABEL_PLOT_PX[0], DIRECT_LABEL_PLOT_PX[1] * (1.0 + (scale - 1.0) * CHART_HEIGHT_FONT_GROWTH)
+    char_px, text_height = DIRECT_LABEL_CHAR_PX * scale, DIRECT_LABEL_HEIGHT_PX * scale
+
+    def to_px(x: float, y: float) -> tuple[float, float]:
+        return (x - x_low) / (x_high - x_low) * plot_width, (y - y_low) / (y_high - y_low) * plot_height
+
+    half_marker = LARGE_POINT_SIZE * scale / 2.0
+    obstacles: list[LabelBox] = []
+    for x, y in points:
+        px_x, px_y = to_px(x, y)
+        obstacles.append((px_x - half_marker, px_y - half_marker, px_x + half_marker, px_y + half_marker))
+    for x, y, text, position in texts:
+        obstacles.append(_text_box(*to_px(x, y), len(text) * char_px, text_height, position))
+    positions: list[str] = []
+    for value, (_, text) in zip(reference_values, references, strict=True):
+        if value is None:
+            positions.append(REFERENCE_LABEL_POSITIONS[0])
+            continue
+        line_y = to_px(x_low, value)[1]
+        width = len(text) * char_px
+        candidates = []
+        for position in REFERENCE_LABEL_POSITIONS:
+            x0 = 0.0 if position.endswith("left") else plot_width - width
+            y0 = line_y + DIRECT_LABEL_GAP_PX / 2.0 if position.startswith("top") else line_y - DIRECT_LABEL_GAP_PX / 2.0 - text_height
+            box = (x0, y0, x0 + width, y0 + text_height)
+            candidates.append((sum(_overlap_area(box, other) for other in obstacles), position, box))
+        _, best_position, best_box = min(candidates, key=lambda candidate: candidate[0])
+        obstacles.append(best_box)
+        positions.append(best_position)
+    return positions
+
+
+def _figure_marks(figure: go.Figure, log_y: bool) -> tuple[list[tuple[float, float]], list[tuple[float, float, str, str]]]:
+    """Punkty liczbowych śladów ``(x, y)`` i etykiety tekstowe ``(x, y, tekst, textposition)`` figury."""
+    points: list[tuple[float, float]] = []
+    texts: list[tuple[float, float, str, str]] = []
+    for trace in figure.data:
+        xs, ys = getattr(trace, "x", None), getattr(trace, "y", None)
+        if xs is None or ys is None:
+            continue
+        mode = str(getattr(trace, "mode", "") or "")
+        labels = getattr(trace, "text", None) if "text" in mode else None
+        raw_positions = getattr(trace, "textposition", None)
+        for index, (x_raw, y_raw) in enumerate(zip(xs, ys)):
+            x, y = _finite_float(x_raw), _axis_value(_finite_float(y_raw), log_y)
+            if x is None or y is None:
+                continue
+            if labels is not None and not isinstance(labels, str) and index < len(labels) and labels[index]:
+                position = raw_positions[index] if isinstance(raw_positions, list | tuple) else (raw_positions or "middle center")
+                texts.append((x, y, str(labels[index]), str(position)))
+            elif "markers" in mode or "lines" in mode or isinstance(trace, go.Box):
+                points.append((x, y))
+    return points, texts
+
+
+def _text_box(x: float, y: float, width: float, height: float, position: str) -> LabelBox:
+    """Prostokąt tekstu Plotly w pikselach dla ``textposition`` względem punktu zakotwiczenia ``(x, y)``."""
+    vertical, _, horizontal = position.partition(" ")
+    y0 = y + DIRECT_LABEL_GAP_PX / 2.0 if vertical == "top" else y - height - DIRECT_LABEL_GAP_PX / 2.0 if vertical == "bottom" else y - height / 2.0
+    x0 = x if horizontal == "right" else x - width if horizontal == "left" else x - width / 2.0
+    return (x0, y0, x0 + width, y0 + height)
+
+
+def _finite_float(value: Any) -> float | None:
+    """Liczba skończona albo ``None`` (tekst kategorii, ``NaN``, brak wartości)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _axis_value(value: float | None, log_y: bool) -> float | None:
+    """Współrzędna na osi Y: ``log10`` dla osi logarytmicznej (wartości dodatnie), bez zmian dla liniowej."""
+    if value is None or not log_y:
+        return value
+    return math.log10(value) if value > 0.0 else None
+
+
+def _x_bounds(figure: go.Figure, x_values: Sequence[float]) -> tuple[float, float]:
+    """Zakres osi X: jawny ``range`` figury albo rozpiętość danych z marginesem."""
+    explicit = figure.layout.xaxis.range
+    if explicit is not None and len(explicit) == 2 and all(_finite_float(bound) is not None for bound in explicit):
+        low, high = float(explicit[0]), float(explicit[1])
+        if high > low:
+            return low, high
+    return _padded_bounds(x_values)
+
+
+def _padded_bounds(values: Sequence[float]) -> tuple[float, float]:
+    """Najmniejsza i największa wartość z marginesem ``DIRECT_LABEL_AXIS_PADDING`` (rozpiętość co najmniej 1e-9)."""
+    low, high = (min(values), max(values)) if values else (0.0, 1.0)
+    padding = max(high - low, 1e-9) * DIRECT_LABEL_AXIS_PADDING
+    return low - padding, high + padding + (1e-9 if high == low else 0.0)
 
 
 def _apply_font_scale(figure: go.Figure, scale: ui.FontScale, height: int) -> None:
@@ -3527,7 +3705,7 @@ def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) 
         st.markdown(f"**{report_mgr.TITLE_FPR}**")
         ui.badge_row(_fpr_badges(tables))
         if tables.rows.empty:
-            st.caption(f"Brak wierszy {storage_mgr.FPR_RESULTS_NAME} dla wybranych algorytmów.")
+            st.caption("Brak wyników analizy FPR dla wybranych algorytmów.")
             return
         rows = _with_display_series(tables.rows)
         curve = _with_display_series(tables.curve)
@@ -3802,8 +3980,9 @@ def _fpr_curve_chart(curve: pd.DataFrame, summary: pd.DataFrame) -> None:
         line_dash=THRESHOLD_LINE_DASH,
         line_color=THRESHOLD_LINE_COLOR,
         annotation_text=FPR_TAU_TEXT,
-        annotation_position="top left",
+        annotation_position="top right",
     )
+    figure.update_xaxes(range=[-FPR_TAU_AXIS_PADDING, metrics.RANDOM_GUESS_BER + FPR_TAU_AXIS_PADDING])
     figure.update_yaxes(range=[-0.02, 1.02])
     figure.update_layout(legend_title_text=SERIES_AXIS_TITLE)
     _show_chart(
@@ -3832,7 +4011,7 @@ def _render_signature_view(
     entries = _signature_scenario_tables(str(session), path.stat().st_mtime_ns, series, attacks) if path.is_file() else []
     if not entries:
         with ui.tile(ui.TILE_NEUTRAL, f"{SIGNATURE_TILE_PREFIX}-empty"):
-            st.info(f"Brak wierszy {storage_mgr.SIGNATURE_RESULTS_NAME} dla wybranych algorytmów i ataków.")
+            st.info("Brak wyników weryfikacji podpisu dla wybranych algorytmów i ataków.")
         return
     colorscale = ui.heatmap_colorscale()
     for index, (scenario, table) in enumerate(entries):
@@ -4245,7 +4424,7 @@ def _render_summary(session: Path, results: pd.DataFrame, signature_results: pd.
             f"Grupowanie po {', '.join(metrics.SUMMARY_GROUP_COLUMNS)}; w komórkach metryk średnia ± odchylenie "
             f"standardowe próbkowe i {metrics.CONFIDENCE_LEVEL:.0%} przedział ufności średniej po obrazach [dolna; górna] "
             "(t-Studenta, przycięty do dziedziny metryki; brak przy n = 1), "
-            f"{metrics.SUMMARY_COUNT_COLUMN} – liczba wierszy grupy (obrazów). Te same liczby podaje CLI report."
+            f"{metrics.SUMMARY_COUNT_COLUMN} – liczba wierszy grupy (obrazów)."
         )
         if summary is not None:
             table = report_mgr.with_plugin_names(report_mgr.format_summary(summary, line_separator=" "))

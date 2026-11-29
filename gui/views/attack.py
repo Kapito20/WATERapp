@@ -74,8 +74,8 @@ def render() -> None:
     """Nagłówek, kreator ataków (panel zwijany: źródło, lista kaskad, akcja) i kafelki łańcuchów ataku."""
     ui.page_header(
         "Studio ataków",
-        "Etap attack poddaje każdy obraz ze znakiem każdemu atakowi lub kaskadzie z listy i zapisuje obrazy po ataku "
-        "w 2_attacked/.",
+        "Atak poddaje każdy obraz ze znakiem każdemu atakowi lub kaskadzie z listy i zapisuje obrazy po ataku "
+        "w bieżącej sesji.",
     )
     has_results = bool(storage_mgr.list_stage_images(storage_mgr.ATTACKED_STAGE))
     with ui.panel("Kreator ataków", PANEL_KEY, expanded=not has_results):

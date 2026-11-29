@@ -39,7 +39,7 @@ def render() -> None:
     """Nagłówek, panel konfiguracji (wiersz trzech kroków i kafelki wpisów), wynik etapu i porównanie gałęzi."""
     ui.page_header(
         "Studio osadzania znaku wodnego",
-        "Etap embed rozpoczyna nową analizę: bieżąca sesja przechodzi do previous/, a każdy wybrany algorytm "
+        "Osadzanie rozpoczyna nową analizę: bieżąca sesja staje się sesją poprzednią, a każdy wybrany algorytm "
         "osadza znak w tym samym nośniku 512x512 jako osobna gałąź.",
     )
     with ui.panel("Konfiguracja osadzania", PANEL_KEY, expanded=not _has_branches()):
@@ -206,7 +206,7 @@ def _render_branch(
                 f"Obraz źródłowy analizy → `{_source_path(manifest, image_name)}`",
                 f"{ui.ROLE_ORIGINAL} → `{ui.display_path(cover)}`",
                 f"{ui.ROLE_EMBEDDED} → `{ui.display_path(embedded)}`",
-                f"{ui.ROLE_EMBEDDING_MAP}: `metrics.difference_map` pary powyżej",
+                f"{ui.ROLE_EMBEDDING_MAP}: bezwzględna różnica jasności pary powyżej",
                 f"Algorytm {ui.plugin_label(plugin_key)} · params `{ui.format_plugin_params(plugin_key, params)}` · "
                 f"profil `{manifest['profile']}` · ładunek `{ui.format_payload(manifest['payload'])}`",
             ]
