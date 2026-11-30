@@ -75,6 +75,21 @@ Odstępstwa od artykułu:
   skali α ∈ [0,01; 0,09] z tabel I–II, który odnosi się do wartości pikseli obrazu znaku.
 - Nośnikiem jest kanał Y z pomostu YCbCr o rozmiarze 512x512; artykuł używa szarej Leny
   256x256 i znaku 128x128.
+
+Różnice względem wariantu najbliższego artykułowi O. Jane, E. Elbaşı, H. G. İlk (2014, DOI:
+10.1016/S1665-6423(14)70091-4; wtyczka użytkownika o kluczu ``nblind_dwt_svd``); wspólne są tylko
+pierwszy poziom DWT Haar i rozkład SVD:
+- Podpasmo: LH i HL zamiast LL.
+- SVD: bloki 4x4 (8192 bloki) zamiast jednego rozkładu podpasma 256x256.
+- Reguła: kwantyzacja QIM największej wartości osobliwej bloku zamiast U·(S + α·W)·Vᵀ z obrazem znaku W.
+- Odczyt: ślepy, z parzystości węzła kraty, zamiast rzutu Uᵀ·LL*·V − S na bazę SVD oryginału
+  (``reference_image``) z progiem TH = 0,5.
+- Pojemność i redundancja: 8192 bity po jednym bloku na bit zamiast 4096 bitów po 64 (profil A) albo
+  16 (profil B) elementów W z głosowaniem większościowym.
+- Siła: krok Δ = 52 zamiast współczynnika α = 7,0; tutaj PSNR spada z liczbą bitów (profil B o ok. 6 dB),
+  tam zależy od udziału jedynek w ładunku.
+- Obcinanie do [0, 255]: kompensacja bloków 8x8 pikseli; wariant artykułu jej nie ma.
+- Klucz ``seed`` (permutacja bloków) istnieje tylko tutaj; wariant artykułu nie ma klucza.
 """
 
 from typing import Any

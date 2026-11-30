@@ -143,7 +143,7 @@ WYJŚCIE:  odczytane[0..expected_length-1] ∈ {0, 1}
 ## 4. Decyzje projektowe
 
 1. **Wybór metody:** zestaw potrzebował odpornej, ślepej metody DCT obok kruchej wtyczki `DCT-RDH`. Wybrano STDM, bo ma ścisłe uzasadnienie w teorii informacji, wzór na zniekształcenie w postaci zamkniętej i nie potrzebuje danych pomocniczych.
-2. **Opracowanie wyłącznie na podstawie dokumentacji kontraktu:** wtyczkę napisano bez wglądu w kod silnika, z użyciem kontraktu, szablonu `plugin_template.py`, `test.py` i `test_plugin.py`. Przyjęto ją bez zmian w pliku, co jednocześnie sprawdziło kompletność zasad tworzenia wtyczek. Wtyczka pozostaje w `workspace/plugins/` jako przykład dołączenia własnego algorytmu.
+2. **Opracowanie wyłącznie na podstawie dokumentacji kontraktu:** wtyczkę opracował zewnętrzny inżynier na podstawie opisu kontraktu, szablonu `plugin_template.py`, `test.py` i `test_plugin.py`. Przyjęto ją bez zmian w pliku, co jednocześnie sprawdziło kompletność zasad tworzenia wtyczek. Wtyczka pozostaje w `workspace/plugins/` jako przykład dołączenia własnego algorytmu.
 3. **Wektor hosta i dziedzina (odstępstwo od artykułu):** artykuł definiuje STDM dla dowolnego wektora i nie wskazuje transformaty. Przyjęto $L = 16$ współczynników średniego pasma DCT bloku $8 \times 8$, po jednym bicie na blok, co daje dokładnie 4096 bitów (Profil B).
 4. **Osobny wektor $\mathbf{v}$ i dither dla każdego bloku:** artykuł zaleca wektor pseudolosowy dla rozproszenia zniekształcenia i dopuszcza różne sekwencje ditheru w blokach. Zmniejsza to regularność wzoru i utrudnia jego odtworzenie.
 5. **Brak kodowania korekcyjnego:** odpowiada przypadkowi „uncoded” artykułu ($z_i = b_i$), żeby BER mierzył samą modulację, porównywalnie z innymi wtyczkami.
@@ -159,7 +159,18 @@ WYJŚCIE:  odczytane[0..expected_length-1] ∈ {0, 1}
 
 Źródło: sesje `bows100_A_compare_all7_logo` (Profil A), `bows100_B_compare_classic6_logo` (Profil B) i `bows100_A_fpr_all7_rand42` (FPR). W nawiasach kwadratowych 95% CI średniej.
 
-@@TABLE:dct_stdm@@
+| Metryka | Profil A (1024 bity) | Profil B (4096 bitów) |
+|---|---|---|
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 40,28 ± 0,26 [40,23; 40,33]; 39,24–40,71 | 34,36 ± 0,24 [34,31; 34,41]; 33,31–34,64 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9692 ± 0,0167 [0,9659; 0,9725] | 0,8902 ± 0,0578 [0,8787; 0,9017] |
+| **BER bez ataku** (średnia) | 0,0000 (maks. 0,0000) | 0,0000 (maks. 0,0000) |
+| **Obrazy spełniające progi bez ataku** | 87/100 | 0/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,217 [0,216; 0,219] | 0,209 [0,208; 0,211] |
+| **Najmniejszy BER (3 ataki)** | JPEG 75 – 0,000; szum σ = 5 – 0,000; sól i pieprz 1% – 0,060 | JPEG 75 – 0,000; szum σ = 5 – 0,000; sól i pieprz 1% – 0,056 |
+| **Największy BER (3 ataki)** | obrót 5° – 0,520; skala 0,5 – 0,455; mediana 3 – 0,389 | obrót 5° – 0,504; skala 0,5 – 0,439; mediana 3 – 0,369 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,488 / 0,000 | 0,469 / 0,000 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,500 | — |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 6,1 / 2,7 | 23,1 / 4,2 |
 
 **Przebieg parametru ataku (Profil A, średni BER, sesja `bows100_A_attack-sweep_robust4_logo`):**
 

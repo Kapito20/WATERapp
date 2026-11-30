@@ -8,13 +8,15 @@ Uruchomienie z korzenia repozytorium; wydania powstają w katalogu nadrzędnym (
     python deployment.py --dry-run        # lista plików i rozmiarów bez kopiowania
 
 ``WMBench`` zawiera README, licencję, zależności bez narzędzi deweloperskich, silnik ``core/``, CLI,
-GUI, wtyczki bazowe z wagami, ``test.py`` i ``test_plugin.py`` (bramka wczytania wtyczki użytkownika)
-oraz ``workspace/`` z datasetami, logo ładunku, wtyczkami użytkownika, presetami analizy i niezapisanymi
-sesjami ``current/`` i ``previous/``; ``saved/``, ``uploads/`` i dziennik błędów są puste.
+GUI, ``test.py`` i ``test_plugin.py`` (bramka wczytania wtyczki użytkownika), wyłącznie algorytmy zestawu
+projektowego (wtyczki klasyczne i ``PROJECT_USER_PLUGINS``, bez HiDDeN) oraz ``workspace/`` z datasetami,
+logo ładunku, presetami i zapisanymi sesjami o prefiksie ``PROJECT_PREFIX``; ``current/``, ``previous/``,
+``uploads/`` i dziennik błędów są puste. Pełny zestaw wtyczek i sesji ma tylko repozytorium.
 ``WATERapp_SDK`` zawiera kontrakt i szablon wtyczki, wtyczki wzorcowe (klasyczne i HiDDeN),
 moduły ``core`` wymagane przez ``test.py`` i ``test_plugin.py`` oraz obrazy testowe – bez GUI, CLI
-i ataków DL. Oba wydania mają ``docs/`` z opisami algorytmów wtyczek bazowych i użytkownika,
-kopiowanymi bez końcowej sekcji odwołań wewnętrznych repozytorium (``INTERNAL_SECTION``).
+i ataków DL. Oba wydania mają ``docs/`` z opisami algorytmów, kopiowanymi bez końcowej sekcji odwołań
+wewnętrznych repozytorium (``INTERNAL_SECTION``): ``WATERapp_SDK`` wszystkie, a ``WMBench`` tylko opisy
+zestawu projektowego z własnym spisem (``docs_readme``) i uzasadnienie zmian w rodzinie DWT (``DWT_DESIGN_DOC``).
 
 Pliki są wybierane z listy dozwolonych wzorców (nic spoza listy nie trafia do wydania), a README
 wydania pochodzi z katalogu ``deploy/``. Wydanie powstaje w folderze tymczasowym ``../.<nazwa>.build``
@@ -73,8 +75,9 @@ class Release:
     """Skład wydania: wzorce plików względem korzenia repozytorium i puste katalogi robocze.
 
     ``required`` – każdy wzorzec musi dopasować co najmniej jeden plik; ``optional`` – pliki pobierane
-    lub dane lokalne (brak daje ostrzeżenie); ``trees`` – katalogi kopiowane rekurencyjnie, gdy istnieją;
-    ``requirements`` – pakiety wydania (``None``: wszystkie poza deweloperskimi).
+    lub dane lokalne (brak daje ostrzeżenie); ``trees`` – wzorce katalogów kopiowanych rekurencyjnie, gdy istnieją;
+    ``requirements`` – pakiety wydania (``None``: wszystkie poza deweloperskimi); ``docs_readme`` – szablon
+    z ``deploy/`` zastępujący ``docs/README.md``.
     """
 
     name: str
@@ -84,6 +87,7 @@ class Release:
     trees: tuple[str, ...]
     empty_dirs: tuple[str, ...]
     requirements: frozenset[str] | None
+    docs_readme: str | None = None
 
     @property
     def target(self) -> Path:
@@ -96,14 +100,20 @@ class Release:
         return OUTPUT_ROOT / f".{self.name}{BUILD_SUFFIX}"
 
 
+CLASSIC_PLUGIN_SOURCES: tuple[str, ...] = ("plugins/*.py", "plugins/classic/*.py")
 PLUGIN_SOURCES: tuple[str, ...] = (
-    "plugins/*.py",
-    "plugins/classic/*.py",
+    *CLASSIC_PLUGIN_SOURCES,
     "plugins/deep_learning/*.py",
     "plugins/deep_learning/checkpoints/hidden64.pt",
 )
 PLUGIN_TEST_SOURCES: tuple[str, ...] = ("LICENSE", "test.py", "test_plugin.py", "src/example.png", "src/logo.png")
-ALGORITHM_DOCS: tuple[str, ...] = ("docs/README.md", "docs/0[1-9]_*.md")
+ALGORITHM_DOCS: tuple[str, ...] = ("docs/README.md", "docs/[0-9][0-9]_*.md")
+PROJECT_DOCS: tuple[str, ...] = ("docs/0[1-5]_*.md", "docs/07_*.md", "docs/08_*.md", "docs/10_*.md")
+"""Opisy zestawu projektowego; pozostałe (HiDDeN, DWT-Haar-SVD) dotyczą wtyczek spoza ``WMBench``."""
+PROJECT_USER_PLUGINS: tuple[str, ...] = ("cocoa", "dct_stdm", "nblind_dwt_svd")
+PROJECT_PREFIX: str = "proj_"
+"""Początek nazw presetów i zapisanych sesji zestawu projektowego."""
+DWT_DESIGN_DOC: str = "docs/Opracowanie_autorskiego_algorytmu.md"
 DOWNLOADED_HIDDEN_WEIGHTS: str = "plugins/deep_learning/checkpoints/hidden_replicate.pth"
 
 RELEASES: dict[str, Release] = {
@@ -119,17 +129,14 @@ RELEASES: dict[str, Release] = {
             "gui/theme.css",
             "gui/.streamlit/config.toml",
             "gui/views/*.py",
-            *PLUGIN_SOURCES,
-            *ALGORITHM_DOCS,
+            *CLASSIC_PLUGIN_SOURCES,
+            *(f"workspace/plugins/{key}_plugin.py" for key in PROJECT_USER_PLUGINS),
+            f"workspace/presets/{PROJECT_PREFIX}*.json",
+            *PROJECT_DOCS,
+            DWT_DESIGN_DOC,
         ),
-        optional=(
-            "core/checkpoints/bmshj2018-factorized-prior-*.pth.tar",
-            DOWNLOADED_HIDDEN_WEIGHTS,
-            "workspace/payloads/*",
-            "workspace/plugins/*_plugin.py",
-            "workspace/presets/*.json",
-        ),
-        trees=("workspace/datasets", "workspace/current", "workspace/previous"),
+        optional=("core/checkpoints/bmshj2018-factorized-prior-*.pth.tar", "workspace/payloads/*"),
+        trees=("workspace/datasets", f"workspace/saved/{PROJECT_PREFIX}*"),
         empty_dirs=(
             "workspace/datasets",
             "workspace/payloads",
@@ -142,6 +149,7 @@ RELEASES: dict[str, Release] = {
             "workspace/logs",
         ),
         requirements=None,
+        docs_readme="README_WMBench_docs.md",
     ),
     "sdk": Release(
         name="WATERapp_SDK",
@@ -178,7 +186,7 @@ def collect_manifest(release: Release) -> Manifest:
     """Lista plików wydania z wzorców ``required``, ``optional`` i drzew ``trees``.
 
     Raises:
-        BuildError: Wymagany wzorzec nie dopasował żadnego pliku albo brak README wydania.
+        BuildError: Wymagany wzorzec nie dopasował żadnego pliku albo brak szablonu README z ``deploy/``.
     """
     files: dict[str, Path] = {}
     warnings: list[str] = []
@@ -197,10 +205,14 @@ def collect_manifest(release: Release) -> Manifest:
         if not matches:
             warnings.append(f"brak danych w {tree}/ – wydanie ma pusty katalog")
         files.update(matches)
-    readme = TEMPLATES_DIR / release.readme
-    if not readme.is_file():
-        raise BuildError(f"{release.name}: brak README wydania {readme.relative_to(REPO_ROOT).as_posix()}.")
-    files["README.md"] = readme
+    templates = {"README.md": release.readme}
+    if release.docs_readme is not None:
+        templates["docs/README.md"] = release.docs_readme
+    for relative, template in templates.items():
+        source = TEMPLATES_DIR / template
+        if not source.is_file():
+            raise BuildError(f"{release.name}: brak README wydania {source.relative_to(REPO_ROOT).as_posix()}.")
+        files[relative] = source
     return Manifest(files, warnings)
 
 
@@ -212,12 +224,14 @@ def _matching_files(pattern: str) -> dict[str, Path]:
     }
 
 
+def _tree_roots(tree: str) -> list[Path]:
+    return [path for path in sorted(REPO_ROOT.glob(tree)) if path.is_dir()]
+
+
 def _tree_files(tree: str) -> dict[str, Path]:
-    root = REPO_ROOT / tree
-    if not root.is_dir():
-        return {}
     return {
         path.relative_to(REPO_ROOT).as_posix(): path
+        for root in _tree_roots(tree)
         for path in sorted(root.rglob("*"))
         if path.is_file() and not _is_ignored(path)
     }
@@ -349,8 +363,9 @@ def summary_lines(release: Release, manifest: Manifest) -> list[str]:
     """
     lines: list[str] = []
     grouped: dict[str, list[Path]] = {}
+    roots = [root.relative_to(REPO_ROOT).as_posix() for tree in release.trees for root in _tree_roots(tree)]
     for relative, source in manifest.files.items():
-        tree = next((tree for tree in release.trees if relative.startswith(f"{tree}/")), None)
+        tree = next((root for root in roots if relative.startswith(f"{root}/")), None)
         if tree is None:
             lines.append(f"  {relative}")
             continue

@@ -141,27 +141,34 @@ ETAP 3: Miękkie głosowanie trzech kopii
 
 ---
 
-## 5. Miejsce na ocenę
+## 5. Ocena
 
-*(Do uzupełnienia na podstawie sesji `bows100_A_compare_all7_logo` (HiDDeN `strength = 1.0` obok 6 algorytmów klasycznych, 100 obrazów, Profil A) z etapu `19.1`)*
+### 5.1. Wyniki liczbowe (100 obrazów BOWS2, Profil A)
 
-### 5.1. Podsumowanie wyników liczbowych (100 obrazów, Profil A)
+Źródło: sesje `bows100_A_compare_all7_logo` i `bows100_A_fpr_all7_rand42`. W nawiasach kwadratowych 95% CI średniej. Kolumny oznaczone gwiazdką to pomiar uzupełniający tym samym silnikiem, zbiorem, logo i atakami; FPR z ładunkiem `random` (seed 42).
 
-| Metryka / scenariusz | `strength = 1.0` (~40 dB) | `strength = 2.0` (~34 dB, opcj.) | Uwagi / źródło sesji |
-|---|---|---|---|
-| **PSNR osadzenia [dB]** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **SSIM osadzenia** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER bez ataku (`none`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Średni BER po atakach klasycznych** (równo ważony, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najlepsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najgorsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER po atakach DL (`dl_regen` / `dl_adv`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **FPR przy $\tau = 0{,}15$ (ładunek `random`)** | `[DO UZUPEŁNIENIA]` | — | |
-| **Średni czas `embed` / `extract` [ms] (CPU)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
+| Metryka | `strength = 1.0` | `strength = 2.0`* |
+|---|---|---|
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 40,28 ± 2,48 [39,79; 40,77]; 36,56–47,29 | 34,33 ± 2,48 [33,84; 34,82]; 30,77–41,62 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9819 ± 0,0107 [0,9798; 0,9841] | 0,9381 ± 0,0280 [0,9325; 0,9436] |
+| **BER bez ataku** (średnia) | 0,0858 (maks. 0,3457) | 0,0088 (maks. 0,1670) |
+| **Obrazy spełniające progi bez ataku** | 1/100 | 0/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,263 [0,252; 0,274] | 0,153 [0,143; 0,163] |
+| **Najmniejszy BER (3 ataki)** | szum σ = 5 – 0,100; wycięcie 10% – 0,104; sól i pieprz 1% – 0,193 | wycięcie 10% – 0,012; szum σ = 5 – 0,015; sól i pieprz 1% – 0,068 |
+| **Największy BER (3 ataki)** | skala 0,5 – 0,382; obrót 5° – 0,356; JPEG 75 – 0,336 | skala 0,5 – 0,297; mediana 3 – 0,235; obrót 5° – 0,234 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,476 / 0,098 | 0,462 / 0,010 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,500 | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,500 |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 270,2 / 394,8 | 252,5 / 337,8 |
 
-### 5.2. Ocena autorska i wnioski
+### 5.2. Ocena i wnioski
 
-* **Niedostrzegalność (jakość wizualna i działanie mapy JND):** `[miejsce na ocenę]`
-* **Odporność na ataki sygnałowe, geometryczne i DL:** `[miejsce na ocenę]`
-* **Zestawienie podejścia głębokiego (DL) z metodami klasycznymi przy 1024 bitach:** `[miejsce na ocenę]`
-* **Ocena końcowa / werdykt:** `[miejsce na ocenę]`
+* **Niedostrzegalność (jakość wizualna i działanie mapy JND):** przy `strength = 1.0` średnio 40,28 dB i SSIM 0,9819; rozrzut 36,56–47,29 dB wynika z mapy JND, która dopuszcza większe zmiany w teksturach (korelacja rang PSNR z gradientem −0,93). Przy `strength = 2.0` PSNR spada do 34,33 dB, poniżej progu 38 dB na 89 obrazach, choć BER bez ataku (średnio 0,0088) spełnia próg 0,01 na 82 obrazach.
+* **Odporność na ataki sygnałowe, geometryczne i DL:** przy 40 dB BER bez ataku wynosi 0,0858 i tylko 1 obraz spełnia wszystkie progi, więc ocena odporności opiera się na samym BER i NCC. Metoda nie wygrywa w żadnej kategorii sygnałowej, ale jako jedyna zachowuje część znaku po obrocie o 5° (0,356 wobec 0,475–0,520 metod klasycznych; przy `strength = 2.0` 0,234). Atak adwersarialny prawie jej nie szkodzi (0,098), a regeneracja neuronowa usuwa znak (0,476).
+* **Zestawienie podejścia głębokiego (DL) z metodami klasycznymi przy 1024 bitach:** średni BER po atakach klasycznych 0,263 przy 40 dB jest gorszy niż w DCT-STDM (0,217) i DWT-DCT (0,156). Podwojenie siły obniża go do 0,153, lecz kosztem ok. 6 dB, czyli poza porównaniem przy równej jakości. Czas na CPU jest co najmniej 10 razy dłuższy niż metod klasycznych.
+* **Werdykt:** sieć trenowana na krótki ładunek nie przenosi się bez strat na 1024 bity w 64 małych kaflach. Jej zaletą jest częściowa odporność geometryczna; do rankingu przy 40 dB wnosi głównie punkt odniesienia dla metod DL.
+
+---
+
+## 6. Odwołania wewnętrzne repozytorium
+
+Dodatek D3: `docs/d3_HiDDeN.md` (trening własny `training/train_hidden.py`, miękkie łączenie kopii §3.3); osobne raportowanie DL: `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` §4.6; pomiar `strength = 2.0` na 100 obrazach: wpis `logs/dev_journal.md` z 2026-11-30; zestawienie: `docs/dokumentacja.md` §4.8 i §8.8.

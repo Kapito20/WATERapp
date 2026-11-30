@@ -19,6 +19,7 @@ WATERapp/
 │
 ├── deploy/                      # README wydań, kopiowane przez deployment.py jako README.md
 │   ├── README_WMBench.md
+│   ├── README_WMBench_docs.md   # Spis opisów algorytmów wydania WMBench (kopiowany jako docs/README.md)
 │   └── README_SDK.md
 │
 ├── src/                         # Domyślne pliki testowe dla test.py

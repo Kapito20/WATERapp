@@ -25,7 +25,7 @@ WATERapp_SDK/
 │   └── deep_learning/         wtyczka wzorcowa hidden (HiDDeN) z wagami w checkpoints/
 ├── core/                      moduły silnika używane przez testy: obraz 512x512, ładunek, ataki klasyczne, metryki, potok
 ├── src/                       example.png (obraz nośny kalibracji) i logo.png (logo ładunku)
-├── docs/                      opisy 9 algorytmów (spis: docs/README.md): teoria, pseudokod, decyzje projektowe, ocena
+├── docs/                      opisy 10 algorytmów (spis: docs/README.md): teoria, pseudokod, decyzje projektowe, ocena
 ├── workspace/                 katalog roboczy testów (plugins/, logs/)
 ├── test.py                    szybka kontrola kontraktu i kalibracja siły
 └── test_plugin.py             pełna weryfikacja wtyczki (bramka wczytania do WMBench)
@@ -52,7 +52,7 @@ class WatermarkPlugin(BasePlugin):
 
 ## Opisy algorytmów
 
-Katalog `docs/` pokazuje, jak artykuły naukowe przeniesiono na wtyczki. Pliki 01–06 opisują wtyczki wzorcowe z tego zestawu, a 07–09 wtyczki użytkownika, których kod jest w wydaniu WMBench (`workspace/plugins/`): odporną DCT-STDM przyjętą bez zmian, widoczną COCOA przyjętą z ostrzeżeniami kalibracji oraz DWT-Haar-SVD odrzuconą przez `test_plugin.py` z powodu danych pomocniczych wyprowadzonych z ładunku.
+Katalog `docs/` pokazuje, jak artykuły naukowe przeniesiono na wtyczki. Pliki 01–06 opisują wtyczki wzorcowe z tego zestawu, a 07, 08 i 10 wtyczki użytkownika, których kod jest w wydaniu WMBench (`workspace/plugins/`): odporną DCT-STDM przyjętą bez zmian, widoczną COCOA przyjętą z ostrzeżeniami kalibracji i nieślepą nBLIND-DWT-SVD. Plik 09 opisuje DWT-Haar-SVD, odrzuconą przez `test_plugin.py` z powodu danych pomocniczych wyprowadzonych z ładunku (kodu nie ma w wydaniu).
 
 ## Przebieg pracy
 

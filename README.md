@@ -32,6 +32,7 @@ Ten sam silnik (`core/engine.py`) obsługują GUI (Streamlit, 7 zakładek) i CLI
 | `dwt_dct` | DWT-DCT | DWT-DCT | nie | A, B | Singh, Multimedia Tools and Applications 2017 |
 | `dwt_svd` | DWT-SVD | DWT-SVD | tak | A, B | Lai, Tsai, IEEE TIM 2010 |
 | `dct_stdm` | DCT-STDM (wtyczka użytkownika) | DCT | tak | A, B | Chen, Wornell, IEEE Trans. Inf. Theory 2001 |
+| `nblind_dwt_svd` | nBLIND-DWT-SVD (wtyczka użytkownika, wariant najbliższy artykułowi) | DWT-SVD | nie | A, B | Jane, Elbaşı, İlk, JART 2014 |
 | `hidden` | HiDDeN (sieć neuronowa) | DL | tak | A | Zhu i in., ECCV 2018 |
 
 Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu; opisy teorii, pseudokodu, decyzji i wyników zawiera `docs/` (plik na algorytm, spis: `docs/README.md`). Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
@@ -366,6 +367,8 @@ Badanie statystyczne pracy to 7 sesji zapisanych w `workspace/saved/`, każda od
 | `classic5_A_compare_all7_logo` | sesja pokazowa: jak pierwsza, 5 obrazów `classic/` | 385 | 1 min | 180 MB |
 
 Czasy zmierzono z atakami DL na GPU RTX 3050; razem ok. 67 min i 14 GB. Ładunek sesji ze znakiem to logo rozpoznawalne wzrokowo: `workspace/payloads/verified_badge_32.png` w Profilu A i `src/logo.png` w Profilu B. Plan FPR używa ładunku `random`, bo referencja `Bin(K, 1/2)` wymaga bitów równomiernych.
+
+Oprócz nich `workspace/saved/` i `workspace/presets/` zawierają 6 sesji zestawu projektowego `proj_a_*` (7 algorytmów z literatury) i `proj_b_*` (DWT-DCT, DWT-SVD, nBLIND-DWT-SVD): Profil A, Profil B i FPR. Wydanie WMBench ma tylko te sesje i 8 algorytmów (bez HiDDeN).
 
 **Wymagania:** `workspace/datasets/bows2_100/` i `workspace/datasets/classic/` ([Dane wejściowe](#dane-wejściowe)), wagi `hidden_replicate.pth` i `bmshj2018-factorized-prior-3-5c6f152b.pth.tar` ([Wagi modeli DL](#wagi-modeli-dl)), logo `workspace/payloads/verified_badge_32.png` oraz wczytana wtyczka DCT-STDM (pliki z wydania WMBench; poza Gitem):
 

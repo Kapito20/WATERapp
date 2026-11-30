@@ -160,35 +160,49 @@ ETAP 3: Decyzja większościowa
 ## 4. Decyzje projektowe
 
 1. **Klucz jako osobna permutacja każdego poziomu (zamiast maski binarnej):** w artykule klucz wybierał podzbiór pozycji. Oznaczanie wszystkich pozycji z osobną cykliczną permutacją na każdym poziomie gwarantuje, że każdy poziom niesie komplet bitów i poprawnie działa tryb `"coarsest"` z Rys. 3 artykułu.
-2. **Kalibracja parametru `q`:** wartość $Q = 4$ z artykułu dawała na `src/example.png` PSNR = 42,46 dB (powyżej okna kalibracji 40 ± 1 dB), natomiast $Q = 2$ dawało 35,49 dB (SSIM = 0,920). Wybrano domyślnie **`q = 3`**, uzyskując **PSNR = 39,86 dB**, SSIM = 0,9626 i BER = 0 bez ataku dla Profilu A (Profil B: 39,85 dB, SSIM = 0,9628, BER = 0,0078). Wartości dla odrzuconych $Q$ zmierzono przed wprowadzeniem addytywnego scalania luminancji, które nie zmienia wniosku.
-3. **Udostępnienie `extraction_levels` jako parametru sterowalnego:** pomiary na 6 obrazach (`src/example.png` i `classic`, ładunek `random`) potwierdziły kluczową obserwację z Rys. 3 publikacji — przełączenie z `"all"` na `"coarsest"` drastycznie obniża średni BER po atakach (JPEG: 0,288 → 0,100; `gaussian_blur`: 0,287 → 0,066; `median`: 0,367 → 0,181; `scaling`: 0,413 → 0,227) kosztem niewielkiego BER bez ataku (0 → 0,0046). Domyślnie pozostawiono `"all"` (BER = 0 bez ataku).
+2. **Kalibracja parametru `q`:** wartość $Q = 4$ z artykułu dawała na `src/example.png` PSNR = 42,84 dB (powyżej okna kalibracji 40 ± 1 dB), natomiast $Q = 2$ dawało 35,32 dB (SSIM = 0,919). Wybrano domyślnie **`q = 3`**, uzyskując **PSNR = 39,86 dB**, SSIM = 0,9626 i BER = 0 bez ataku dla Profilu A (Profil B: 39,85 dB, SSIM = 0,9628, BER = 0,0078).
+3. **Udostępnienie `extraction_levels` jako parametru sterowalnego:** pomiary na 6 obrazach (`src/example.png` i `classic`, ładunek `random`) potwierdziły kluczową obserwację z Rys. 3 publikacji — przełączenie z `"all"` na `"coarsest"` drastycznie obniża średni BER po atakach (JPEG: 0,288 → 0,100; `gaussian_blur`: 0,287 → 0,066; `median`: 0,367 → 0,181; `scaling`: 0,413 → 0,227) kosztem niewielkiego BER bez ataku (0 → 0,0046). Pomiar na 100 obrazach (§5) ujawnił jednak duży koszt po szumie sól i pieprz, po wycięciu i bez ataku, dlatego domyślnie pozostawiono `"all"`.
 4. **Dynamiczna pojemność (`effective_capacity_bits`):** pojemność powiązano z parametrem `level` (`(512 >> self.level) ** 2`), co naprawiło błąd zaniżonego/zawyżonego liczenia BER przy `level = 4` w Profilu B.
 5. **Obsługa przypadków brzegowych:** pozycje z $\Delta \le 10^{-9}$ nie przenoszą bitu i nie głosują; węzeł docelowy ograniczono do $[f_{k_1}, f_{k_3}]$ (zachowanie kolejności trójki); remisy w głosowaniu rozstrzyga deterministyczny `default_rng(seed)`.
 6. **Równe wagi głosów (bez ważenia przez $\Delta$):** mimo zaobserwowanego błędu zaokrąglenia na poziomie 1 w Profilu B (na `src/example.png` BER = 0,0078, a na 100 obrazach BOWS2 średnio 0,0128 i powyżej 0,01 na 20 obrazach), pozostawiono równe wagi głosów wierne oryginalnemu równaniu artykułu.
 
 ---
 
-## 5. Miejsce na ocenę
+## 5. Ocena
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
+### 5.1. Wyniki liczbowe (100 obrazów BOWS2)
 
-### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
+Źródło: sesje `bows100_A_compare_all7_logo` (Profil A), `bows100_B_compare_classic6_logo` (Profil B) i `bows100_A_fpr_all7_rand42` (FPR). W nawiasach kwadratowych 95% CI średniej. Kolumny oznaczone gwiazdką to pomiar uzupełniający tym samym silnikiem, zbiorem, logo i atakami; FPR z ładunkiem `random` (seed 42).
 
-| Metryka / scenariusz | Profil A (`all`) | Profil A (`coarsest`, opcj.) | Profil B (4096 bitów) |
+| Metryka | Profil A (`all`) | Profil A (`coarsest`)* | Profil B (`all`) |
 |---|---|---|---|
-| **PSNR osadzenia [dB]** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **SSIM osadzenia** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **BER bez ataku (`none`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **Średni BER po atakach klasycznych** (równo ważony, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **Najlepsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **Najgorsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **BER po atakach DL (`dl_regen` / `dl_adv`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
-| **FPR przy $\tau = 0{,}15$ (ładunek `random`)** | `[DO UZUPEŁNIENIA]` | — | — |
-| **Średni czas `embed` / `extract` [ms]** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` |
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 40,55 ± 4,18 [39,73; 41,38]; 34,43–53,21 | 40,55 ± 4,18 [39,73; 41,38]; 34,43–53,21 | 40,57 ± 4,18 [39,74; 41,40]; 34,51–53,35 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9855 ± 0,0050 [0,9845; 0,9865] | 0,9855 ± 0,0050 [0,9845; 0,9865] | 0,9855 ± 0,0050 [0,9845; 0,9865] |
+| **BER bez ataku** (średnia) | 0,0036 (maks. 0,2275) | 0,0327 (maks. 0,2822) | 0,0128 (maks. 0,3545) |
+| **Obrazy spełniające progi bez ataku** | 59/100 | 23/100 | 41/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,272 [0,262; 0,281] | 0,244 [0,233; 0,256] | 0,330 [0,322; 0,339] |
+| **Najmniejszy BER (3 ataki)** | wycięcie 10% – 0,006; sól i pieprz 1% – 0,048; szum σ = 5 – 0,158 | wycięcie 10% – 0,101; rozmycie 3 – 0,105; JPEG 75 – 0,109 | wycięcie 10% – 0,021; sól i pieprz 1% – 0,145; szum σ = 5 – 0,265 |
+| **Największy BER (3 ataki)** | obrót 5° – 0,501; skala 0,5 – 0,448; mediana 3 – 0,428 | obrót 5° – 0,505; sól i pieprz 1% – 0,405; skala 0,5 – 0,286 | obrót 5° – 0,498; skala 0,5 – 0,473; mediana 3 – 0,464 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,482 / 0,476 | 0,431 / 0,236 | 0,492 / 0,485 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,502 | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,501 | — |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 25,1 / 17,5 | 24,7 / 9,1 | 22,0 / 12,0 |
 
-### 5.2. Ocena autorska i wnioski
+Średni BER w Profilu A dla poszczególnych ataków w obu trybach ekstrakcji (te same obrazy ze znakiem):
 
-* **Niedostrzegalność (jakość wizualna):** `[miejsce na ocenę]`
-* **Odporność na ataki sygnałowe, geometryczne i DL (w tym porównanie `all` vs `coarsest`):** `[miejsce na ocenę]`
-* **Przydatność praktyczna i rola w porównaniu:** `[miejsce na ocenę]`
-* **Ocena końcowa / werdykt:** `[miejsce na ocenę]`
+| Tryb | JPEG 75 | szum σ = 5 | sól i pieprz 1% | rozmycie 3 | mediana 3 | obrót 5° | skala 0,5 | wycięcie 10% | `dl_regen` | `dl_adv` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `all` | 0,257 | 0,158 | 0,048 | 0,328 | 0,428 | 0,501 | 0,448 | 0,006 | 0,482 | 0,476 |
+| `coarsest`* | 0,109 | 0,159 | 0,405 | 0,105 | 0,285 | 0,505 | 0,286 | 0,101 | 0,431 | 0,236 |
+
+### 5.2. Ocena i wnioski
+
+* **Niedostrzegalność (jakość wizualna):** średnio 40,55 dB, ale z rozrzutem 34,43–53,21 dB, bo szerokość przedziału $\Delta$ rośnie z lokalnym kontrastem (korelacja rang PSNR z gradientem −0,96). Próg PSNR ≥ 38 dB spełnia 61 obrazów. Jakość nie zależy od profilu (40,57 dB w Profilu B).
+* **Odporność na ataki sygnałowe, geometryczne i DL (w tym porównanie `all` vs `coarsest`):** w trybie domyślnym metoda dobrze znosi wycięcie (0,006) i szum sól i pieprz (0,048), a JPEG 75, rozmycie i mediana dają 0,26–0,43. Tryb `coarsest` zmniejsza BER po JPEG (0,257 → 0,109), rozmyciu (0,328 → 0,105), medianie (0,428 → 0,285), skalowaniu (0,448 → 0,286) i `dl_adv` (0,476 → 0,236), ale zwiększa go po szumie sól i pieprz (0,048 → 0,405), wycięciu (0,006 → 0,101) i bez ataku (0,0036 → 0,0327), bo głosują 4 kopie bitu zamiast 84. Jest to wymiana jednych odporności na inne, a nie poprawa bez kosztu: średni BER spada z 0,272 do 0,244, lecz progu bazowego BER ≤ 0,01 nie spełniają 44 obrazy zamiast 2.
+* **Przydatność praktyczna i rola w porównaniu:** czytelny przykład redundancji i głosowania. Jedyna metoda poza kruchą LSB, wobec której atak adwersarialny `dl_adv` jest skuteczny (BER 0,476 przy degradacji 39,49 dB), bo gęsta siatka węzłów w gładkich obszarach jest wrażliwa na bardzo małe zmiany.
+* **Werdykt:** metoda o stałej jakości względem długości ładunku, odporna na lokalne uszkodzenia; przed filtracją i kompresją chroni tylko tryb `coarsest`, którego nie ustawiono domyślnie z powodu niezerowego BER bez ataku (w Profilu B do 0,070 na obrazach deweloperskich).
+
+---
+
+## 6. Odwołania wewnętrzne repozytorium
+
+Klucz i permutacje: `logs/dev_journal.md` wpisy 7 i 25; kalibracja: wpisy 26 i 226; równe wagi głosów: wpis 27; `extraction_levels`: etap `11.2`, wpis 283; pojemność: etap `9.1`; pomiar `coarsest` na 100 obrazach: wpis z 2026-11-30; zestawienie: `docs/dokumentacja.md` §4.4 i §8; tło zmian: `docs/Opracowanie_autorskiego_algorytmu.md` §2.

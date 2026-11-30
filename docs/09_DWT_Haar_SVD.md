@@ -151,7 +151,7 @@ ETAP 3: Złożenie W* = W*1 + W*2 i dekodowanie bitów
 ## 4. Decyzje projektowe i zgodność z kontraktem
 
 1. **Wierność 1:1:** równania (1)–(5) artykułu zaimplementowano bez zmian. Dostosowania dotyczą wyłącznie interfejsu: nośnik $512\times 512$ (podpasma $256\times 256$ zamiast $128\times 128$), kanał $Y$ zamiast obrazu szarego oraz wektor bitów powiększany do binarnego obrazu znaku $256\times 256$.
-2. **Jawny błąd zamiast obejścia:** `extract()` bez kluczy zgłasza `ValueError`. Klucze można przekazać wyłącznie poza silnikiem metodami `get_extraction_keys()` i `set_extraction_keys()`. Odrzucono przechowywanie kluczy we wtyczce między etapami, bo ukryłoby to naruszenie kontraktu.
+2. **Jawny błąd zamiast obejścia:** `extract()` bez kluczy zgłasza `ValueError`. Klucze istnieją tylko w instancji, która wykonała `embed()`; poza silnikiem można je odczytać i przekazać metodami `get_extraction_keys()` i `set_extraction_keys()`.
 3. **Domyślne $\alpha = 0{,}05$:** środek zakresu z artykułu, bez kalibracji do okna 40 ± 1 dB.
 
 ### 4.1. Wynik bramki `test_plugin.py`
@@ -217,7 +217,7 @@ Wyniki DWT-Haar-SVD pochodzą z pomiaru poza silnikiem (§4.2 i §4.3; 100 obraz
 
 ### 5.2. Ocena i wnioski
 
-* **Wierność literaturze:** równania artykułu zaimplementowano bez zmian, a odczyt z kluczami jest bezbłędny bez ataku. Wysoka jakość i odporność z publikacji są więc odtwarzalne, ale tylko w protokole z przekazanymi kluczami.
+* **Wierność literaturze:** równania artykułu zaimplementowano bez zmian, a odczyt z kluczami jest bezbłędny bez ataku. Odczyt jest więc możliwy, ale tylko w protokole z przekazanymi kluczami.
 * **Wiarygodność odporności:** BER niższy niż w DWT-SVD QIM nie oznacza odporniejszego znaku. Atak niejednoznaczności i paradoks $\alpha$ pokazują, że odczyt odtwarza w dużej części klucze, dlatego metody nie można porównywać z pozostałymi po wartości BER.
 * **Znaczenie odrzucenia przez bramkę:** zakaz danych pomocniczych z ładunku i wymóg odczytu nową instancją wykrywają całą klasę schematów SVD, które przechowują $U_W, V_W$.
 * **Werdykt:** wtyczka demonstracyjna i dowód, że schemat z artykułu nie nadaje się do weryfikacji własności. Jej odpowiednikiem do zastosowań i porównań jest ślepa wtyczka DWT-SVD (QIM).
@@ -226,4 +226,4 @@ Wyniki DWT-Haar-SVD pochodzą z pomiaru poza silnikiem (§4.2 i §4.3; 100 obraz
 
 ## 6. Odwołania wewnętrzne repozytorium
 
-Zakaz danych pomocniczych i bezstanowość: `agents/project_rules/plugin.md` §1.4 i §6; porównanie z autorskim wariantem QIM: `docs/Opracowanie_autorskiego_algorytmu.md` §3 i §5 (pomiary sprzed zmiany logo testowego i scalania luminancji); pomiar 100 obrazów z kluczami i atak niejednoznaczności: wpis `logs/dev_journal.md` z 2026-11-30.
+Zakaz danych pomocniczych i bezstanowość: `agents/project_rules/plugin.md` §1.4 i §6; porównanie z autorskim wariantem QIM: `docs/Opracowanie_autorskiego_algorytmu.md` §3 i §5; pomiar 100 obrazów z kluczami i atak niejednoznaczności: wpis `logs/dev_journal.md` z 2026-11-30.

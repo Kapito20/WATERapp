@@ -151,34 +151,41 @@ ETAP 3: Złożenie wyniku
 ## 4. Decyzje projektowe
 
 1. **Wariant ślepy QIM zamiast addytywnego $S + \alpha W$ z artykułu:** oryginalna metoda Lai i Tsai (2010) oraz pokrewne (Jane i in., 2014) wymagają przy ekstrakcji macierzy $U_w, V_w$ wyliczonych z ładunku, co jest zakazane przez kontrakt wtyczki (atak niejednoznaczności). Zastosowano więc ślepy wariant QIM na blokach $4 \times 4$ (SVD całego podpasma $256 \times 256$ dałoby tylko 512 wartości osobliwych dla dwóch podpasm — mniej niż 1024 bity Profilu A). Wierną implementację artykułu z macierzami $U_w, V_w$ i pomiar ataku niejednoznaczności zawiera opis wtyczki DWT-Haar-SVD.
-2. **Kompensacja obcinania na blokach $8 \times 8$ i stała falka Haar:** bez kompensacji obcięcie pikseli poza `[0, 255]` dawało BER = 0,0107 bez ataku. Przesunięcie bloku $8 \times 8$ o stałą zmienia wyłącznie `cA` przy falce Haara, zerując BER bez ataku kosztem ≈ 4 dB PSNR.
-3. **Kalibracja kroku `delta`:** testowano $\Delta \in \{40, 44, 48, 52, 56, 64, 96\}$; wybrano **`delta = 52.0`**, uzyskując na `src/example.png` (Profil A) **PSNR = 40,14 dB**, SSIM = 0,9540 i BER = 0. Wartości z kalibracji (przed wprowadzeniem addytywnego scalania luminancji): 40 → 42,57 dB, 44 → 41,70 dB, 48 → 40,96 dB, 52 → 40,18 dB, 56 → 39,45 dB, 64 → 38,16 dB, 96 → 34,09 dB.
-4. **Celowe zachowanie nierówności nieostrej `quantized < second`:** sprawdzono zaostrzenie na `<=`, jednak równość $S'_1 = S_2$ zachodzi praktycznie wyłącznie w blokach całkowicie zerowych ($S = 0$, np. czarne tło). Zaostrzenie wymuszało podniesienie $S'_1$ do $\Delta$ i przesunięcie czarnych bloków o +26 poziomów jasności, obniżając PSNR Profilu A z 40,37 dB do **36,80 dB** bez żadnego zysku odporności. Pozostawiono warunek `<` (oba PSNR z tego samego pomiaru, wykonanego na wcześniejszym logo).
-5. **Wyjaśnienie anomalii `gaussian_blur` (BER do 0,747 na gładkim `4.2.01_splash`, średnio 0,641 na 100 obrazach BOWS2):** wykazano ilościowo, że nie jest to błąd kodu, lecz fundamentalna własność kwantyzacji QIM (brak niezmienniczości na skalowanie amplitudy $\gamma \in [1/4, 1/2)$ powodujący inwersję bitów z węzłów $\Delta$ i $\Delta/2$).
+2. **Kompensacja obcinania na blokach $8 \times 8$ i stała falka Haar:** bez kompensacji obcięcie pikseli poza `[0, 255]` dawało na `src/example.png` BER = 0,0098 bez ataku. Przesunięcie bloku $8 \times 8$ o stałą zmienia wyłącznie `cA` przy falce Haara, zerując BER bez ataku kosztem 3,7 dB PSNR.
+3. **Kalibracja kroku `delta`:** testowano $\Delta \in \{40, 44, 48, 52, 56, 64, 96\}$; wybrano **`delta = 52.0`**, uzyskując na `src/example.png` (Profil A) **PSNR = 40,14 dB**, SSIM = 0,9540 i BER = 0. Wartości kalibracji: 40 → 42,83 dB, 44 → 41,83 dB, 48 → 40,96 dB, 52 → 40,14 dB, 56 → 39,36 dB, 64 → 37,97 dB, 96 → 33,70 dB.
+4. **Celowe zachowanie nierówności nieostrej `quantized < second`:** sprawdzono zaostrzenie na `<=`, jednak równość $S'_1 = S_2$ zachodzi praktycznie wyłącznie w blokach całkowicie zerowych ($S = 0$, np. czarne tło). Zaostrzenie wymuszało podniesienie $S'_1$ do $\Delta$ i przesunięcie czarnych bloków o +26 poziomów jasności, obniżając PSNR Profilu A na `src/example.png` z 40,14 dB do **36,54 dB** bez zysku odporności (BER po rozmyciu 0,595 → 0,618). Pozostawiono warunek `<`.
+5. **Wyjaśnienie anomalii `gaussian_blur` (BER do 0,758 na gładkim `4.2.01_splash`, średnio 0,641 na 100 obrazach BOWS2):** wykazano ilościowo, że nie jest to błąd kodu, lecz fundamentalna własność kwantyzacji QIM (brak niezmienniczości na skalowanie amplitudy $\gamma \in [1/4, 1/2)$ powodujący inwersję bitów z węzłów $\Delta$ i $\Delta/2$).
 
 ---
 
-## 5. Miejsce na ocenę
+## 5. Ocena
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
+### 5.1. Wyniki liczbowe (100 obrazów BOWS2)
 
-### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
+Źródło: sesje `bows100_A_compare_all7_logo` (Profil A), `bows100_B_compare_classic6_logo` (Profil B) i `bows100_A_fpr_all7_rand42` (FPR). W nawiasach kwadratowych 95% CI średniej.
 
-| Metryka / scenariusz | Profil A (1024 bity) | Profil B (4096 bitów) | Uwagi / źródło sesji |
-|---|---|---|---|
-| **PSNR osadzenia [dB]** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **SSIM osadzenia** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER bez ataku (`none`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Średni BER po atakach klasycznych** (równo ważony, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najlepsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najgorsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER po atakach DL (`dl_regen` / `dl_adv`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **FPR przy $\tau = 0{,}15$ (ładunek `random`)** | `[DO UZUPEŁNIENIA]` | — | |
-| **Średni czas `embed` / `extract` [ms]** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
+| Metryka | Profil A (1024 bity) | Profil B (4096 bitów) |
+|---|---|---|
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 42,87 ± 2,41 [42,39; 43,34]; 37,31–47,51 | 36,60 ± 2,51 [36,10; 37,09]; 30,90–41,23 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9759 ± 0,0180 [0,9723; 0,9794] | 0,9149 ± 0,0607 [0,9028; 0,9269] |
+| **BER bez ataku** (średnia) | 0,0000 (maks. 0,0000) | 0,0000 (maks. 0,0000) |
+| **Obrazy spełniające progi bez ataku** | 91/100 | 24/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,325 [0,321; 0,328] | 0,323 [0,319; 0,326] |
+| **Najmniejszy BER (3 ataki)** | szum σ = 5 – 0,000; wycięcie 10% – 0,065; JPEG 75 – 0,121 | szum σ = 5 – 0,000; wycięcie 10% – 0,057; JPEG 75 – 0,121 |
+| **Największy BER (3 ataki)** | rozmycie 3 – 0,641; mediana 3 – 0,573; obrót 5° – 0,499 | rozmycie 3 – 0,642; mediana 3 – 0,574; obrót 5° – 0,497 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,503 / 0,001 | 0,500 / 0,001 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,501 | — |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 15,5 / 9,2 | 21,3 / 14,0 |
 
-### 5.2. Ocena autorska i wnioski
+### 5.2. Ocena i wnioski
 
-* **Niedostrzegalność (jakość wizualna):** `[miejsce na ocenę]`
-* **Odporność na ataki sygnałowe, geometryczne i DL (w tym anomalia `gaussian_blur`):** `[miejsce na ocenę]`
-* **Przydatność praktyczna i rola w porównaniu:** `[miejsce na ocenę]`
-* **Ocena końcowa / werdykt:** `[miejsce na ocenę]`
+* **Niedostrzegalność (jakość wizualna):** 42,87 dB i SSIM 0,9759 w Profilu A; 91 obrazów spełnia progi (8 odpada przez SSIM < 0,95, 2 przez PSNR < 38 dB, jeden z obu powodów). W odróżnieniu od innych metod lepiej wypadają obrazy teksturowane (korelacja rang +0,65): w gładkich blokach bity trafiają na węzły $\Delta/2$ i $\Delta$, czyli zmiana jest większa niż sam sygnał. W Profilu B PSNR spada do 36,60 dB.
+* **Odporność na ataki sygnałowe, geometryczne i DL (w tym anomalia `gaussian_blur`):** szum $\sigma = 5$ jest bezbłędny (BER 0,0003), JPEG 75 daje 0,121, a `dl_adv` 0,001. Rozmycie i mediana dają BER 0,641 i 0,573, czyli powyżej losowego, przy ujemnym NCC (−0,285 i −0,157): tłumienie $S_1$ systematycznie zamienia węzły kraty. Większe $\Delta$ poprawia JPEG (0,020 przy $\Delta = 82$), ale pogarsza rozmycie (0,686).
+* **Przydatność praktyczna i rola w porównaniu:** ślepy, bezpieczny odpowiednik schematu Laia i Tsaia. Wierna implementacja artykułu (DWT-Haar-SVD) pozwala „odczytać” fałszywy znak na 100 ze 100 obrazów, a wariant QIM daje 0 fałszywych alarmów na 100 obrazach nieoznaczonych.
+* **Werdykt:** dobra odporność na szum, umiarkowana na JPEG, brak odporności na filtrację. Naturalnym kierunkiem rozwoju jest kwantyzacja niezmiennicza względem skali (RDM) albo powielenie bitów w niewykorzystanych 87,5% bloków Profilu A.
+
+---
+
+## 6. Odwołania wewnętrzne repozytorium
+
+Wariant QIM: `agents/project_rules/plugin.md` §1.4 i §4.5, `logs/dev_journal.md` wpis 33; kompensacja: wpisy 34–35; kalibracja: wpisy 36 i 226; anomalia rozmycia i nierówność nieostra: etap `11.2`, wpisy 284 i 285; zestawienie: `docs/dokumentacja.md` §4.6 i §8; pełne uzasadnienie autorskiego wariantu i porównanie z wariantem Jane i in.: `docs/Opracowanie_autorskiego_algorytmu.md` §3 (§3.4) i `docs/10_nBLIND_DWT_SVD.md`.

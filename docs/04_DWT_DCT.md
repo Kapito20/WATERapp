@@ -152,27 +152,34 @@ ETAP 3: Odtworzenie nośników z oryginału i demodulacja (równanie 12)
 
 ---
 
-## 5. Miejsce na ocenę
+## 5. Ocena
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
+### 5.1. Wyniki liczbowe (100 obrazów BOWS2)
 
-### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
+Źródło: sesje `bows100_A_compare_all7_logo` (Profil A), `bows100_B_compare_classic6_logo` (Profil B) i `bows100_A_fpr_all7_rand42` (FPR). W nawiasach kwadratowych 95% CI średniej.
 
-| Metryka / scenariusz | Profil A (1024 bity) | Profil B (4096 bitów) | Uwagi / źródło sesji |
-|---|---|---|---|
-| **PSNR osadzenia [dB]** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **SSIM osadzenia** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER bez ataku (`none`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Średni BER po atakach klasycznych** (równo ważony, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najlepsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najgorsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER po atakach DL (`dl_regen` / `dl_adv`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **FPR przy $\tau = 0{,}15$ (ładunek `random`)** | `[DO UZUPEŁNIENIA]` | — | |
-| **Średni czas `embed` / `extract` [ms]** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
+| Metryka | Profil A (1024 bity) | Profil B (4096 bitów) |
+|---|---|---|
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 43,39 ± 3,95 [42,61; 44,17]; 38,22–53,57 | 40,95 ± 3,50 [40,26; 41,65]; 35,72–47,86 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9961 ± 0,0016 [0,9958; 0,9964] | 0,9919 ± 0,0024 [0,9914; 0,9924] |
+| **BER bez ataku** (średnia) | 0,0000 (maks. 0,0020) | 0,0000 (maks. 0,0015) |
+| **Obrazy spełniające progi bez ataku** | 100/100 | 72/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,156 [0,153; 0,160] | 0,176 [0,173; 0,179] |
+| **Najmniejszy BER (3 ataki)** | JPEG 75 – 0,000; szum σ = 5 – 0,001; wycięcie 10% – 0,047 | JPEG 75 – 0,002; szum σ = 5 – 0,003; wycięcie 10% – 0,046 |
+| **Największy BER (3 ataki)** | obrót 5° – 0,475; skala 0,5 – 0,304; mediana 3 – 0,180 | obrót 5° – 0,466; skala 0,5 – 0,311; mediana 3 – 0,234 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,186 / 0,016 | 0,280 / 0,031 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,502 | — |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 11,7 / 12,7 | 11,0 / 11,0 |
 
-### 5.2. Ocena autorska i wnioski
+### 5.2. Ocena i wnioski
 
-* **Niedostrzegalność (jakość wizualna):** `[miejsce na ocenę]`
-* **Odporność na ataki sygnałowe, geometryczne i DL:** `[miejsce na ocenę]`
-* **Koszt wymogu nieślepoty (`reference_image`) wobec zysku odporności:** `[miejsce na ocenę]`
-* **Ocena końcowa / werdykt:** `[miejsce na ocenę]`
+* **Niedostrzegalność (jakość wizualna):** 43,39 dB i SSIM 0,9961 w Profilu A, najwyższe wartości wśród metod odpornych; wszystkie 100 obrazów spełnia progi. W Profilu B metoda traci tylko 2,4 dB (40,95 dB), bo sięga po kolejne, słabsze współczynniki zamiast powielać zmiany o stałej sile.
+* **Odporność na ataki sygnałowe, geometryczne i DL:** najlepsza w zestawie. JPEG 75 i szum nie zmieniają odczytu (BER ≤ 0,001), a nawet JPEG 10 daje 0,135. Rozmycie i mediana pozostawiają znak częściowo czytelny (0,171 i 0,180). Jako jedyna zachowuje część znaku po regeneracji neuronowej (`dl_regen` 0,186; 56 zaliczonych obrazów). Obrót jest niszczący (0,475), jak we wszystkich metodach bez synchronizacji.
+* **Koszt wymogu nieślepoty (`reference_image`) wobec zysku odporności:** średni BER po atakach klasycznych 0,156 wobec 0,217 najlepszej metody ślepej (DCT-STDM). Zysk wynika z dostępu do oryginału, więc w rankingu obie grupy należy czytać osobno.
+* **Werdykt:** najlepszy kompromis jakości i odporności, jeśli detektor ma dostęp do oryginalnych obrazów (np. archiwum właściciela). Zwiększanie $\alpha$ do 0,35 obniża BER po rozmyciu do 0,074 kosztem 4,2 dB.
+
+---
+
+## 6. Odwołania wewnętrzne repozytorium
+
+Dane pomocnicze: `agents/project_rules/plugin.md` §1.4; reguła bitowa: `logs/dev_journal.md` wpis 28; wybór nośników: wpis 29; `min_change`: wpis 30; terminologia: etap `11.2`; parowanie nośników w FPR: etap `9.3`, wpis 238; zestawienie: `docs/dokumentacja.md` §4.5 i §8; tło zmian: `docs/Opracowanie_autorskiego_algorytmu.md` §4.

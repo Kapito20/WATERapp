@@ -186,27 +186,34 @@ ETAP 3: Zwrócenie wyniku
 
 ---
 
-## 5. Miejsce na ocenę
+## 5. Ocena
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
+### 5.1. Wyniki liczbowe (100 obrazów BOWS2)
 
-### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
+Źródło: sesje `bows100_A_compare_all7_logo` (Profil A), `bows100_B_compare_classic6_logo` (Profil B) i `bows100_A_fpr_all7_rand42` (FPR). W nawiasach kwadratowych 95% CI średniej.
 
-| Metryka / scenariusz | Profil A (1024 bity) | Profil B (4096 bitów) | Uwagi / źródło sesji |
-|---|---|---|---|
-| **PSNR osadzenia [dB]** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **SSIM osadzenia** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER bez ataku (`none`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Średni BER po atakach klasycznych** (równo ważony, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najlepsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najgorsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER po atakach DL (`dl_regen` / `dl_adv`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **FPR przy $\tau = 0{,}15$ (ładunek `random`)** | `[DO UZUPEŁNIENIA]` | — | |
-| **Średni czas `embed` / `extract` [ms]** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
+| Metryka | Profil A (1024 bity) | Profil B (4096 bitów) |
+|---|---|---|
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 39,27 ± 3,32 [38,62; 39,93]; 32,94–51,61 | 33,38 ± 3,30 [32,73; 34,04]; 26,90–45,64 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9869 ± 0,0030 [0,9863; 0,9875] | 0,9505 ± 0,0108 [0,9484; 0,9527] |
+| **BER bez ataku** (średnia) | 0,0000 (maks. 0,0000) | 0,0000 (maks. 0,0000) |
+| **Obrazy spełniające progi bez ataku** | 59/100 | 4/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,290 [0,287; 0,293] | 0,287 [0,283; 0,290] |
+| **Najmniejszy BER (3 ataki)** | JPEG 75 – 0,000; szum σ = 5 – 0,057; wycięcie 10% – 0,080 | JPEG 75 – 0,000; szum σ = 5 – 0,059; wycięcie 10% – 0,071 |
+| **Największy BER (3 ataki)** | obrót 5° – 0,480; mediana 3 – 0,459; skala 0,5 – 0,445 | obrót 5° – 0,468; mediana 3 – 0,445; skala 0,5 – 0,436 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,477 / 0,017 | 0,463 / 0,016 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,502 | — |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 21,1 / 8,6 | 53,6 / 17,7 |
 
-### 5.2. Ocena autorska i wnioski
+### 5.2. Ocena i wnioski
 
-* **Niedostrzegalność (jakość wizualna):** `[miejsce na ocenę]`
-* **Odporność na ataki sygnałowe, geometryczne i DL (kontekst RDH):** `[miejsce na ocenę]`
-* **Porównanie z nową, odporną metodą DCT z Celu 13:** `[miejsce na ocenę]`
-* **Ocena końcowa / werdykt:** `[miejsce na ocenę]`
+* **Niedostrzegalność (jakość wizualna):** średnio 39,27 dB w Profilu A, ale z rozrzutem 32,94–51,61 dB: kwantyzacja usuwa tym więcej energii, im bogatsza jest tekstura (korelacja rang PSNR z gradientem nośnika −0,93). Próg PSNR ≥ 38 dB spełnia 59 ze 100 obrazów, a w Profilu B (33,38 dB) tylko 4.
+* **Odporność na ataki sygnałowe, geometryczne i DL (kontekst RDH):** znak przechodzi JPEG 75 (BER 0,0002), bo kwantyzacja JPEG jest zgodna ze strukturą znaku, i słabą perturbację `dl_adv` (0,017). Szum sól i pieprz (0,408), filtry (0,393 i 0,459), skalowanie, obrót i `dl_regen` przesuwają sekwencję bitów i dają odczyt bliski losowemu.
+* **Porównanie z odporną metodą DCT (DCT-STDM):** przy zbliżonym PSNR i tej samej dziedzinie DCT-STDM ma niższy średni BER po atakach klasycznych (0,217 wobec 0,290), bo każdy bit ma własny blok i błąd nie przenosi się na kolejne.
+* **Werdykt:** metoda odwracalnego ukrywania danych o dużej pojemności, odporna tylko na JPEG o wysokiej i średniej jakości. W zestawie pełni rolę kruchego punktu odniesienia w dziedzinie DCT.
+
+---
+
+## 6. Odwołania wewnętrzne repozytorium
+
+Wybór artykułu: `logs/dev_journal.md` wpis 20; kompensacja obcinania: wpis 21; pojemność: etap `9.1`; notatka o FPR: etap `9.3`; rola wobec DCT-STDM: cel 13 (decyzja z 2026-11-26); zestawienie: `docs/dokumentacja.md` §4.3 i §8.

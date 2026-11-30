@@ -149,27 +149,34 @@ ETAP 3: Zwrócenie wyniku
 
 ---
 
-## 5. Miejsce na ocenę
+## 5. Ocena
 
-*(Do uzupełnienia po przeprowadzeniu pełnego benchmarku na 100 obrazach w etapie `19.1`)*
+### 5.1. Wyniki liczbowe (100 obrazów BOWS2)
 
-### 5.1. Podsumowanie wyników liczbowych (100 obrazów)
+Źródło: sesje `bows100_A_compare_all7_logo` (Profil A), `bows100_B_compare_classic6_logo` (Profil B) i `bows100_A_fpr_all7_rand42` (FPR). W nawiasach kwadratowych 95% CI średniej.
 
-| Metryka / scenariusz | Profil A (1024 bity) | Profil B (4096 bitów) | Uwagi / źródło sesji |
-|---|---|---|---|
-| **PSNR osadzenia [dB]** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **SSIM osadzenia** (średnia ± SD, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER bez ataku (`none`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Średni BER po atakach klasycznych** (równo ważony, 95% CI) | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najlepsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **Najgorsza odporność (atak / BER)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **BER po atakach DL (`dl_regen` / `dl_adv`)** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
-| **FPR przy $\tau = 0{,}15$ (ładunek `random`)** | `[DO UZUPEŁNIENIA]` | — | |
-| **Średni czas `embed` / `extract` [ms]** | `[DO UZUPEŁNIENIA]` | `[DO UZUPEŁNIENIA]` | |
+| Metryka | Profil A (1024 bity) | Profil B (4096 bitów) |
+|---|---|---|
+| **PSNR osadzenia [dB]** (średnia ± SD [95% CI]; min–max) | 57,87 ± 0,47 [57,77; 57,96]; 55,85–59,62 | 51,74 ± 0,25 [51,69; 51,79]; 50,67–52,26 |
+| **SSIM osadzenia** (średnia ± SD [95% CI]) | 0,9995 ± 0,0004 [0,9994; 0,9995] | 0,9981 ± 0,0014 [0,9978; 0,9983] |
+| **BER bez ataku** (średnia) | 0,0000 (maks. 0,0000) | 0,0000 (maks. 0,0000) |
+| **Obrazy spełniające progi bez ataku** | 100/100 | 100/100 |
+| **Średni BER po 8 atakach klasycznych** [95% CI] | 0,351 [0,349; 0,353] | 0,352 [0,350; 0,353] |
+| **Najmniejszy BER (3 ataki)** | sól i pieprz 1% – 0,002; wycięcie 10% – 0,016; szum σ = 5 – 0,408 | sól i pieprz 1% – 0,004; wycięcie 10% – 0,024; szum σ = 5 – 0,396 |
+| **Największy BER (3 ataki)** | obrót 5° – 0,497; skala 0,5 – 0,490; JPEG 75 – 0,472 | obrót 5° – 0,499; skala 0,5 – 0,491; rozmycie 3 – 0,475 |
+| **BER po atakach DL** (`dl_regen` / `dl_adv`) | 0,498 / 0,481 | 0,501 / 0,537 |
+| **Fałszywe alarmy, $\tau = 0{,}15$** (ładunek `random`) | 0/100 (górna granica Wilsona 95%: 0,037); średni BER 0,500 | — |
+| **Średni czas `embed` / `extract` [ms]** (CPU) | 0,3 / 0,1 | 0,3 / 0,0 |
 
-### 5.2. Ocena autorska i wnioski
+### 5.2. Ocena i wnioski
 
-* **Niedostrzegalność (jakość wizualna):** `[miejsce na ocenę]`
-* **Odporność na ataki sygnałowe, geometryczne i DL:** `[miejsce na ocenę]`
-* **Przydatność praktyczna i rola w porównaniu:** `[miejsce na ocenę]`
-* **Ocena końcowa / werdykt:** `[miejsce na ocenę]`
+* **Niedostrzegalność (jakość wizualna):** najwyższa w zestawie (57,87 dB i SSIM 0,9995 w Profilu A, 51,74 dB w Profilu B). Siła jest stała, więc rozrzut między obrazami jest mały, a przewaga nad metodami skalibrowanymi do 40 dB nie jest zyskiem konstrukcji, lecz skutkiem zmiany 0,2% pikseli.
+* **Odporność na ataki sygnałowe, geometryczne i DL:** metoda krucha. JPEG, rozmycie, mediana, skalowanie i obrót dają BER 0,45–0,50, czyli odczyt losowy. Przetrwać może tylko to, co nie dotyka większości pikseli: szum sól i pieprz 1% (BER 0,002, najlepszy wynik zestawu) i wycięcie 10% brzegu (0,016). Oba ataki DL niszczą znak (0,498 i 0,481).
+* **Przydatność praktyczna i rola w porównaniu:** ukrywanie danych w kanale bezstratnym oraz punkt odniesienia, który pokazuje koszt odporności w pozostałych metodach. Najszybsza wtyczka zestawu (poniżej 1 ms).
+* **Werdykt:** bezbłędny odczyt bez ataku na wszystkich 100 obrazach, brak odporności; nie nadaje się do ochrony obrazów, które będą kompresowane lub przetwarzane.
+
+---
+
+## 6. Odwołania wewnętrzne repozytorium
+
+Zwolnienie z kalibracji: `agents/project_rules/01_PROJECT_ASSUMPTIONS.md` §4.4; dynamiczna pojemność: etap `9.1`; scalanie luminancji: etap `19.0a` (`logs/dev_journal.md`, 2026-11-29); zestawienie: `docs/dokumentacja.md` §4.2 i §8.
