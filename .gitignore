@@ -160,11 +160,6 @@ workspace/.swap-*/
 !workspace/saved/.gitkeep
 !workspace/logs/.gitkeep
 
-# --- Dokumentacja dla agenta ---
-!agents/
-agents/scratchpad/
-!CLAUDE.md
-
 # --- Dziennik dydaktyczny (tylko katalog główny; workspace/logs/ obsługuje sekcja Workspace) ---
 /logs/
 

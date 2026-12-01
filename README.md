@@ -35,7 +35,7 @@ Ten sam silnik (`core/engine.py`) obsługują GUI (Streamlit, 7 zakładek) i CLI
 | `nblind_dwt_svd` | nBLIND-DWT-SVD (wtyczka użytkownika, wariant najbliższy artykułowi) | DWT-SVD | nie | A, B | Jane, Elbaşı, İlk, JART 2014 |
 | `hidden` | HiDDeN (sieć neuronowa) | DL | tak | A | Zhu i in., ECCV 2018 |
 
-Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu; opisy teorii, pseudokodu, decyzji i wyników zawiera `docs/` (plik na algorytm, spis: `docs/README.md`). Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
+Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu. Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
 
 Domyślna siła każdej wtyczki (poza LSB o stałej sile) daje PSNR 40 ± 1 dB na `src/example.png`, więc odporność porównuje się przy zbliżonej niewidoczności. Lista wtyczek z parametrami i źródłem (`bazowa` / `użytkownika`): `python -m cli.cli_app plugins`.
 
@@ -86,8 +86,8 @@ W trybie `random` każdy obraz ma inny ładunek, ale ten sam dla wszystkich algo
 | Folder | Zawartość |
 |---|---|
 | `classic/` | 5 kolorowych obrazów testowych USC-SIPI 512×512 (4.2.01 splash, 4.2.03 mandrill, 4.2.05 airplane, 4.2.06 sailboat, 4.2.07 peppers) – prezentacja jakościowa |
-| `BOWS2/cover/` | 10 000 obrazów BOWS2 256×256 w skali szarości (powiększane ×2 regułą 512×512, więc mają mało wysokich częstotliwości) |
-| `bows2_100/` | zbiór testowy badań statystycznych: pierwsze 100 nazw `BOWS2/cover/` w kolejności `sorted()` |
+| `BOWS2/cover/` | 10 000 obrazów BOWS2 512×512 (9998 plików RGB `.ppm` i 2 szare `.pgm`); reguła 512×512 ich nie zmienia; źródło: [Reproducible Signal Processing, TU Dresden](https://dud.inf.tu-dresden.de/~westfeld/rsp/rsp.html), archiwa barwne `bows2-1c`, `bows2-2c` i `bows2-3c` (tam z rozszerzeniem `.pnm`) |
+| `bows2_100/` | zbiór testowy badań statystycznych: pierwsze 100 nazw `BOWS2/cover/` w kolejności `sorted()`, wszystkie barwne (`.ppm`) |
 | `coco9k/` | 9000 obrazów COCO train2017 – wyłącznie trening modeli DL |
 
 Zbiór `bows2_100/` jest rozłączny z danymi ataku `dl_adv`: walidacja i trening generatora używały wyłącznie pozostałych 9900 obrazów BOWS2 i `coco9k` (rozłączność sprawdzana po nazwach i SHA-256). Odtworzenie podzbioru z pełnej kopii BOWS2:
@@ -393,7 +393,7 @@ Każda nowa analiza przenosi `current/` do `previous/`, więc wcześniejszą ses
 
 ## HiDDeN
 
-Wtyczka `hidden` (`plugins/deep_learning/hidden_plugin.py`) to sieć HiDDeN (Zhu i in., ECCV 2018) z wagami replikacji Meta (`hidden_replicate.pth`), tylko dla Profilu A. Model niesie 48 bitów, więc obraz dzielony jest na 64 kafle 64×64, a każdy bit zapisywany jest 3 razy z głosowaniem większościowym. Domyślne `strength=1.0` daje PSNR ok. 40 dB przy niezerowym BER bez ataku (na `bows2_100` z logo: 40,3 dB, BER 0,086), więc wiersze z atakiem nie przechodzą warunku spójności bazowej – HiDDeN porównuje się metrykami ciągłymi i raportuje osobno od metod klasycznych. `strength=2.0` daje BER ≤ 0,01 przy ok. 34 dB. Wagi własne `hidden64.pt` (wynik negatywny, BER ok. 0,29) wybiera `-p hidden:checkpoint=hidden64.pt`. Proces dostosowania i wyniki: `docs/d3_HiDDeN.md`.
+Wtyczka `hidden` (`plugins/deep_learning/hidden_plugin.py`) to sieć HiDDeN (Zhu i in., ECCV 2018) z wagami replikacji Meta (`hidden_replicate.pth`), tylko dla Profilu A. Model niesie 48 bitów, więc obraz dzielony jest na 64 kafle 64×64, a każdy bit zapisywany jest 3 razy z głosowaniem większościowym. Domyślne `strength=1.0` daje PSNR ok. 40 dB przy niezerowym BER bez ataku (na `bows2_100` z logo: 40,3 dB, BER 0,086), więc wiersze z atakiem nie przechodzą warunku spójności bazowej – HiDDeN porównuje się metrykami ciągłymi i raportuje osobno od metod klasycznych. `strength=2.0` daje BER ≤ 0,01 przy ok. 34 dB. Wagi własne `hidden64.pt` (wynik negatywny, BER ok. 0,29) wybiera `-p hidden:checkpoint=hidden64.pt`.
 
 ```bash
 python test.py --plugin plugins/deep_learning/hidden_plugin.py --profile A --psnr-range 39 41
@@ -407,12 +407,10 @@ python -m training.train_hidden --data workspace/datasets/coco9k --resume   # ko
 pytest tests/
 python test.py --plugin plugins/classic/dwt_svd_plugin.py --psnr-range 39 41   # szybka kontrola kontraktu jednej wtyczki
 python test_plugin.py --plugin plugins/classic/dwt_svd_plugin.py               # pełny zestaw kontroli jak przy wczytaniu
-python agents/tool/check_plugins.py --calibration                              # test.py dla wszystkich wtyczek, profile A i B
-python agents/tool/check_docs.py                                               # spójność dokumentacji i drzewa projektu
 pre-commit run --all-files                                                     # zakaz I/O, print i importów GUI we wtyczkach
 ```
 
-`test.py` jest narzędziem deweloperskim i nie jest źródłem wyników pracy; wyniki pochodzą wyłącznie z silnika (`results.csv`). Skrypt `deployment.py` buduje w katalogu nadrzędnym wydanie `WMBench` (silnik, GUI, CLI, wtyczki, zbiory danych, wagi) i minimalny zestaw `WATERapp_SDK` dla autorów wtyczek (kontrakt, szablon, wtyczki wzorcowe, `test.py`, `test_plugin.py`).
+`test.py` jest narzędziem deweloperskim i nie jest źródłem wyników pracy; wyniki pochodzą wyłącznie z silnika (`results.csv`).
 
 ## Licencja
 
