@@ -50,6 +50,8 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
+Na Ubuntu moduły `venv` i `tkinter` (okna wyboru plików w GUI) są osobnymi pakietami systemowymi, więc przed utworzeniem `.venv` uruchom `sudo apt install python3.12-venv python3-tk`. Brakujący `python3-tk` GUI próbuje też doinstalować samo przy pierwszym oknie wyboru pliku (zob. [GUI](#gui)).
+
 `requirements.txt` jest jedynym źródłem listy i wersji zależności. Osiem ataków klasycznych i pięć wtyczek klasycznych działa bez `torch` (import leniwy tylko w modułach DL). Ataki DL i HiDDeN działają na CPU; ataki DL korzystają z GPU automatycznie, gdy `torch.cuda.is_available()`. Na GPU NVIDIA zainstaluj `torch` z CUDA, np.:
 
 ```bash
@@ -142,7 +144,7 @@ W PowerShell sumę pokazuje `Get-FileHash -Algorithm SHA256 <plik>`. Pełne sumy
 python -m streamlit run gui/app.py     # http://localhost:8501
 ```
 
-Serwer nasłuchuje wyłącznie na `localhost`. Konfiguracja `gui/.streamlit/config.toml` (czytana obok skryptu niezależnie od katalogu roboczego) ustawia ciemny motyw i wyłącza monit o e-mail, zbieranie statystyk oraz komunikat powitalny, więc aplikacja startuje bez pytań. Okna Eksploratora Windows (wczytanie pliku, „Zapisz jako”, wybór folderu) korzystają z `tkinter` z biblioteki standardowej Pythona. Każda zakładka pokazuje odpowiadające jej komendy CLI.
+Serwer nasłuchuje wyłącznie na `localhost`. Konfiguracja `gui/.streamlit/config.toml` (czytana obok skryptu niezależnie od katalogu roboczego) ustawia ciemny motyw i wyłącza monit o e-mail, zbieranie statystyk oraz komunikat powitalny, więc aplikacja startuje bez pytań. Okna wyboru plików (wczytanie pliku, „Zapisz jako”, wybór folderu) korzystają z `tkinter` z biblioteki standardowej Pythona: na Windows to okna Eksploratora, na Ubuntu okna Tk. Gdy na Ubuntu brakuje pakietu `python3-tk`, GUI przy pierwszym oknie instaluje go przez `apt-get`: bezpośrednio jako root, przez `sudo` bez hasła albo po podaniu hasła w oknie `pkexec`. Jeśli instalacja się nie uda, GUI wyświetla polecenie `sudo apt install python3-tk`; po ręcznej instalacji nie trzeba restartować GUI. Każda zakładka pokazuje odpowiadające jej komendy CLI.
 
 | Zakładka | Rola | Odpowiednik w CLI |
 |---|---|---|
