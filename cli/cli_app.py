@@ -76,6 +76,7 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
     FileNotFoundError,
     FileExistsError,
     TypeError,
+    storage_mgr.WorkspaceBusyError,
 )
 
 ProfileName = StrEnum("ProfileName", {name: name for name in sorted(payload_mgr.PROFILES)})
@@ -318,7 +319,7 @@ def run_command(
 ) -> None:
     """Analiza pojedyncza: embed → attack → extract (z oceną) dla jednego obrazu."""
     _require_signature_text(payload, text)
-    with _user_errors(), console.status("Potok embed → attack → extract → obliczanie metryk…"):
+    with _user_errors(), _pipeline_progress("run") as (on_progress, on_evaluate_progress):
         report = engine.run(
             image,
             [engine.parse_plugin_spec(option) for option in plugins],
@@ -329,6 +330,8 @@ def run_command(
             seed=seed,
             text=text,
             signature_bits=int(signature_bits.value),
+            on_progress=on_progress,
+            on_evaluate_progress=on_evaluate_progress,
         )
     _print_results(report.results)
     _print_results_location()
@@ -442,6 +445,8 @@ def report_command(
         signature_results = storage_mgr.read_signature_results(session_dir) if compare_dir is None else None
     if manifest is not None and compare is None:
         console.print(f"Sesja {slot} · ładunek {_payload_label(manifest)}", highlight=False)
+    if results is not None and compare is None and storage_mgr.evaluation_incomplete(session_dir):
+        console.print(f"[yellow]Ostrzeżenie:[/yellow] {storage_mgr.EVALUATION_INCOMPLETE_MESSAGE}", highlight=False)
     if results is not None and compare is None:
         _print_summary(metrics.summarize_results(results), f"Raport zbiorczy: {slot}")
     if signature_results is not None and not signature_results.empty:

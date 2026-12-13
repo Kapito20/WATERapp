@@ -9,8 +9,11 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import warnings
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1525,6 +1528,219 @@ def test_restore_saved_session_copies_files_and_moves_current_to_previous(tmp_pa
     assert storage_mgr.read_manifest(storage_mgr.current_dir(tmp_path)) == storage_mgr.read_manifest(saved)
     assert _session_files(storage_mgr.previous_dir(tmp_path)) == current_before
     assert _session_files(saved) == saved_files
+
+
+def test_restore_saved_session_copy_failure_leaves_slots_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+    current_before = _session_files(storage_mgr.current_dir(tmp_path))
+    previous_before = _session_files(storage_mgr.previous_dir(tmp_path))
+
+    def failing_copytree(*args: Any, **kwargs: Any) -> None:
+        raise OSError("Brak miejsca na dysku")
+
+    monkeypatch.setattr(storage_mgr.shutil, "copytree", failing_copytree)
+    with pytest.raises(OSError, match="Brak miejsca"):
+        storage_mgr.restore_session("pierwsza", tmp_path)
+
+    assert _session_files(storage_mgr.current_dir(tmp_path)) == current_before
+    assert _session_files(storage_mgr.previous_dir(tmp_path)) == previous_before
+    assert list(tmp_path.glob(f"{storage_mgr.RESTORE_STAGING_PREFIX}*")) == []
+
+
+@contextmanager
+def _workspace_locked_by_other_thread(workspace: Path) -> Iterator[None]:
+    """Blokada ``workspace_lock`` trzymana przez inny wątek (np. druga karta GUI) na czas bloku."""
+    acquired, release = threading.Event(), threading.Event()
+
+    def hold_lock() -> None:
+        with storage_mgr.workspace_lock(workspace):
+            acquired.set()
+            release.wait(timeout=60)
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert acquired.wait(timeout=10)
+    try:
+        yield
+    finally:
+        release.set()
+        holder.join()
+
+
+def test_concurrent_slot_operation_is_rejected_without_changes(tmp_path: Path) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+    current_before = _session_files(storage_mgr.current_dir(tmp_path))
+    previous_before = _session_files(storage_mgr.previous_dir(tmp_path))
+
+    with _workspace_locked_by_other_thread(tmp_path):
+        with pytest.raises(storage_mgr.WorkspaceBusyError):
+            storage_mgr.restore_session("pierwsza", tmp_path)
+        with pytest.raises(storage_mgr.WorkspaceBusyError):
+            storage_mgr.clear_session(tmp_path)
+        with pytest.raises(storage_mgr.WorkspaceBusyError):
+            engine.embed(EXAMPLE_IMAGE, ["dwt"], workspace=tmp_path)
+
+    assert _session_files(storage_mgr.current_dir(tmp_path)) == current_before
+    assert _session_files(storage_mgr.previous_dir(tmp_path)) == previous_before
+    storage_mgr.restore_session("pierwsza", tmp_path)
+    assert _session_files(storage_mgr.previous_dir(tmp_path)) == current_before
+
+
+def test_workspace_lock_is_reentrant_and_released_after_error(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="przerwana"):
+        with storage_mgr.workspace_lock(tmp_path), storage_mgr.workspace_lock(tmp_path):
+            raise RuntimeError("Operacja przerwana")
+
+    with storage_mgr.workspace_lock(tmp_path):
+        assert (tmp_path / storage_mgr.LOCK_NAME).is_file()
+
+
+def test_cli_reports_busy_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    monkeypatch.setattr(storage_mgr, "restore_session", functools.partial(storage_mgr.restore_session, workspace=tmp_path))
+
+    with _workspace_locked_by_other_thread(tmp_path):
+        result = CliRunner().invoke(cli_app.app, ["session", "restore", "pierwsza"])
+
+    assert result.exit_code == 1
+    assert "WorkspaceBusyError" in result.output
+
+
+class StageInterrupted(BaseException):
+    """Przerwanie etapu z zewnątrz: jak ``StopException`` Streamlit przy zmianie zakładki albo Ctrl+C w CLI."""
+
+
+def _interrupt_at(step: int) -> engine.ProgressCallback:
+    """Funkcja postępu przerywająca etap, gdy liczba wykonanych jednostek osiągnie ``step``."""
+
+    def on_progress(done: int, total: int) -> None:
+        if done >= step:
+            raise StageInterrupted
+
+    return on_progress
+
+
+def _lock_free_for_other_thread(workspace: Path) -> bool:
+    """Czy inny wątek (druga karta GUI) może przejąć ``workspace_lock``; w tym samym wątku blokada jest zagnieżdżalna."""
+    acquired: list[bool] = []
+
+    def try_lock() -> None:
+        try:
+            with storage_mgr.workspace_lock(workspace):
+                acquired.append(True)
+        except storage_mgr.WorkspaceBusyError:
+            acquired.append(False)
+
+    worker = threading.Thread(target=try_lock)
+    worker.start()
+    worker.join()
+    return acquired == [True]
+
+
+def _stages_done(workspace: Path) -> list[str]:
+    return storage_mgr.read_manifest(storage_mgr.current_dir(workspace))["stages_done"]
+
+
+def test_interrupted_attack_leaves_manifest_without_attack_and_later_stages(tmp_path: Path) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg"], workspace=tmp_path)
+    session = storage_mgr.current_dir(tmp_path)
+    new_attacks = ["jpeg:quality=30", "median:kernel=5"]
+
+    with pytest.raises(StageInterrupted):
+        engine.attack(new_attacks, workspace=tmp_path, on_progress=_interrupt_at(1))
+
+    manifest = storage_mgr.read_manifest(session)
+    assert manifest["stages_done"] == [engine.STAGE_EMBED]
+    assert [cascade[0]["name"] for cascade in manifest["attacks"]] == ["jpeg", "median"]
+    assert len(storage_mgr.list_stage_images(storage_mgr.ATTACKED_STAGE, tmp_path)) == 1
+    assert not storage_mgr.stage_dir(storage_mgr.EXTRACTED_STAGE, tmp_path).exists()
+    assert not storage_mgr.results_path(session).exists()
+    assert _lock_free_for_other_thread(tmp_path)
+
+    engine.attack(new_attacks, workspace=tmp_path)
+    assert _stages_done(tmp_path) == [engine.STAGE_EMBED, engine.STAGE_ATTACK]
+
+
+def test_interrupted_extract_and_evaluate_do_not_claim_their_stages(tmp_path: Path) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg", "median"], workspace=tmp_path)
+    session = storage_mgr.current_dir(tmp_path)
+
+    with pytest.raises(StageInterrupted):
+        engine.extract(workspace=tmp_path, on_progress=_interrupt_at(1))
+    assert _stages_done(tmp_path) == [engine.STAGE_EMBED, engine.STAGE_ATTACK]
+    assert not storage_mgr.results_path(session).exists()
+    assert not storage_mgr.evaluation_incomplete(session)
+
+    with pytest.raises(StageInterrupted):
+        engine.extract(workspace=tmp_path, on_evaluate_progress=_interrupt_at(1))
+    assert _stages_done(tmp_path) == [engine.STAGE_EMBED, engine.STAGE_ATTACK, engine.STAGE_EXTRACT]
+    assert len(storage_mgr.read_results(session)) == 1
+    assert storage_mgr.evaluation_incomplete(session)
+    assert _lock_free_for_other_thread(tmp_path)
+
+    report = engine.extract(workspace=tmp_path)
+    assert len(report.results) == 3
+    assert not storage_mgr.evaluation_incomplete(session)
+    assert _stages_done(tmp_path)[-1] == engine.STAGE_EVALUATE
+
+
+def test_interrupted_fpr_stage_of_benchmark_leaves_chain_without_fpr(tmp_path: Path) -> None:
+    folder = _image_folder(tmp_path / "images", {"example.png": cv2.imread(str(EXAMPLE_IMAGE))})
+    workspace = tmp_path / "workspace"
+    total = 1 + 1 + 2 + 1
+
+    with pytest.raises(StageInterrupted):
+        engine.benchmark(folder, ["lsb"], ["jpeg"], workspace=workspace, fpr=True, on_progress=_interrupt_at(total))
+
+    session = storage_mgr.current_dir(workspace)
+    assert _stages_done(workspace) == list(engine.STAGE_ORDER)
+    assert not storage_mgr.fpr_results_path(session).exists()
+    assert not storage_mgr.evaluation_incomplete(session)
+    assert _lock_free_for_other_thread(workspace)
+
+
+def test_run_progress_counts_branches_of_plugin_range_like_benchmark(tmp_path: Path) -> None:
+    calls: list[tuple[int, int]] = []
+    eval_calls: list[tuple[int, int]] = []
+
+    report = engine.run(
+        EXAMPLE_IMAGE,
+        [("lsb", {"step": "3..5..1"})],
+        ["jpeg"],
+        workspace=tmp_path,
+        on_progress=lambda done, total: calls.append((done, total)),
+        on_evaluate_progress=lambda done, total: eval_calls.append((done, total)),
+    )
+
+    branches, cascades = 3, 1
+    expected_total = branches + branches * cascades + branches * (cascades + 1)
+    expected_eval = branches * (cascades + 1)
+    assert report.errors == []
+    assert calls[-1] == (expected_total, expected_total)
+    assert all(done <= total == expected_total for done, total in calls)
+    assert eval_calls == [(step, expected_eval) for step in range(expected_eval + 1)]
+
+
+def test_cli_report_warns_about_interrupted_evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg"], workspace=tmp_path)
+    monkeypatch.setattr(storage_mgr, "session_slot_dir", functools.partial(storage_mgr.session_slot_dir, workspace=tmp_path))
+    monkeypatch.setattr(cli_app, "console", Console(width=400))
+    runner = CliRunner()
+
+    complete = runner.invoke(cli_app.app, ["report"])
+    with pytest.raises(StageInterrupted):
+        engine.extract(workspace=tmp_path, on_evaluate_progress=_interrupt_at(1))
+    incomplete = runner.invoke(cli_app.app, ["report"])
+
+    assert complete.exit_code == 0, complete.output
+    assert storage_mgr.EVALUATION_INCOMPLETE_MESSAGE not in complete.output
+    assert incomplete.exit_code == 0, incomplete.output
+    assert storage_mgr.EVALUATION_INCOMPLETE_MESSAGE in incomplete.output
 
 
 def test_reserved_slot_names_cannot_be_saved_sessions(run_workspace: Path) -> None:

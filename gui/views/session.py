@@ -210,7 +210,7 @@ def _render_restore(restorable: Sequence[str]) -> None:
         st.space("stretch")
         submitted = st.form_submit_button("Przywróć sesję", type="primary", width="stretch")
     if submitted:
-        with ui.input_errors():
+        with ui.input_errors(), st.spinner(f"Przywracanie sesji `{slot}`…", show_time=True):
             storage_mgr.restore_session(slot)
             st.success(f"Przywrócono `{slot}` do `{ui.display_path(storage_mgr.current_dir())}`.")
 

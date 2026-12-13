@@ -348,6 +348,8 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
     FileExistsError,
     PermissionError,
     TypeError,
+    OSError,
+    storage_mgr.WorkspaceBusyError,
 )
 
 PluginRequest = tuple[str, dict[str, Any]]

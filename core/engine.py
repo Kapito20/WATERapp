@@ -14,7 +14,9 @@ Wtyczki użytkownika z ``workspace/plugins/`` są wykrywane obok wtyczek bazowyc
 Błąd pojedynczej kombinacji obraz × wtyczka × atak trafia do
 ``workspace/logs/app_errors.jsonl``, a etap przechodzi do następnej kombinacji.
 Błędne dane wejściowe (nieznana wtyczka, parametr, atak, profil) zgłaszają wyjątek
-przed rozpoczęciem pracy.
+przed rozpoczęciem pracy. Etapy zmieniające ``current/`` (także ``run()``, ``benchmark()``
+i ``evaluate_fpr()`` w całości) wykonują się pod ``storage_mgr.workspace_lock``, więc
+równoległa operacja na sesji zgłasza ``storage_mgr.WorkspaceBusyError`` zamiast nadpisać pliki.
 
 Poza układem sesji manifest przechowuje klucz ``timings`` z czasami ``embed()``
 i ``extract()`` każdej kombinacji, bo etapy są osobnymi wywołaniami (osobnymi
@@ -104,7 +106,7 @@ MODE_FPR: str = "fpr"
 STAGE_EMBED: str = "embed"
 STAGE_ATTACK: str = "attack"
 STAGE_EXTRACT: str = "extract"
-STAGE_EVALUATE: str = "evaluate"
+STAGE_EVALUATE: str = storage_mgr.EVALUATE_STAGE_NAME
 STAGE_ORDER: tuple[str, ...] = (STAGE_EMBED, STAGE_ATTACK, STAGE_EXTRACT, STAGE_EVALUATE)
 STAGE_FPR: str = "fpr"
 """Plan analizy FPR: etap niezależny od łańcucha ``STAGE_ORDER`` (czyta wyłącznie ``0_cover/`` i manifest)."""
@@ -847,6 +849,7 @@ def make_payload(
     raise ValueError(f"Tryb ładunku musi należeć do {', '.join(map(repr, PAYLOAD_MODES))}, otrzymano: {mode!r}.")
 
 
+@storage_mgr.holds_workspace_lock
 def embed(
     source: PathLike | Sequence[PathLike],
     plugins: Sequence[PluginRequest],
@@ -932,6 +935,7 @@ def embed(
     return report
 
 
+@storage_mgr.holds_workspace_lock
 def attack(
     attacks: Sequence[AttackRequest],
     workspace: Path = WORKSPACE_DIR,
@@ -956,6 +960,10 @@ def attack(
     manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace))
     inputs = storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace)
 
+    manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
+    storage_mgr.record_dl_attack_device(manifest, cascades)
+    manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
+    _begin_stage(manifest, STAGE_ATTACK, workspace)
     storage_mgr.reset_stage(ATTACKED_STAGE, workspace)
     report = StageReport(STAGE_ATTACK)
     if not inputs:
@@ -974,9 +982,6 @@ def attack(
             continue
         _attack_cascades(image, path, cascades, write_attacked, report, progress, workspace)
 
-    manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
-    storage_mgr.record_dl_attack_device(manifest, cascades)
-    manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
     _mark_stage_done(manifest, STAGE_ATTACK)
     storage_mgr.write_manifest(manifest, workspace)
     return report
@@ -1016,6 +1021,7 @@ def attack_file(
     return report
 
 
+@storage_mgr.holds_workspace_lock
 def extract(
     workspace: Path = WORKSPACE_DIR,
     on_progress: ProgressCallback | None = None,
@@ -1043,6 +1049,7 @@ def extract(
         ATTACKED_STAGE, workspace
     )
 
+    _begin_stage(manifest, STAGE_EXTRACT, workspace)
     storage_mgr.reset_stage(EXTRACTED_STAGE, workspace)
     report = StageReport(STAGE_EXTRACT)
     if not inputs:
@@ -1081,6 +1088,7 @@ def extract(
     return report
 
 
+@storage_mgr.holds_workspace_lock
 def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | None = None) -> StageReport:
     """Etap ``evaluate``: wiersze ``results.csv`` dla każdego pliku ``3_extracted/`` z manifestu.
 
@@ -1105,6 +1113,7 @@ def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | No
     payload_profile = payload_mgr.get_profile(manifest["profile"])
     payload = PayloadSpec(**manifest["payload"])
     timings = manifest.get(TIMINGS_KEY, {})
+    _begin_stage(manifest, STAGE_EVALUATE, workspace)
     storage_mgr.results_path(session).unlink(missing_ok=True)
     if payload.is_signature:
         storage_mgr.write_signature_results([], marked=True, workspace=workspace)
@@ -1175,6 +1184,7 @@ def evaluate(workspace: Path = WORKSPACE_DIR, on_progress: ProgressCallback | No
     return report
 
 
+@storage_mgr.holds_workspace_lock
 def run(
     image: PathLike,
     plugins: Sequence[PluginRequest],
@@ -1186,13 +1196,20 @@ def run(
     workspace: Path = WORKSPACE_DIR,
     text: str | None = None,
     signature_bits: int = DEFAULT_SIGNATURE_BITS,
+    on_progress: ProgressCallback | None = None,
+    on_evaluate_progress: ProgressCallback | None = None,
 ) -> PipelineReport:
     """Analiza pojedyncza: ``embed`` → ``attack`` (gdy podano ataki) → ``extract`` (z ``evaluate``).
 
     Lista ataków jest walidowana przed ``embed``, więc błędny atak nie rozpoczyna nowej analizy.
     ``text`` i ``signature_bits`` dotyczą trybu ładunku ``signature``.
+
+    Args:
+        on_progress: Funkcja ``(done, total)`` dla paska postępu; ``total`` obejmuje osadzenia,
+            ataki i ekstrakcje wszystkich gałęzi (jak w ``benchmark``).
+        on_evaluate_progress: Opcjonalna funkcja ``(done, total)`` dla etapu ``evaluate()`` (obliczanie metryk).
     """
-    cascades = resolve_cascades(attacks)
+    units = _pipeline_units(image, plugins, attacks, profile, workspace)
     stages = [
         embed(
             image,
@@ -1203,16 +1220,26 @@ def run(
             seed,
             mode=MODE_SINGLE,
             workspace=workspace,
+            on_progress=_progress_span(on_progress, 0, units.embed, units.total),
             text=text,
             signature_bits=signature_bits,
         )
     ]
-    if cascades:
-        stages.append(attack(attacks, workspace=workspace))
-    stages.append(extract(workspace=workspace))
+    if units.cascades:
+        stages.append(
+            attack(attacks, workspace=workspace, on_progress=_progress_span(on_progress, units.embed, units.attack, units.total))
+        )
+    stages.append(
+        extract(
+            workspace=workspace,
+            on_progress=_progress_span(on_progress, units.extract_start, units.extract, units.total),
+            on_evaluate_progress=on_evaluate_progress,
+        )
+    )
     return PipelineReport(stages)
 
 
+@storage_mgr.holds_workspace_lock
 def benchmark(
     folder: PathLike,
     plugins: Sequence[PluginRequest],
@@ -1244,14 +1271,7 @@ def benchmark(
         text: Treść podpisu trybu ``signature``.
         signature_bits: Długość podpisu ``L`` trybu ``signature``.
     """
-    cascade_count = len(resolve_cascades(attacks))
-    branch_count = len(resolve_plugins(plugins, payload_mgr.get_profile(profile), workspace))
-    embed_units = len(resolve_images(folder)) * branch_count
-    attack_units = embed_units * cascade_count
-    extract_units = embed_units * (cascade_count + 1)
-    fpr_units = embed_units if fpr else 0
-    total = embed_units + attack_units + extract_units + fpr_units
-
+    units = _pipeline_units(folder, plugins, attacks, profile, workspace, fpr=fpr)
     stages = [
         embed(
             folder,
@@ -1262,28 +1282,28 @@ def benchmark(
             seed,
             mode=MODE_BENCHMARK,
             workspace=workspace,
-            on_progress=_progress_span(on_progress, 0, embed_units, total),
+            on_progress=_progress_span(on_progress, 0, units.embed, units.total),
             text=text,
             signature_bits=signature_bits,
         )
     ]
-    if cascade_count:
+    if units.cascades:
         stages.append(
-            attack(attacks, workspace=workspace, on_progress=_progress_span(on_progress, embed_units, attack_units, total))
+            attack(attacks, workspace=workspace, on_progress=_progress_span(on_progress, units.embed, units.attack, units.total))
         )
     stages.append(
         extract(
             workspace=workspace,
-            on_progress=_progress_span(on_progress, embed_units + attack_units, extract_units, total),
+            on_progress=_progress_span(on_progress, units.extract_start, units.extract, units.total),
             on_evaluate_progress=on_evaluate_progress,
         )
     )
     if fpr:
-        fpr_start = embed_units + attack_units + extract_units
-        stages.append(_fpr_stage(workspace, _progress_span(on_progress, fpr_start, fpr_units, total)))
+        stages.append(_fpr_stage(workspace, _progress_span(on_progress, units.fpr_start, units.fpr, units.total)))
     return PipelineReport(stages)
 
 
+@storage_mgr.holds_workspace_lock
 def evaluate_fpr(
     source: PathLike | Sequence[PathLike],
     plugins: Sequence[PluginRequest],
@@ -1595,6 +1615,7 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
         for name in (Path(image).name for image in manifest["images"])
         if (cover_dir / f"{storage_mgr.cover_stem(name)}{storage_mgr.IMAGE_SUFFIX}").is_file()
     )
+    _begin_stage(manifest, STAGE_FPR, workspace)
     storage_mgr.fpr_results_path(storage_mgr.current_dir(workspace)).unlink(missing_ok=True)
 
     report = StageReport(STAGE_FPR)
@@ -1799,13 +1820,29 @@ def _cascade_manifest_entry(cascade: attack_mgr.Cascade) -> list[dict[str, Any]]
     return [{"name": name, "params": dict(params)} for name, params in cascade]
 
 
-def _mark_stage_done(manifest: dict[str, Any], stage: str) -> None:
-    """Dopisuje etap do ``stages_done``; etap łańcucha usuwa etapy łańcucha następne, plan FPR pozostaje."""
+def _mark_stage_started(manifest: dict[str, Any], stage: str) -> None:
+    """Usuwa etap ze ``stages_done``; etap łańcucha usuwa też etapy łańcucha następne, plan FPR pozostaje."""
     done = [item for item in manifest.get("stages_done", []) if item != stage]
     if stage in STAGE_ORDER:
         position = STAGE_ORDER.index(stage)
         done = [item for item in done if item not in STAGE_ORDER or STAGE_ORDER.index(item) < position]
-    manifest["stages_done"] = [*done, stage]
+    manifest["stages_done"] = done
+
+
+def _mark_stage_done(manifest: dict[str, Any], stage: str) -> None:
+    """Dopisuje etap do ``stages_done`` po usunięciu go i etapów łańcucha następnych (``_mark_stage_started``)."""
+    _mark_stage_started(manifest, stage)
+    manifest["stages_done"] = [*manifest["stages_done"], stage]
+
+
+def _begin_stage(manifest: dict[str, Any], stage: str, workspace: Path) -> None:
+    """Zapisuje manifest bez etapu (i etapów łańcucha następnych) przed usunięciem jego wyników.
+
+    Etap przerwany w dowolnym miejscu (Ctrl+C w CLI, przerwanie operacji w GUI, zakończenie procesu)
+    zostawia manifest, który nie deklaruje ani tego etapu, ani etapów, których pliki właśnie usuwa.
+    """
+    _mark_stage_started(manifest, stage)
+    storage_mgr.write_manifest(manifest, workspace)
 
 
 def _analysis_mode(mode: str | None, images: Sequence[Path]) -> str:
@@ -1814,6 +1851,57 @@ def _analysis_mode(mode: str | None, images: Sequence[Path]) -> str:
     if mode == MODE_SINGLE and len(images) != 1:
         raise ValueError(f"Analiza pojedyncza wymaga jednego obrazu, otrzymano: {len(images)}.")
     return mode
+
+
+@dataclass(frozen=True)
+class _PipelineUnits:
+    """Jednostki postępu potoku ``run`` / ``benchmark``: kombinacje każdego etapu na wspólnej skali."""
+
+    cascades: int
+    embed: int
+    attack: int
+    extract: int
+    fpr: int
+
+    @property
+    def extract_start(self) -> int:
+        """Pozycja początku etapu ``extract`` na wspólnej skali."""
+        return self.embed + self.attack
+
+    @property
+    def fpr_start(self) -> int:
+        """Pozycja początku planu FPR na wspólnej skali."""
+        return self.extract_start + self.extract
+
+    @property
+    def total(self) -> int:
+        """Liczba jednostek całego potoku."""
+        return self.fpr_start + self.fpr
+
+
+def _pipeline_units(
+    source: PathLike | Sequence[PathLike],
+    plugins: Sequence[PluginRequest],
+    attacks: Sequence[AttackRequest],
+    profile: str,
+    workspace: Path,
+    fpr: bool = False,
+) -> _PipelineUnits:
+    """Liczba kombinacji etapów potoku po rozwinięciu zakresów; waliduje obrazy, wtyczki i ataki przed ``embed``.
+
+    Osadzenie i plan FPR to obraz × gałąź, atak to obraz × gałąź × kaskada, a ekstrakcja obejmuje
+    dodatkowo wiersz ``none`` każdej gałęzi.
+    """
+    cascade_count = len(resolve_cascades(attacks))
+    branch_count = len(resolve_plugins(plugins, payload_mgr.get_profile(profile), workspace))
+    embed_units = len(resolve_images(source)) * branch_count
+    return _PipelineUnits(
+        cascades=cascade_count,
+        embed=embed_units,
+        attack=embed_units * cascade_count,
+        extract=embed_units * (cascade_count + 1),
+        fpr=embed_units if fpr else 0,
+    )
 
 
 def _progress_span(callback: ProgressCallback | None, start: int, span: int, total: int) -> ProgressCallback | None:

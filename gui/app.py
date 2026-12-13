@@ -37,11 +37,10 @@ PLUGIN_SYNTAX: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class Tab:
-    """Zakładka GUI: plik widoku, tytuł, ikona Material Symbols, komendy CLI i składnia opcji w „Pomocy”."""
+    """Zakładka GUI: plik widoku, tytuł, komendy CLI i składnia opcji w „Pomocy”."""
 
     page: str
     title: str
-    icon: str
     cli_commands: tuple[str, ...]
     shows_attack_syntax: bool = False
     shows_plugin_syntax: bool = False
@@ -51,7 +50,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/home.py",
         "Menu",
-        ":material/home:",
         (
             "plugins",
             "import <plik>_plugin.py... --plugin",
@@ -61,7 +59,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/embedding.py",
         "Osadzanie",
-        ":material/layers:",
         (
             "embed <obraz|folder> --plugin <klucz>[:param=wartość,...] --profile A --payload logo --logo <plik>",
             "embed <obraz|folder> --plugin <klucz> --plugin <klucz> --profile B --payload random --seed 42",
@@ -76,7 +73,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/attack.py",
         "Atak",
-        ":material/bolt:",
         (
             "attack --attack jpeg:quality=50 --attack gaussian_noise:sigma=5+median:kernel=3",
             "attack --file <plik> --attack <atak>[:param=wartość,...] --output <folder>",
@@ -86,7 +82,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/extraction.py",
         "Ekstrakcja",
-        ":material/manage_search:",
         (
             "extract",
             "extract --file <plik> --plugin <klucz>[:param=wartość,...] --profile A [--cover <nośnik>] "
@@ -99,7 +94,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/lab.py",
         "Lab",
-        ":material/science:",
         (
             "run <obraz> --plugin <klucz>[:param=wartość,...] --attack <atak>[:param=wartość,...][+<atak>...] "
             "--profile A --payload logo --logo <plik>",
@@ -117,7 +111,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/analysis.py",
         "Analiza",
-        ":material/monitoring:",
         (
             "report [--session <previous|nazwa>]",
             "report [--session <previous|nazwa>] --pdf <plik.pdf>",
@@ -127,7 +120,6 @@ TABS: tuple[Tab, ...] = (
     Tab(
         "views/session.py",
         "Sesja",
-        ":material/folder_open:",
         (
             "session status",
             "session save <nazwa> [--overwrite]",
@@ -211,7 +203,7 @@ def main() -> None:
     st.set_page_config(page_title="WATERapp", layout="wide", initial_sidebar_state="collapsed")
     st.html(THEME_STYLESHEET)
     ui.apply_style_settings()
-    pages = {tab.title: st.Page(tab.page, title=tab.title, icon=tab.icon, default=index == 0) for index, tab in enumerate(TABS)}
+    pages = {tab.title: st.Page(tab.page, title=tab.title, default=index == 0) for index, tab in enumerate(TABS)}
     current_page = st.navigation(list(pages.values()), position="top")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)
 

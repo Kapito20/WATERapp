@@ -151,6 +151,8 @@ workspace/previous/*
 workspace/saved/*
 workspace/logs/*
 workspace/.swap-*/
+workspace/.restore-*/
+workspace/.lock
 !workspace/datasets/.gitkeep
 !workspace/payloads/.gitkeep
 !workspace/uploads/.gitkeep
@@ -159,6 +161,12 @@ workspace/.swap-*/
 !workspace/previous/.gitkeep
 !workspace/saved/.gitkeep
 !workspace/logs/.gitkeep
+
+# --- Instrukcje i narzędzia agentów AI oraz skrypt wydań (tylko lokalnie, poza repozytorium) ---
+/CLAUDE.md
+/agents/
+/deploy/
+/deployment.py
 
 # --- Dziennik dydaktyczny (tylko katalog główny; workspace/logs/ obsługuje sekcja Workspace) ---
 /logs/

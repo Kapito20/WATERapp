@@ -6,24 +6,31 @@ Stan aplikacji to wyłącznie pliki w katalogu
 w katalogu tymczasowym. Sloty sesji: ``current`` (bieżąca), ``previous`` (jedna
 poprzednia, przenoszona przy nowej analizie) i nazwy sesji zapisanych w ``saved/``;
 presety konfiguracji analizy są plikami ``<nazwa>.json`` w ``presets/``.
+Operacje zmieniające sloty (``holds_workspace_lock``, także etapy silnika) wykonują się
+pojedynczo pod blokadą ``workspace_lock``; druga operacja zgłasza ``WorkspaceBusyError``.
 """
 
 import csv
+import functools
 import hashlib
+import inspect
 import json
 import platform
 import re
 import shutil
+import sys
 import tempfile
+import threading
 import traceback
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import numpy as np
 import pandas as pd
@@ -55,6 +62,11 @@ from core.payload_mgr import (
     load_logo_rgb,
     signature_bits,
 )
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 WORKSPACE_DIR: Path = PROJECT_ROOT / "workspace"
@@ -88,6 +100,8 @@ PRESET_REQUIRED_KEYS: tuple[str, ...] = (
 )
 ARCHIVE_SUFFIX: str = ".zip"
 SWAP_DIR_PREFIX: str = ".swap-"
+RESTORE_STAGING_PREFIX: str = ".restore-"
+LOCK_NAME: str = ".lock"
 IMPORT_STAGING_PREFIX: str = ".import-"
 IMPORT_REPLACED_PREFIX: str = ".replaced-"
 OPERATION_LABELS: Mapping[str, str] = {
@@ -101,6 +115,11 @@ EMBEDDED_STAGE: str = "1_embedded"
 ATTACKED_STAGE: str = "2_attacked"
 EXTRACTED_STAGE: str = "3_extracted"
 STAGE_DIRS: tuple[str, ...] = (COVER_STAGE, EMBEDDED_STAGE, ATTACKED_STAGE, EXTRACTED_STAGE)
+EVALUATE_STAGE_NAME: str = "evaluate"
+EVALUATION_INCOMPLETE_MESSAGE: str = (
+    "results.csv zawiera wyniki przerwanej oceny (etap evaluate niedokończony); "
+    "wykonaj ponownie etap extract, aby uzyskać pełne wyniki."
+)
 
 MANIFEST_NAME: str = "manifest.json"
 RESULTS_NAME: str = "results.csv"
@@ -187,6 +206,15 @@ ENVIRONMENT_PACKAGES: Mapping[str, str] = {
 }
 
 _SESSION_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_LOCK_STATE = threading.local()
+WORKSPACE_BUSY_MESSAGE: str = (
+    "Inna operacja na sesji (np. przywracanie, osadzanie lub benchmark w innej karcie GUI albo w CLI) "
+    "jest w toku; poczekaj na jej zakończenie i spróbuj ponownie."
+)
+
+
+class WorkspaceBusyError(RuntimeError):
+    """Inna operacja na slotach sesji tego samego ``workspace/`` jest w toku (inna karta GUI albo proces CLI)."""
 
 
 @dataclass(frozen=True)
@@ -292,6 +320,43 @@ def as_bool(value: Any) -> bool:
     return False if pd.isna(value) else bool(value)
 
 
+@contextmanager
+def workspace_lock(workspace: Path = WORKSPACE_DIR) -> Iterator[None]:
+    """Wyłączny dostęp jednej operacji do slotów sesji ``workspace/`` (blokada systemowa pliku ``.lock``).
+
+    Blokada wyklucza inne wątki tego samego procesu (sesje przeglądarki jednego serwera GUI)
+    i inne procesy (CLI); zwalnia ją wyjście z bloku, także przez wyjątek, albo zakończenie
+    procesu. Wywołanie zagnieżdżone w wątku, który już ją trzyma, przechodzi bez blokowania.
+
+    Raises:
+        WorkspaceBusyError: Blokadę trzyma inna operacja; nic nie zostało zmienione.
+    """
+    key = str(Path(workspace).resolve())
+    depths = _lock_depths()
+    handle = None if depths.get(key, 0) else _acquire_lock_file(Path(workspace) / LOCK_NAME)
+    depths[key] = depths.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        depths[key] -= 1
+        if handle is not None:
+            _release_lock_file(handle)
+
+
+def holds_workspace_lock[**P, R](function: Callable[P, R]) -> Callable[P, R]:
+    """Dekorator operacji na slotach sesji: całe wywołanie pod ``workspace_lock`` argumentu ``workspace``."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def locked(*args: P.args, **kwargs: P.kwargs) -> R:
+        arguments = signature.bind(*args, **kwargs)
+        arguments.apply_defaults()
+        with workspace_lock(arguments.arguments["workspace"]):
+            return function(*args, **kwargs)
+
+    return locked
+
+
 def current_dir(workspace: Path = WORKSPACE_DIR) -> Path:
     """Katalog bieżącej sesji ``workspace/current/``."""
     return Path(workspace) / CURRENT_DIR_NAME
@@ -345,11 +410,13 @@ def stage_dir(stage: str, workspace: Path = WORKSPACE_DIR) -> Path:
     return current_dir(workspace) / stage
 
 
+@holds_workspace_lock
 def clear_current(workspace: Path = WORKSPACE_DIR) -> None:
     """Usuwa całą zawartość ``current/`` poza plikiem ``.gitkeep``; ``previous/`` i ``saved/`` bez zmian."""
     _clear_directory(current_dir(workspace))
 
 
+@holds_workspace_lock
 def clear_session(workspace: Path = WORKSPACE_DIR) -> bool:
     """Czyści bieżącą sesję: przenosi ``current/`` do ``previous/`` (jak nowa analiza) i zostawia pusty ``current/``.
 
@@ -363,6 +430,7 @@ def clear_session(workspace: Path = WORKSPACE_DIR) -> bool:
     return moved
 
 
+@holds_workspace_lock
 def move_current_to_previous(workspace: Path = WORKSPACE_DIR) -> bool:
     """Przenosi bieżącą sesję do ``previous/`` przed nową analizą (wcześniejsza ``previous/`` jest usuwana).
 
@@ -381,12 +449,15 @@ def move_current_to_previous(workspace: Path = WORKSPACE_DIR) -> bool:
     return True
 
 
+@holds_workspace_lock
 def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
     """Przywraca ``previous`` albo sesję zapisaną do ``current/``.
 
     ``previous`` zamienia się miejscami z ``current`` (przywrócenie jest odwracalne). Sesja
-    zapisana jest kopiowana do ``current/`` po przeniesieniu bieżącej sesji do ``previous/``
-    i pozostaje bez zmian.
+    zapisana pozostaje bez zmian: najpierw jest kopiowana do katalogu tymczasowego
+    ``workspace/.restore-*``, a dopiero po udanej kopii bieżąca sesja trafia do ``previous/``,
+    a kopia do ``current/``. ``current/`` nigdy nie zawiera kopii częściowej, a błąd kopiowania
+    nie zmienia żadnego slotu.
 
     Returns:
         Katalog ``current/``.
@@ -394,6 +465,7 @@ def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
     Raises:
         ValueError: Slot ``current`` lub niedozwolona nazwa sesji.
         FileNotFoundError: Slot nie zawiera sesji (brak ``manifest.json``).
+        WorkspaceBusyError: Inna operacja na slotach sesji jest w toku.
     """
     if slot == CURRENT_DIR_NAME:
         raise ValueError("Sesja current jest już bieżąca; przywrócić można previous albo sesję zapisaną.")
@@ -403,12 +475,15 @@ def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
     if slot == PREVIOUS_DIR_NAME:
         _swap_current_and_previous(workspace)
     else:
+        staging = _copy_to_staging(source, workspace)
         move_current_to_previous(workspace)
         clear_current(workspace)
-        shutil.copytree(source, current_dir(workspace), dirs_exist_ok=True, ignore=shutil.ignore_patterns(PLACEHOLDER_NAME))
+        _move_contents(staging, current_dir(workspace))
+        staging.rmdir()
     return current_dir(workspace)
 
 
+@holds_workspace_lock
 def export_session(slot: str, destination: str | Path, archive: bool = False, workspace: Path = WORKSPACE_DIR) -> Path:
     """Kopiuje slot sesji do folderu ``destination`` jako katalog ``<slot>/`` albo archiwum ``<slot>.zip``.
 
@@ -767,6 +842,19 @@ def results_path(session: Path) -> Path:
     return Path(session) / RESULTS_NAME
 
 
+def evaluation_incomplete(session: Path) -> bool:
+    """Czy ``results.csv`` sesji jest niepełny: plik istnieje, a etapu ``evaluate`` brak w ``stages_done``.
+
+    Etap zapisuje manifest bez siebie na starcie i dopisuje się dopiero na końcu, a ``evaluate``
+    dopisuje wiersze ``results.csv`` pojedynczo, więc taki stan zostawia wyłącznie przerwana ocena
+    (Ctrl+C w CLI, przerwanie operacji w GUI, zakończenie procesu).
+    """
+    session = Path(session)
+    if not results_path(session).is_file() or not manifest_path(session).is_file():
+        return False
+    return EVALUATE_STAGE_NAME not in read_manifest(session).get("stages_done", [])
+
+
 def fpr_results_path(session: Path) -> Path:
     """Ścieżka ``fpr_results.csv`` (plan analizy FPR) w katalogu sesji (bieżącej lub zapisanej)."""
     return Path(session) / FPR_RESULTS_NAME
@@ -970,6 +1058,7 @@ def saved_session_dir(name: str, workspace: Path = WORKSPACE_DIR) -> Path:
     return Path(workspace) / SAVED_DIR_NAME / name
 
 
+@holds_workspace_lock
 def save_session(name: str, workspace: Path = WORKSPACE_DIR, overwrite: bool = False) -> Path:
     """Kopiuje ``current/`` do ``saved/<name>/`` (sesja samodzielna dzięki ``0_cover/``).
 
@@ -1000,6 +1089,7 @@ def list_saved_sessions(workspace: Path = WORKSPACE_DIR) -> list[str]:
     return sorted(entry.name for entry in saved_root.iterdir() if entry.is_dir())
 
 
+@holds_workspace_lock
 def delete_saved_session(name: str, workspace: Path = WORKSPACE_DIR) -> None:
     """Usuwa zapisaną sesję ``saved/<name>/``.
 
@@ -1315,6 +1405,48 @@ def _swap_current_and_previous(workspace: Path) -> None:
     _move_contents(previous, current)
     _move_contents(holding, previous)
     holding.rmdir()
+
+
+def _copy_to_staging(source: Path, workspace: Path) -> Path:
+    staging = Path(tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX, dir=workspace))
+    try:
+        shutil.copytree(source, staging, dirs_exist_ok=True, ignore=shutil.ignore_patterns(PLACEHOLDER_NAME))
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return staging
+
+
+def _lock_depths() -> dict[str, int]:
+    if not hasattr(_LOCK_STATE, "depths"):
+        _LOCK_STATE.depths = {}
+    return _LOCK_STATE.depths
+
+
+def _acquire_lock_file(path: Path) -> IO[bytes]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    try:
+        handle.seek(0)
+        if sys.platform == "win32":
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise WorkspaceBusyError(WORKSPACE_BUSY_MESSAGE) from None
+    return handle
+
+
+def _release_lock_file(handle: IO[bytes]) -> None:
+    try:
+        handle.seek(0)
+        if sys.platform == "win32":
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
 
 
 def _replace_directory(source: Path, target: Path) -> None:
