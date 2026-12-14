@@ -1,6 +1,6 @@
 {
   "name": "classic_A_plugin_sweep",
-  "description": "Szybki kompromis siły osadzania (DCT-STDM delta, DWT-SVD delta) ze stałą wtyczką referencyjną DCT-RDH na zbiorze classic (5 obrazów, Profil A).",
+  "description": "Szybki kompromis siły osadzania (DCT-STDM delta, CCQ-SVD delta) ze stałą wtyczką referencyjną DCT-RDH na zbiorze classic (5 obrazów, Profil A).",
   "plan": "plugin_sweep",
   "source": "workspace/datasets/classic",
   "profile": "A",

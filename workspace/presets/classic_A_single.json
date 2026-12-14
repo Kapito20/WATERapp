@@ -1,6 +1,6 @@
 {
   "name": "classic_A_single",
-  "description": "Analiza pojedyncza na src/example.png (Profil A, logo, DCT-STDM, DWT-SVD i DWT-DCT, 4 ataki klasyczne).",
+  "description": "Analiza pojedyncza na src/example.png (Profil A, logo, DCT-STDM, CCQ-SVD i DWT-DCT, 4 ataki klasyczne).",
   "plan": "single",
   "source": "src/example.png",
   "profile": "A",

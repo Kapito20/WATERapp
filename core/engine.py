@@ -88,7 +88,7 @@ REQUIRED_CONFIG_KEYS: tuple[str, ...] = (
     "params",
 )
 VISIBLE_CONFIG_KEY: str = "visible"
-"""Opcjonalny klucz ``PLUGIN_CONFIG`` (``bool``, domyślnie ``False``) wtyczki znakowania widocznego (``plugin.md`` §1.3)."""
+"""Opcjonalny klucz ``PLUGIN_CONFIG`` (``bool``, domyślnie ``False``) wtyczki znakowania widocznego."""
 LUMINANCE_COLORSPACE: str = "Grayscale"
 
 DEFAULT_PROFILE: str = "A"

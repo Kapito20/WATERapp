@@ -4,7 +4,8 @@ Każda wtyczka w ``plugins/`` definiuje klasę ``WatermarkPlugin`` dziedzicząc�
 po ``BasePlugin`` oraz słownik ``PLUGIN_CONFIG`` na poziomie modułu
 Obraz w przestrzeni wtyczki to ``uint8`` o kształcie ``(512, 512)`` (kanał Y) lub ``(512, 512, 3)``
 (RGB), a ładunek – wektor ``uint8`` bitów ``{0, 1}``. Chronione pomocniki walidacji
-(``_validate_image``, ``_validate_payload``, ``_require_in_range``, ``_require_choice``) ujednolicają
+(``_validate_image``, ``_validate_payload``, ``_require_in_range``, ``_require_int_in_range``,
+``_require_choice``) ujednolicają
 typy wyjątków wszystkich wtyczek: ``TypeError`` dla obiektu spoza ``np.ndarray``, ``ValueError`` dla
 błędnego typu danych, kształtu, bitów i wartości parametrów.
 """
@@ -134,6 +135,22 @@ class BasePlugin(ABC):
             raise ValueError(f"Parametr {name}={value!r} musi być liczbą skończoną.")
         if not low <= value <= high:
             raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")
+
+    @staticmethod
+    def _require_int_in_range(name: str, value: Any, low: int, high: int) -> None:
+        """Sprawdza parametr typu ``int`` z ``PLUGIN_CONFIG["params"]`` względem przedziału ``[low, high]``.
+
+        Przyjmuje wyłącznie liczbę całkowitą (``int``, ``np.integer``). Liczba zmiennoprzecinkowa,
+        także o wartości całkowitej (``7.0``), jest odrzucana: silnik przekazuje parametry po konwersji
+        do typu zadeklarowanego, więc ``float`` pochodzi z bezpośredniego wywołania i zawiodłby dopiero
+        w indeksowaniu lub generatorze ``numpy``.
+
+        Raises:
+            ValueError: ``value`` jest typu ``bool``, nie jest liczbą całkowitą albo leży poza ``[low, high]``.
+        """
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral):
+            raise ValueError(f"Parametr {name}={value!r} musi być liczbą całkowitą (bool i float nie są dozwolone).")
+        BasePlugin._require_in_range(name, value, low, high)
 
     @staticmethod
     def _require_choice(name: str, value: Any, choices: Collection[Any]) -> None:

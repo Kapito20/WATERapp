@@ -1,6 +1,6 @@
 {
   "name": "bows100_A_fpr_all7_rand42",
-  "description": "Analiza fałszywych alarmów FPR na 100 nieznakowanych obrazach BOWS2 dla 7 algorytmów (LSB, DCT-RDH, DWT, DWT-DCT, DWT-SVD, DCT-STDM, HiDDeN (strength 1.0)), Profil A, ładunek random (seed 42): referencja dwumianowa Bin(K, 1/2) wymaga bitów równomiernych niezależnych od ekstraktora.",
+  "description": "Analiza fałszywych alarmów FPR na 100 nieznakowanych obrazach BOWS2 dla 7 algorytmów (LSB, DCT-RDH, DWT, DWT-DCT, CCQ-SVD, DCT-STDM, HiDDeN (strength 1.0)), Profil A, ładunek random (seed 42): referencja dwumianowa Bin(K, 1/2) wymaga bitów równomiernych niezależnych od ekstraktora.",
   "plan": "fpr",
   "source": "workspace/datasets/bows2_100",
   "profile": "A",

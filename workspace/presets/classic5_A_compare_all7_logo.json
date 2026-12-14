@@ -1,6 +1,6 @@
 {
   "name": "classic5_A_compare_all7_logo",
-  "description": "Szybkie porównanie 7 algorytmów (LSB, DCT-RDH, DWT, DWT-DCT, DWT-SVD, DCT-STDM, HiDDeN (strength 1.0)) do pokazu w GUI na zbiorze classic (5 obrazów), Profil A, logo verified_badge_32.png; ataki: JPEG 75, szum gaussowski sigma 5, sól i pieprz 1%, rozmycie gaussowskie 3, mediana 3, obrót 5°, skalowanie 0,5, wycięcie 10%, dl_regen 3, dl_adv epsilon 4.",
+  "description": "Szybkie porównanie 7 algorytmów (LSB, DCT-RDH, DWT, DWT-DCT, CCQ-SVD, DCT-STDM, HiDDeN (strength 1.0)) do pokazu w GUI na zbiorze classic (5 obrazów), Profil A, logo verified_badge_32.png; ataki: JPEG 75, szum gaussowski sigma 5, sól i pieprz 1%, rozmycie gaussowskie 3, mediana 3, obrót 5°, skalowanie 0,5, wycięcie 10%, dl_regen 3, dl_adv epsilon 4.",
   "plan": "compare",
   "source": "workspace/datasets/classic",
   "profile": "A",

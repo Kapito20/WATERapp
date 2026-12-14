@@ -2236,7 +2236,45 @@ REJECTED_PLUGINS: dict[str, tuple[str, dict[str, str], str]] = {
         },
         "extract() obrazu nieznakowanego",
     ),
+    "int_param_accepts_float": (
+        TEMPLATE_KEY,
+        {
+            '        self._require_int_in_range("seed", seed, MIN_SEED, MAX_SEED)\n': (
+                '        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)\n'
+            )
+        },
+        "__init__() odrzuca seed",
+    ),
+    "int_param_accepts_bool": (
+        TEMPLATE_KEY,
+        {
+            '        self._require_int_in_range("seed", seed, MIN_SEED, MAX_SEED)\n': (
+                "        if isinstance(seed, float) or not MIN_SEED <= seed <= MAX_SEED:\n"
+                '            raise ValueError("seed")\n'
+            )
+        },
+        "__init__() odrzuca seed",
+    ),
+    "negative_length_clamped": (
+        TEMPLATE_KEY,
+        {
+            "        if expected_length < 0:\n"
+            '            raise ValueError(f"expected_length musi być nieujemne, otrzymano: {expected_length}.")\n': (
+                "        expected_length = max(expected_length, 0)\n"
+            )
+        },
+        "extract(expected_length=-1) zgłasza ValueError",
+    ),
 }
+
+
+def test_invalid_param_values_include_bool_and_non_integer() -> None:
+    int_values = test_plugin._invalid_values({"type": "int", "min": 0, "max": 10})
+    float_values = test_plugin._invalid_values({"type": "float", "min": 0.0, "max": 1.0})
+
+    assert [value for value in int_values if isinstance(value, bool)] == [True, False]
+    assert [value for value in float_values if isinstance(value, bool)] == [True, False]
+    assert any(isinstance(value, float) and math.isfinite(value) and 0 <= value <= 10 for value in int_values)
 
 
 @pytest.mark.parametrize(("key", "replacements", "failed_check"), REJECTED_PLUGINS.values(), ids=list(REJECTED_PLUGINS))
@@ -2337,6 +2375,19 @@ def test_require_in_range_accepts_finite_numbers_in_closed_range(value: object) 
     BasePlugin._require_in_range("p", value, 1, 10)
 
 
+@pytest.mark.parametrize(
+    "value", [True, np.bool_(False), 5.5, 7.0, np.float64(3.0), math.nan, math.inf, "5", None, 0, 11, 2**1100]
+)
+def test_require_int_in_range_rejects_bool_float_and_out_of_range(value: object) -> None:
+    with pytest.raises(ValueError):
+        BasePlugin._require_int_in_range("p", value, 1, 10)
+
+
+@pytest.mark.parametrize("value", [1, 10, 7, np.int64(3), np.int32(10), np.uint8(1)])
+def test_require_int_in_range_accepts_integers_in_closed_range(value: object) -> None:
+    BasePlugin._require_int_in_range("p", value, 1, 10)
+
+
 def test_require_choice_rejects_values_outside_choices() -> None:
     BasePlugin._require_choice("wavelet", "db5", ("haar", "db5"))
     for value in ("db4", None, True):
@@ -2398,8 +2449,9 @@ def test_validate_image_shape_follows_declared_colorspace(tmp_path: Path) -> Non
 
 CLASSIC_PLUGIN_KEYS: tuple[str, ...] = ("lsb", "dct", "dwt", "dwt_dct", "dwt_svd")
 BASE_VALIDATION_HELPERS: frozenset[str] = frozenset(
-    {"_validate_image", "_validate_payload", "_require_in_range", "_require_choice"}
+    {"_validate_image", "_validate_payload", "_require_in_range", "_require_int_in_range", "_require_choice"}
 )
+NON_INTEGER_OFFSET = 0.5
 
 
 @pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
@@ -2407,6 +2459,39 @@ def test_classic_plugins_inherit_base_validation_helpers(plugin_key: str) -> Non
     plugin_class = engine.get_plugin(plugin_key).plugin_class
 
     assert not BASE_VALIDATION_HELPERS & set(vars(plugin_class))
+
+
+def _int_params(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {name: spec for name, spec in config["params"].items() if spec["type"] == "int"}
+
+
+def _non_integer_rejections(plugin_class: type[BasePlugin], config: dict[str, Any]) -> dict[str, str]:
+    """Typ wyjątku ``__init__()`` dla każdego parametru ``int`` podanego jako ``min + 0,5``."""
+    outcomes: dict[str, str] = {}
+    for name, spec in _int_params(config).items():
+        try:
+            plugin_class(**{name: spec["min"] + NON_INTEGER_OFFSET})
+        except Exception as error:
+            outcomes[name] = type(error).__name__
+        else:
+            outcomes[name] = "przyjęto"
+    return outcomes
+
+
+@pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
+def test_classic_plugins_reject_non_integer_int_params(plugin_key: str) -> None:
+    info = engine.get_plugin(plugin_key)
+
+    outcomes = _non_integer_rejections(info.plugin_class, dict(info.config))
+
+    assert outcomes
+    assert set(outcomes.values()) == {"ValueError"}, outcomes
+
+
+def test_template_rejects_non_integer_seed() -> None:
+    module = contract_test.load_plugin_module(PLUGIN_TEMPLATE)
+
+    assert _non_integer_rejections(module.WatermarkPlugin, module.PLUGIN_CONFIG) == {"seed": "ValueError"}
 
 
 @pytest.mark.parametrize("plugin_key", CLASSIC_PLUGIN_KEYS)
@@ -2742,6 +2827,53 @@ def test_contract_test_metrics_match_core_on_effective_capacity() -> None:
     assert reported["SSIM (RGB)"] == f"{metrics.ssim(cover, marked_rgb):.4f}"
     assert reported["BER (bez ataku)"] == f"{metrics.ber(payload[:capacity], extracted[:capacity]):.6f} na {capacity} bitach"
     assert reported["NCC (bez ataku)"] == f"{metrics.ncc(payload[:capacity], extracted[:capacity]):.6f}"
+
+
+STATEFUL_LSB_PLUGIN_SOURCE = '''"""Wtyczka testowa: LSB, której extract() odczytuje ładunek zapamiętany w embed()."""
+
+import numpy as np
+
+from plugins.classic.lsb_plugin import PLUGIN_CONFIG
+from plugins.classic.lsb_plugin import WatermarkPlugin as LsbPlugin
+
+
+class WatermarkPlugin(LsbPlugin):
+    def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
+        self.remembered_bits = payload_bits.copy()
+        return super().embed(image, payload_bits)
+
+    def extract(self, watermarked_image, expected_length=1024, reference_image=None):
+        {extract_body}
+'''
+STATELESS_EXTRACTION_CHECK_PREFIX = "Ekstrakcja bez stanu z embed()"
+
+
+@pytest.mark.parametrize(
+    ("extract_body", "detail_start"),
+    [
+        ("return self.remembered_bits[:expected_length].copy()", "zgłoszono AttributeError"),
+        (
+            "return getattr(self, 'remembered_bits', np.zeros(expected_length, dtype=np.uint8))[:expected_length].copy()",
+            "inne bity",
+        ),
+    ],
+)
+def test_contract_test_stateless_extraction_uses_instance_that_never_embedded(
+    extract_body: str, detail_start: str, tmp_path: Path
+) -> None:
+    plugin_file = tmp_path / "stateful_lsb_plugin.py"
+    plugin_file.write_text(STATEFUL_LSB_PLUGIN_SOURCE.format(extract_body=extract_body), encoding="utf-8")
+
+    report = contract_test.verify_plugin(contract_test.parse_args(["--plugin", str(plugin_file), "--profile", "A"]))
+    checks = {name: (passed, detail) for name, passed, detail in report.checks}
+    stateless_passed, stateless_detail = next(
+        value for name, value in checks.items() if name.startswith(STATELESS_EXTRACTION_CHECK_PREFIX)
+    )
+
+    assert checks["Determinizm embed()"] == (True, "")
+    assert not stateless_passed
+    assert stateless_detail.startswith(detail_start)
+    assert not report.passed
 
 
 def test_contract_test_luminance_psnr_of_identical_channels_is_infinite(example_cover: np.ndarray) -> None:

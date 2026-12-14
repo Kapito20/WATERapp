@@ -8,7 +8,7 @@ a twardą decyzję bitu zastępuje marginesem ``z`` znormalizowanym do ±1 w pun
 * DWT (Kundur): głos trójki ``−cos(π·(r_2 − r_1)/Δ)``; w przód bilans głosów ±1 jak w głosowaniu
   większościowym wtyczki (remis rozstrzyga bit losowania wtyczki), wstecz gradient średniej
   marginesów głosów (BPDA);
-* DWT-SVD (Lai i Tsai): ``−cos(2π·S[0]/Δ)`` największej wartości osobliwej bloku 4x4;
+* CCQ-SVD (Lai i Tsai): ``−cos(2π·S[0]/Δ)`` największej wartości osobliwej bloku 4x4;
 * DCT-STDM (Chen i Wornell): ``−cos(2π·(ỹ + d_0)/Δ)`` rzutu ``ỹ`` z ditherem kraty bitu 0;
 * DWT-DCT (Singh, nieślepa): ``(f′ − f) / (f_1 − f)``, gdzie ``f_1`` to nośnik po osadzeniu bitu 1.
 
@@ -335,9 +335,9 @@ class KundurSurrogate(SurrogateExtractor):
 
 
 class LaiTsaiSurrogate(SurrogateExtractor):
-    """DWT-SVD (Lai i Tsai 2010): parzystość węzła kraty Δ/2 największej wartości osobliwej bloków LH i HL."""
+    """CCQ-SVD (Lai i Tsai 2010): parzystość węzła kraty Δ/2 największej wartości osobliwej bloków LH i HL."""
 
-    PLUGIN_NAME = "DWT-SVD"
+    PLUGIN_NAME = "CCQ-SVD"
     PLUGIN_VERSION = "1.0.0"
 
     def _configure(self, template: BasePlugin) -> None:

@@ -1,6 +1,6 @@
 {
   "name": "bows100_A_plugin-sweep_stdm-svd-dwtdct_logo",
-  "description": "Kompromis niewidoczność-odporność w funkcji siły osadzania na 100 obrazach BOWS2, Profil A, logo verified_badge_32.png: DCT-STDM delta 72..192..30, DWT-SVD delta 22..82..15, DWT-DCT alpha 0,07..0,35..0,07 (każdy zakres zawiera wartość domyślną); ataki: JPEG 75, szum gaussowski sigma 5, rozmycie gaussowskie 3, dl_regen 3. Logo verified_badge (47,6% jedynek w 32x32, 46,1% w 64x64): BER zależy od proporcji bitów i obciążenia ekstraktora; wynik dla ładunku równomiernego odtwarza opcja random (seed 42).",
+  "description": "Kompromis niewidoczność-odporność w funkcji siły osadzania na 100 obrazach BOWS2, Profil A, logo verified_badge_32.png: DCT-STDM delta 72..192..30, CCQ-SVD delta 22..82..15, DWT-DCT alpha 0,07..0,35..0,07 (każdy zakres zawiera wartość domyślną); ataki: JPEG 75, szum gaussowski sigma 5, rozmycie gaussowskie 3, dl_regen 3. Logo verified_badge (47,6% jedynek w 32x32, 46,1% w 64x64): BER zależy od proporcji bitów i obciążenia ekstraktora; wynik dla ładunku równomiernego odtwarza opcja random (seed 42).",
   "plan": "plugin_sweep",
   "source": "workspace/datasets/bows2_100",
   "profile": "A",

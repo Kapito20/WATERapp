@@ -30,6 +30,10 @@ address = "localhost"
 fileWatcherType = "none"
 runOnSave = false
 
+[runner]
+# Samodzielne wyrażenie w skrypcie strony (np. napis pod stałą) nie trafia na stronę jako tekst.
+magicEnabled = false
+
 [browser]
 gatherUsageStats = false
 

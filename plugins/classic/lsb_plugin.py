@@ -106,10 +106,10 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("start_row", start_row, MIN_PIXEL_INDEX, MAX_PIXEL_INDEX)
-        self._require_in_range("start_col", start_col, MIN_PIXEL_INDEX, MAX_PIXEL_INDEX)
-        self._require_in_range("step", step, MIN_STEP, MAX_STEP)
-        self._require_in_range("lower_bit_plane", lower_bit_plane, MIN_LOWER_BIT_PLANE, MAX_LOWER_BIT_PLANE)
+        self._require_int_in_range("start_row", start_row, MIN_PIXEL_INDEX, MAX_PIXEL_INDEX)
+        self._require_int_in_range("start_col", start_col, MIN_PIXEL_INDEX, MAX_PIXEL_INDEX)
+        self._require_int_in_range("step", step, MIN_STEP, MAX_STEP)
+        self._require_int_in_range("lower_bit_plane", lower_bit_plane, MIN_LOWER_BIT_PLANE, MAX_LOWER_BIT_PLANE)
         self.start_row = start_row
         self.start_col = start_col
         self.step = step

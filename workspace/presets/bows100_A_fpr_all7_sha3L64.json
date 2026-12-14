@@ -1,6 +1,6 @@
 {
   "name": "bows100_A_fpr_all7_sha3L64",
-  "description": "Fałszywa weryfikacja podpisu SHA3-256 (L = 64, r = 16, tekst „WATERapp – podpis testowy 2026”) na 100 nieznakowanych obrazach BOWS2 dla 7 algorytmów (LSB, DCT-RDH, DWT, DWT-DCT, DWT-SVD, DCT-STDM, HiDDeN (strength 1.0)), Profil A; porównanie z teoretycznym P_fa.",
+  "description": "Fałszywa weryfikacja podpisu SHA3-256 (L = 64, r = 16, tekst „WATERapp – podpis testowy 2026”) na 100 nieznakowanych obrazach BOWS2 dla 7 algorytmów (LSB, DCT-RDH, DWT, DWT-DCT, CCQ-SVD, DCT-STDM, HiDDeN (strength 1.0)), Profil A; porównanie z teoretycznym P_fa.",
   "plan": "fpr",
   "source": "workspace/datasets/bows2_100",
   "profile": "A",

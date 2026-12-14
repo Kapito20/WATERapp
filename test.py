@@ -7,7 +7,8 @@ Skrypt odtwarza minimalny potok bez ataków: obraz nośny 512x512 (reguła 512x5
 z core.image_mgr, pomost YCbCr dla wtyczek "Grayscale"), ładunek z logo według
 profilu (core.payload_mgr – ten sam wektor bitów co silnik), embed() i extract().
 Wtyczkom nieślepym (is_blind=False) przekazuje reference_image. Sprawdza zgodność
-z kontraktem BasePlugin (plugins/base_plugin.py), determinizm i BER oraz raportuje PSNR,
+z kontraktem BasePlugin (plugins/base_plugin.py), determinizm, ekstrakcję instancją bez
+wywołanego embed() (brak stanu z osadzania) i BER oraz raportuje PSNR,
 SSIM i NCC (wycentrowane, Pearsona) liczone funkcjami core.metrics na
 effective_capacity_bits() bitach. Z --psnr-range (kalibracja siły na profilu A) PSNR
 i SSIM >= core.metrics.SSIM_MIN stają się kontrolami. Kod wyjścia 0 oznacza zaliczenie
@@ -404,13 +405,10 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
         np.array_equal(watermarked, fresh_plugin.embed(plugin_input.copy(), payload_bits)),
     )
     if extract_contract_ok:
-        report.check(
-            "Ekstrakcja bez stanu z embed() (nowa instancja daje te same bity)",
-            np.array_equal(
-                extracted,
-                fresh_plugin.extract(watermarked.copy(), expected_length=profile.length, reference_image=reference_image),
-            ),
+        stateless, detail = extracts_same_bits_without_embed(
+            plugin_class(**overrides), watermarked, extracted, profile.length, reference_image
         )
+        report.check("Ekstrakcja bez stanu z embed() (instancja bez embed() daje te same bity)", stateless, detail)
         if is_blind:
             report.check(
                 "Wtyczka ślepa ignoruje reference_image",
@@ -461,6 +459,23 @@ def verify_plugin(args: argparse.Namespace) -> VerificationReport:
         )
 
     return report
+
+
+def extracts_same_bits_without_embed(
+    unused_plugin: Any,
+    watermarked: np.ndarray,
+    expected_bits: np.ndarray,
+    expected_length: int,
+    reference_image: np.ndarray | None,
+) -> tuple[bool, str]:
+    """Sprawdza, czy instancja, na której nie wywołano embed(), odczytuje z obrazu te same bity."""
+    try:
+        bits = unused_plugin.extract(watermarked.copy(), expected_length=expected_length, reference_image=reference_image)
+    except Exception as error:
+        return False, f"zgłoszono {type(error).__name__}: {error}"
+    if np.array_equal(expected_bits, bits):
+        return True, ""
+    return False, "inne bity niż z instancji, która wykonała embed()"
 
 
 def raises_value_error_without_reference(

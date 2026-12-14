@@ -117,7 +117,7 @@ MIN_DELTA: float = 4.0
 MAX_DELTA: float = 512.0
 
 PLUGIN_CONFIG: dict[str, Any] = {
-    "name": "DWT-SVD",
+    "name": "CCQ-SVD",
     "version": "1.0.0",
     "summary": "kwantyzacja QIM największej wartości osobliwej bloków 4x4 podpasm LH i HL pierwszego poziomu "
                "transformaty falkowej",
@@ -153,7 +153,7 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem lub zbiorem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
+        self._require_int_in_range("seed", seed, MIN_SEED, MAX_SEED)
         self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)
         self.seed = seed
         self.delta = delta

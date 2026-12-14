@@ -30,7 +30,7 @@ Ten sam silnik (`core/engine.py`) obsługują GUI (Streamlit, 7 zakładek) i CLI
 | `dct` | DCT-RDH (kruchy, odwracalny) | DCT | tak | A, B | Chang i in., Information Sciences 2007 |
 | `dwt` | DWT | DWT | tak | A, B | Kundur, Hatzinakos, ICASSP 1998 |
 | `dwt_dct` | DWT-DCT | DWT-DCT | nie | A, B | Singh, Multimedia Tools and Applications 2017 |
-| `dwt_svd` | DWT-SVD | DWT-SVD | tak | A, B | Lai, Tsai, IEEE TIM 2010 |
+| `dwt_svd` | CCQ-SVD | DWT-SVD | tak | A, B | Lai, Tsai, IEEE TIM 2010 |
 | `dct_stdm` | DCT-STDM (wtyczka użytkownika) | DCT | tak | A, B | Chen, Wornell, IEEE Trans. Inf. Theory 2001 |
 | `nblind_dwt_svd` | nBLIND-DWT-SVD (wtyczka użytkownika, wariant najbliższy artykułowi) | DWT-SVD | nie | A, B | Jane, Elbaşı, İlk, JART 2014 |
 | `hidden` | HiDDeN (sieć neuronowa) | DL | tak | A | Zhu i in., ECCV 2018 |
@@ -64,7 +64,7 @@ Jeśli konsola Windows zgłasza `UnicodeEncodeError` (np. Git Bash ze stroną ko
 
 **Reguła 512×512.** Każdy obraz nośny jest sprowadzany do `512 x 512` bez zmiany proporcji treści: obraz o obu bokach ≥ 512 – środkowy kadr bez skalowania; krótszy bok < 512 – powiększenie (`cv2.INTER_LINEAR`) do krótszego boku 512 i kadr środkowy; obraz 512×512 bez zmian. Tę samą regułę stosuje import plików z dysku (opcjonalnie dla obszaru `x,y,width,height` obrazu pierwotnego) i atak `cropping` z obszarem.
 
-**Pomost YCbCr.** Wtyczki w skali szarości (LSB, DCT-RDH, DWT, DWT-DCT, DWT-SVD, DCT-STDM) dostają kanał luminancji `Y` (BT.601, 8 bitów) o kształcie `(512, 512)`. Obraz ze znakiem powstaje addytywnie: `RGB + δY`, `δY = Y' − Y` (bez ponownej kwantyzacji `Cb`, `Cr`), z korektą pikseli poza gamą RGB, więc scalony obraz ma dokładnie `Y = Y'`. HiDDeN pracuje na RGB. Obrazy etapów są zapisywane wyłącznie jako PNG.
+**Pomost YCbCr.** Wtyczki w skali szarości (LSB, DCT-RDH, DWT, DWT-DCT, CCQ-SVD, DCT-STDM) dostają kanał luminancji `Y` (BT.601, 8 bitów) o kształcie `(512, 512)`. Obraz ze znakiem powstaje addytywnie: `RGB + δY`, `δY = Y' − Y` (bez ponownej kwantyzacji `Cb`, `Cr`), z korektą pikseli poza gamą RGB, więc scalony obraz ma dokładnie `Y = Y'`. HiDDeN pracuje na RGB. Obrazy etapów są zapisywane wyłącznie jako PNG.
 
 **Profile ładunku.**
 
@@ -144,7 +144,7 @@ W PowerShell sumę pokazuje `Get-FileHash -Algorithm SHA256 <plik>`. Pełne sumy
 python -m streamlit run gui/app.py     # http://localhost:8501
 ```
 
-Serwer nasłuchuje wyłącznie na `localhost`. Konfiguracja `gui/.streamlit/config.toml` (czytana obok skryptu niezależnie od katalogu roboczego) ustawia ciemny motyw i wyłącza monit o e-mail, zbieranie statystyk oraz komunikat powitalny, więc aplikacja startuje bez pytań. Okna wyboru plików (wczytanie pliku, „Zapisz jako”, wybór folderu) korzystają z `tkinter` z biblioteki standardowej Pythona: na Windows to okna Eksploratora, na Ubuntu okna Tk. GUI nie instaluje pakietów systemowych ani nie podnosi uprawnień (bez `sudo`, `pkexec`, `apt-get`): gdy brakuje `tkinter`, kliknięcie przycisku okna wyświetla polecenie instalacji do wykonania samodzielnie, na Ubuntu `sudo apt install python3-tk`, a na Windows instalator python.org z opcją „tcl/tk and IDLE”. Każde kliknięcie ponawia import `tkinter`, więc po ręcznej instalacji nie trzeba restartować GUI. Każda zakładka pokazuje odpowiadające jej komendy CLI.
+Serwer nasłuchuje wyłącznie na `localhost`. Konfiguracja `gui/.streamlit/config.toml` (czytana obok skryptu niezależnie od katalogu roboczego) ustawia ciemny motyw i wyłącza monit o e-mail, zbieranie statystyk oraz komunikat powitalny, więc aplikacja startuje bez pytań; wyłącza też „magic” Streamlit, więc samodzielne wyrażenie w skrypcie strony nie pojawia się na stronie jako tekst. Okna wyboru plików (wczytanie pliku, „Zapisz jako”, wybór folderu) korzystają z `tkinter` z biblioteki standardowej Pythona: na Windows to okna Eksploratora, na Ubuntu okna Tk. Naraz otwarte jest jedno okno: kliknięcie przy otwartym oknie (także z innej karty przeglądarki) wyświetla ostrzeżenie, a wybór pliku albo zamknięcie okna zwalnia przycisk. GUI nie instaluje pakietów systemowych ani nie podnosi uprawnień (bez `sudo`, `pkexec`, `apt-get`): gdy brakuje `tkinter`, kliknięcie przycisku okna wyświetla polecenie instalacji do wykonania samodzielnie, na Ubuntu `sudo apt install python3-tk`, a na Windows instalator python.org z opcją „tcl/tk and IDLE”. Każde kliknięcie ponawia import `tkinter`, więc po ręcznej instalacji nie trzeba restartować GUI. Każda zakładka pokazuje odpowiadające jej komendy CLI.
 
 | Zakładka | Rola | Odpowiednik w CLI |
 |---|---|---|
@@ -362,15 +362,15 @@ Badanie statystyczne pracy to 7 sesji zapisanych w `workspace/saved/`, każda od
 |---|---|---|---|---|
 | `bows100_A_compare_all7_logo` | 7 algorytmów × (8 ataków klasycznych + `dl_regen` 3 + `dl_adv` ε = 4 + `none`), Profil A | 7700 | 23 min | 3,5 GB |
 | `bows100_B_compare_classic6_logo` | 6 algorytmów klasycznych (bez HiDDeN), te same ataki, Profil B | 6600 | 14 min | 3,1 GB |
-| `bows100_A_attack-sweep_robust4_logo` | DCT-STDM, DWT-SVD, DWT-DCT, DWT × `jpeg` 10..90..20, `gaussian_noise` 2..20..6, `rotation` 1..13..4, `scaling` 0,25..0,85..0,2 | 7200 | 14 min | 3,4 GB |
-| `bows100_A_plugin-sweep_stdm-svd-dwtdct_logo` | DCT-STDM `delta` 72..192..30, DWT-SVD `delta` 22..82..15, DWT-DCT `alpha` 0,07..0,35..0,07 × `jpeg` 75, `gaussian_noise` 5, `gaussian_blur` 3, `dl_regen` 3 | 7500 | 15 min | 3,5 GB |
+| `bows100_A_attack-sweep_robust4_logo` | DCT-STDM, CCQ-SVD, DWT-DCT, DWT × `jpeg` 10..90..20, `gaussian_noise` 2..20..6, `rotation` 1..13..4, `scaling` 0,25..0,85..0,2 | 7200 | 14 min | 3,4 GB |
+| `bows100_A_plugin-sweep_stdm-svd-dwtdct_logo` | DCT-STDM `delta` 72..192..30, CCQ-SVD `delta` 22..82..15, DWT-DCT `alpha` 0,07..0,35..0,07 × `jpeg` 75, `gaussian_noise` 5, `gaussian_blur` 3, `dl_regen` 3 | 7500 | 15 min | 3,5 GB |
 | `bows100_A_fpr_all7_rand42` | plan FPR, 7 algorytmów, ładunek `random` (ziarno 42) | 700 (`fpr_results.csv`) | 1 min | 50 MB |
 | `bows100_A_fpr_all7_sha3L64` | fałszywa weryfikacja podpisu SHA3-256 (`L = 64`, `r = 16`, tekst „WATERapp – podpis testowy 2026”), 7 algorytmów | 700 + 700 (`signature_results.csv`) | 1 min | 50 MB |
 | `classic5_A_compare_all7_logo` | sesja pokazowa: jak pierwsza, 5 obrazów `classic/` | 385 | 1 min | 180 MB |
 
 Czasy zmierzono z atakami DL na GPU RTX 3050; razem ok. 67 min i 14 GB. Ładunek sesji ze znakiem to logo rozpoznawalne wzrokowo: `workspace/payloads/verified_badge_32.png` w Profilu A i `src/logo.png` w Profilu B. Plan FPR używa ładunku `random`, bo referencja `Bin(K, 1/2)` wymaga bitów równomiernych.
 
-Oprócz nich `workspace/saved/` i `workspace/presets/` zawierają 6 sesji zestawu projektowego `proj_a_*` (7 algorytmów z literatury) i `proj_b_*` (DWT-DCT, DWT-SVD, nBLIND-DWT-SVD): Profil A, Profil B i FPR. Wydanie WMBench ma tylko te sesje i 8 algorytmów (bez HiDDeN).
+Oprócz nich `workspace/saved/` i `workspace/presets/` zawierają 6 sesji zestawu projektowego `proj_a_*` (7 algorytmów z literatury) i `proj_b_*` (DWT-DCT, CCQ-SVD, nBLIND-DWT-SVD): Profil A, Profil B i FPR. Wydanie WMBench ma tylko te sesje i 8 algorytmów (bez HiDDeN).
 
 **Wymagania:** `workspace/datasets/bows2_100/` i `workspace/datasets/classic/` ([Dane wejściowe](#dane-wejściowe)), wagi `hidden_replicate.pth` i `bmshj2018-factorized-prior-3-5c6f152b.pth.tar` ([Wagi modeli DL](#wagi-modeli-dl)), logo `workspace/payloads/verified_badge_32.png` oraz wczytana wtyczka DCT-STDM (pliki z wydania WMBench; poza Gitem):
 

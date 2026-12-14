@@ -144,9 +144,9 @@ class WatermarkPlugin(BasePlugin):
         Raises:
             ValueError: Parametr poza zakresem lub zbiorem zadeklarowanym w ``PLUGIN_CONFIG["params"]``.
         """
-        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
-        self._require_in_range("level", level, MIN_LEVEL, MAX_LEVEL)
-        self._require_in_range("q", q, MIN_Q, MAX_Q)
+        self._require_int_in_range("seed", seed, MIN_SEED, MAX_SEED)
+        self._require_int_in_range("level", level, MIN_LEVEL, MAX_LEVEL)
+        self._require_int_in_range("q", q, MIN_Q, MAX_Q)
         self._require_choice("wavelet", wavelet, WAVELET_CHOICES)
         self._require_choice("extraction_levels", extraction_levels, EXTRACTION_LEVEL_CHOICES)
         self.seed = seed

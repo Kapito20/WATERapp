@@ -19,10 +19,12 @@ Klucze ``st.session_state`` kontrolek parametrów i zakresów buduje wyłącznie
 Okna wyboru plików (``tkinter.filedialog``: Eksplorator Windows, okno Tk na Linuksie) powstają
 na ukrytym oknie ``tkinter.Tk`` z atrybutem ``-topmost`` w wątku skryptu Streamlit i są
 niszczone po wyborze; serwer działa wyłącznie na ``localhost``, więc okno otwiera się na
-komputerze użytkownika. ``tkinter`` jest importowany dopiero przy pierwszym oknie. Gdy go brak
-(Ubuntu bez pakietu ``python3-tk``), widok pokazuje polecenie instalacji do wykonania przez
-użytkownika: GUI nie instaluje pakietów systemowych i nie podnosi uprawnień. Każde kliknięcie
-ponawia import, więc moduł doinstalowany w trakcie pracy serwera działa bez restartu GUI.
+komputerze użytkownika. Naraz otwarte jest jedno okno (``EXPLORER_LOCK``): kliknięcie przy
+otwartym oknie, także z innej karty przeglądarki, wyświetla ostrzeżenie zamiast drugiego okna.
+``tkinter`` jest importowany dopiero przy pierwszym oknie. Gdy go brak (Ubuntu bez pakietu
+``python3-tk``), widok pokazuje polecenie instalacji do wykonania przez użytkownika: GUI nie
+instaluje pakietów systemowych i nie podnosi uprawnień. Każde kliknięcie ponawia import, więc
+moduł doinstalowany w trakcie pracy serwera działa bez restartu GUI.
 
 Długie operacje silnika (osadzanie, atak sesji, ekstrakcja z oceną, analizy ``Lab``) przechodzą
 przez ``begin_operation`` (funkcja zwrotna przycisku akcji) i ``blocking_operation``: stan operacji
@@ -91,6 +93,11 @@ RANGE_MIN_VALID_VALUES: int = 2
 
 LOGO_PREVIEW_SIZE: int = 128
 MARK_DISPLAY_SIZE: int = image_mgr.COVER_SIZE
+# Limit większy od zbioru roboczego jednego przebiegu, bo mniejszy wypierałby wpisy przed ich ponownym użyciem;
+# najwięcej obrazów 512x512 daje strona Lab: 10 kombinacji i mapy wszystkich algorytmów obrazu dla wspólnej skali.
+IMAGE_CACHE_ENTRIES: int = 128
+# Znaki w rozmiarze rzeczywistym (do 64x64 px, 4 KB): siatka „Znaki odzyskane” to 10 serii × wszystkie warianty ataku.
+LOGO_CACHE_ENTRIES: int = 4096
 DIFFERENCE_COLOR_SCALE: str = "inferno"
 DIFFERENCE_SCALE_TITLE: str = "|Δ| [poziomy jasności]"
 DIFFERENCE_LEVELS: int = 256
@@ -154,6 +161,10 @@ OPERATION_INTERRUPT_NOTE: str = (
 MARKDOWN_SPECIAL_CHARACTERS: re.Pattern[str] = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$:])")
 
 EXPLORER_LOCK: threading.Lock = threading.Lock()
+EXPLORER_BUSY_MESSAGE: str = (
+    "Okno wyboru plików jest już otwarte (także z innej karty przeglądarki). Wybierz w nim plik albo je zamknij; "
+    "dopiero wtedy przycisk otworzy nowe okno."
+)
 # Filtr okna Tk na Linuksie rozróżnia wielkość liter (np. IMG_0001.JPG), filtr Eksploratora Windows nie.
 EXPLORER_IMAGE_FILETYPES: tuple[tuple[str, str], ...] = (
     (
@@ -3559,8 +3570,12 @@ def payload_logo(path: Path, profile_name: str) -> np.ndarray:
 
 
 def session_logo(path: Path, size: int | None = MARK_DISPLAY_SIZE) -> np.ndarray:
-    """Logo z ``3_extracted/`` w rozmiarze ``size`` px (domyślnie ``512x512``, ``None`` – rozmiar rzeczywisty), buforowane po mtime."""
-    return _session_logo(str(path), path.stat().st_mtime_ns, size)
+    """Logo z ``3_extracted/`` w rozmiarze ``size`` px (domyślnie ``512x512``, ``None`` – rozmiar rzeczywisty).
+
+    Bufor po mtime trzyma wyłącznie rozmiar rzeczywisty, więc każdy rozmiar podglądu korzysta z jednego wpisu.
+    """
+    raw = _session_logo(str(path), path.stat().st_mtime_ns)
+    return raw if size is None else enlarge_logo(raw, size)
 
 
 def logo_preview(logo: np.ndarray) -> None:
@@ -3598,6 +3613,7 @@ class _ExplorerWindow:
 def _explorer_window() -> Iterator[_ExplorerWindow | None]:
     # Jedno okno naraz: kolejne kliknięcie podczas otwartego okna nie tworzy drugiego interpretera Tcl.
     if not EXPLORER_LOCK.acquire(blocking=False):
+        st.warning(EXPLORER_BUSY_MESSAGE)
         yield None
         return
     try:
@@ -3936,7 +3952,7 @@ def _clear_import(key: str) -> None:
     st.session_state[f"{key}-generation"] = st.session_state.get(f"{key}-generation", 0) + 1
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=IMPORT_CACHE_ENTRIES)
 def _original_image(path: str, mtime_ns: int) -> np.ndarray:
     return image_mgr.load_original_rgb(path)
 
@@ -3955,12 +3971,12 @@ def _region_cover_preview(
     return image_mgr.to_cover(original, region), image_mgr.cover_operation(original.shape, region).describe()
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=IMAGE_CACHE_ENTRIES)
 def _difference_map(reference: str, reference_mtime_ns: int, compared: str, compared_mtime_ns: int) -> np.ndarray:
     return metrics.difference_map(image_mgr.load_image(reference), image_mgr.load_image(compared))
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=IMAGE_CACHE_ENTRIES)
 def _difference_image(
     reference: str, reference_mtime_ns: int, compared: str, compared_mtime_ns: int, zmax: int | None = None
 ) -> tuple[np.ndarray, int]:
@@ -3976,7 +3992,7 @@ def _embedding_quality(cover: str, cover_mtime_ns: int, embedded: str, embedded_
     return metrics.psnr(cover_image, embedded_image), metrics.ssim(cover_image, embedded_image)
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=IMAGE_CACHE_ENTRIES)
 def _reference_mark(
     payload_json: str, profile_name: str, image_name: str, logo_mtime_ns: int, size: int | None = MARK_DISPLAY_SIZE
 ) -> np.ndarray:
@@ -3986,20 +4002,19 @@ def _reference_mark(
     return raw if size is None else enlarge_logo(raw, size)
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=IMAGE_CACHE_ENTRIES)
 def _payload_logo(path: str, mtime_ns: int, profile_name: str) -> np.ndarray:
     profile = payload_mgr.get_profile(profile_name)
     bits = payload_mgr.logo_to_bits(payload_mgr.load_logo(path), profile)
     return enlarge_logo(payload_mgr.bits_to_logo(bits, profile))
 
 
-@st.cache_data(show_spinner=False)
-def _session_logo(path: str, mtime_ns: int, size: int | None) -> np.ndarray:
-    raw = payload_mgr.load_logo(path)
-    return raw if size is None else enlarge_logo(raw, size)
+@st.cache_data(show_spinner=False, max_entries=LOGO_CACHE_ENTRIES)
+def _session_logo(path: str, mtime_ns: int) -> np.ndarray:
+    return payload_mgr.load_logo(path)
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=IMAGE_CACHE_ENTRIES)
 def _source_image(path: str, mtime_ns: int) -> np.ndarray:
     return image_mgr.load_image(path)
 

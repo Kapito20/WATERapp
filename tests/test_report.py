@@ -869,7 +869,7 @@ def test_stage_branches_come_from_manifest_for_image_names_with_underscores(tmp_
 
     assert len([name for name in embedded if name.startswith(prefix_of_first)]) == 4
     assert page.get_suptitle() == f"{STAGE_TITLE}: kot.png – gałęzie 1–2 z 2"
-    assert [label.split("\n")[0] for label in _branch_labels(page)] == ["DWT", "DWT-SVD"]
+    assert [label.split("\n")[0] for label in _branch_labels(page)] == ["DWT", "CCQ-SVD"]
 
 
 def test_stage_branches_of_manifest_without_matching_files_fall_back_to_file_names(tmp_path: Path) -> None:
@@ -1157,7 +1157,7 @@ def test_plugin_names_replace_keys_only_for_display() -> None:
 
     named = report_mgr.with_plugin_names(table)
 
-    assert list(named["plugin"]) == ["DWT-SVD", "HiDDeN", "NIEZNANA"]
+    assert list(named["plugin"]) == ["CCQ-SVD", "HiDDeN", "NIEZNANA"]
     assert list(table["plugin"]) == ["dwt_svd", "hidden", "nieznana"]
     assert report_mgr.plugin_name("dct") == "DCT-RDH"
 
@@ -1706,7 +1706,7 @@ def test_per_entry_plugin_ranges_support_multiple_algorithms_and_second_param(mo
             key = ui._param_key(prefix, suffix)
             ui._seed(key, value)
 
-    # Scenariusz 1: dwa różne algorytmy (DCT-RDH oraz DWT-SVD) mają jednocześnie niezależne zakresy parametrów.
+    # Scenariusz 1: dwa różne algorytmy (DCT-RDH oraz CCQ-SVD) mają jednocześnie niezależne zakresy parametrów.
     entry_dct = ui.QueueEntry(1, "dct")
     entry_svd = ui.QueueEntry(2, "dwt_svd")
     state[ui._queue_key(ui.CONFIG_PREFIX)] = [entry_dct, entry_svd]
@@ -2411,8 +2411,8 @@ def test_session_plugins_caption_summarizes_sweeps_and_multiple_plugins() -> Non
         ]
     }
     sweep_caption = ui.session_plugins_caption(sweep_manifest)
-    assert sweep_caption.startswith("algorytm: DWT-SVD (")
-    assert sweep_caption.count("DWT-SVD") == 1
+    assert sweep_caption.startswith("algorytm: CCQ-SVD (")
+    assert sweep_caption.count("CCQ-SVD") == 1
     assert "delta=4.0..228.0 [krok 56, 5×]" in sweep_caption
 
     single_manifest = {
@@ -2437,9 +2437,9 @@ def test_session_plugins_caption_summarizes_sweeps_and_multiple_plugins() -> Non
         ]
     }
     mixed_caption = ui.session_plugins_caption(mixed_manifest)
-    assert mixed_caption.startswith("algorytmy: DWT-SVD (delta=4.0..228.0 [krok 56, 5×]")
+    assert mixed_caption.startswith("algorytmy: CCQ-SVD (delta=4.0..228.0 [krok 56, 5×]")
     assert mixed_caption.endswith(", DCT-RDH")
-    assert mixed_caption.count("DWT-SVD") == 1
+    assert mixed_caption.count("CCQ-SVD") == 1
 
 
 def test_g4_wcag_palettes_contrast_heatmap_colorscales_and_redundant_encodings() -> None:
@@ -3014,6 +3014,141 @@ def test_gui_page_scripts_have_no_bare_expressions_printed_by_streamlit_magic() 
     assert printed == []
 
 
+def test_gui_config_disables_streamlit_magic() -> None:
+    import tomllib
+
+    config_text = (PROJECT_ROOT / "gui" / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    assert tomllib.loads(config_text)["runner"]["magicEnabled"] is False
+
+
+def _unbounded_image_caches(tree: ast.Module) -> list[str]:
+    """Funkcje ``@st.cache_data`` z ``np.ndarray`` w adnotacji wyniku bez limitu ``max_entries``."""
+    unbounded: list[str] = []
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef) or function.returns is None:
+            continue
+        if "np.ndarray" not in ast.unparse(function.returns):
+            continue
+        for decorator in function.decorator_list:
+            call = decorator if isinstance(decorator, ast.Call) else None
+            if ast.unparse(call.func if call else decorator) != "st.cache_data":
+                continue
+            if call is None or "max_entries" not in {keyword.arg for keyword in call.keywords}:
+                unbounded.append(function.name)
+    return unbounded
+
+
+def test_unbounded_image_cache_scan_flags_only_array_caches_without_limit() -> None:
+    source = textwrap.dedent(
+        """
+        @st.cache_data(show_spinner=False)
+        def obraz(path: str) -> np.ndarray: ...
+
+        @st.cache_data
+        def para(path: str) -> tuple[np.ndarray, int]: ...
+
+        @st.cache_data(show_spinner=False, max_entries=LIMIT)
+        def ograniczony(path: str) -> np.ndarray: ...
+
+        @st.cache_data(show_spinner=False)
+        def opis(path: str) -> str: ...
+        """
+    )
+    assert _unbounded_image_caches(ast.parse(source)) == ["obraz", "para"]
+
+
+def test_gui_image_caches_have_entry_limits() -> None:
+    unbounded = [
+        f"{path.relative_to(PROJECT_ROOT).as_posix()}:{name}"
+        for path in sorted((PROJECT_ROOT / "gui").rglob("*.py"))
+        for name in _unbounded_image_caches(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+    assert unbounded == []
+
+
+def test_session_logo_reads_file_once_for_every_preview_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import cv2
+
+    from gui import views as ui
+
+    logo = np.kron(np.eye(4, dtype=np.uint8) * 255, np.ones((8, 8), dtype=np.uint8))
+    path = tmp_path / "znak.png"
+    assert cv2.imwrite(str(path), logo)
+    reads: list[str] = []
+    load_logo = payload_mgr.load_logo
+
+    def counted_load_logo(source: str | Path) -> np.ndarray:
+        reads.append(str(source))
+        return load_logo(source)
+
+    monkeypatch.setattr(payload_mgr, "load_logo", counted_load_logo)
+
+    actual = ui.session_logo(path, size=None)
+    grid = ui.session_logo(path, size=128)
+    display = ui.session_logo(path)
+
+    assert reads == [str(path)]
+    assert np.array_equal(actual, logo)
+    assert np.array_equal(grid, report_mgr.enlarge_logo(logo, 128))
+    assert display.shape == (ui.MARK_DISPLAY_SIZE, ui.MARK_DISPLAY_SIZE)
+
+
+def _streamlit_dom_hooks(css: str) -> set[str]:
+    """Znaczniki wewnętrznego DOM Streamlit w arkuszu: ``data-testid``, klasy ``st[A-Z]…`` i atrybuty ``data-*``.
+
+    Dla ``[data-testid^="…"]`` znacznikiem jest prefiks do pierwszego ``-`` włącznie: Streamlit składa
+    identyfikator szablonem (``stBaseButton-${kind}``), więc pełnej wartości nie ma w pakiecie frontendu.
+    """
+    rules = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    hooks: set[str] = set()
+    for match in re.finditer(r'data-testid(?P<operator>\^?=)"(?P<value>[^"]+)"', rules):
+        head, dash, _tail = match["value"].partition("-")
+        hooks.add(match["value"] if match["operator"] == "=" else head + dash)
+    hooks |= set(re.findall(r"\.(st[A-Z]\w*)", rules))
+    hooks |= set(re.findall(r"\[(data-(?!testid)[a-z-]+)", rules))
+    return hooks
+
+
+def _bundle_contains_hook(bundle: str, hook: str) -> bool:
+    """Znacznik jako cały napis pakietu frontendu, a prefiks ``…-`` jako początek napisu (``stTopNav`` ≠ ``stTopNavLink``)."""
+    quote = "[`'\"]"
+    closing = "" if hook.endswith("-") else quote
+    return re.search(quote + re.escape(hook) + closing, bundle) is not None
+
+
+def _missing_dom_hooks(css: str, bundle: str) -> list[str]:
+    """Znaczniki arkusza nieobecne w pakiecie frontendu, posortowane."""
+    return sorted(hook for hook in _streamlit_dom_hooks(css) if not _bundle_contains_hook(bundle, hook))
+
+
+def test_streamlit_dom_hook_check_reports_hooks_missing_from_bundle() -> None:
+    css = (
+        '/* .stIgnored [data-testid="stComment"] */ .stAppHeader [data-testid="stTopNav"] '
+        'button[data-testid^="stBaseButton-primary"], [data-stale="true"], [data-testid="stRemoved"] { color: red; }'
+    )
+    bundle = 'e:`stAppHeader`,x:`stTopNav`,y:`stTopNavLink`,"data-stale":n,"data-testid":t??`stBaseButton-${C}`'
+
+    assert _streamlit_dom_hooks(css) == {"stAppHeader", "stTopNav", "stBaseButton-", "data-stale", "stRemoved"}
+    assert _missing_dom_hooks(css, bundle) == ["stRemoved"]
+    assert _missing_dom_hooks(css, bundle.replace("x:`stTopNav`,", "")) == ["stRemoved", "stTopNav"]
+
+
+def test_gui_theme_css_uses_only_dom_hooks_present_in_installed_streamlit() -> None:
+    """Pasek nawigacji, przyciski usuwania i blokada ``data-stale`` opierają się na wewnętrznym DOM Streamlit.
+
+    Brakujący znacznik po aktualizacji Streamlit oznacza ponowne sprawdzenie tych reguł w przeglądarce.
+    """
+    import streamlit
+
+    bundle_dir = Path(streamlit.__file__).parent / "static" / "static" / "js"
+    bundle = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in sorted(bundle_dir.glob("*.js")))
+    css = (PROJECT_ROOT / "gui" / "theme.css").read_text(encoding="utf-8")
+
+    assert _streamlit_dom_hooks(css) >= {"stTopNav", "stAppToolbar", "stBaseButton-", "data-stale"}
+    missing = _missing_dom_hooks(css, bundle)
+    assert missing == [], f"Streamlit {streamlit.__version__}: brak znaczników {missing} używanych w gui/theme.css"
+
+
 def test_analysis_chart_background_switches_theme_and_palette(monkeypatch: pytest.MonkeyPatch) -> None:
     import plotly.graph_objects as go
 
@@ -3063,6 +3198,23 @@ def test_explorer_window_without_tkinter_shows_install_command_without_processes
     assert events == ["import", "invalidate", "import"]
     assert errors == [ui._tkinter_missing_message()]
     assert not hasattr(ui, "subprocess")
+
+
+def test_explorer_window_while_another_is_open_warns_and_keeps_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gui import views as ui
+
+    shown: list[str] = []
+    monkeypatch.setattr(ui.st, "warning", shown.append)
+    monkeypatch.setattr(ui, "_load_tkinter", lambda: pytest.fail("drugie okno przy zajętej blokadzie"))
+
+    assert ui.EXPLORER_LOCK.acquire(blocking=False)
+    try:
+        with ui._explorer_window() as window:
+            assert window is None
+        assert ui.EXPLORER_LOCK.locked()
+    finally:
+        ui.EXPLORER_LOCK.release()
+    assert shown == [ui.EXPLORER_BUSY_MESSAGE]
 
 
 def test_tkinter_installed_while_server_runs_loads_after_import_cache_invalidation(

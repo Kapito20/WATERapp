@@ -4,10 +4,10 @@ Szablon wtyczki WATERapp: działający przykład, który przechodzi
 a następnie zastąp ten docstring, ``PLUGIN_CONFIG`` i metody kroków (``_block_means``,
 ``_quantize_means``, ``_decode_means``) algorytmem z artykułu. Zachowaj sygnatury ``__init__()``,
 ``embed()`` i ``extract()``, walidację pomocnikami ``BasePlugin`` (``_validate_image``,
-``_validate_payload``, ``_require_in_range``, ``_require_choice``) z granicami
-parametrów ze stałych modułu użytych też w ``PLUGIN_CONFIG["params"]``, osadzanie pierwszych
-``effective_capacity_bits()`` bitów z dopełnieniem zerami w ``extract()`` oraz końcowe
-``clip/round/uint8``. Gdy pojemność zależy od ``params`` (np. poziom dekompozycji), nadpisz
+``_validate_payload``, ``_require_in_range`` dla ``float``, ``_require_int_in_range`` dla ``int``,
+``_require_choice``) z granicami parametrów ze stałych modułu użytych też w ``PLUGIN_CONFIG["params"]``,
+osadzanie pierwszych ``effective_capacity_bits()`` bitów z dopełnieniem zerami w ``extract()``
+oraz końcowe ``clip/round/uint8``. Gdy pojemność zależy od ``params`` (np. poziom dekompozycji), nadpisz
 ``effective_capacity_bits()`` tak, by przy wartościach domyślnych zwracała ``max_capacity_bits``.
 
 Algorytm: QIM średniej bloku 8x8 (Chen-Wornell-QIM-2001).
@@ -96,10 +96,10 @@ class WatermarkPlugin(BasePlugin):
 
         Raises:
             ValueError: Parametr spoza zakresu zadeklarowanego w ``PLUGIN_CONFIG["params"]``,
-                nieskończony (``NaN``, ``inf``) albo typu ``bool``.
+                nieskończony (``NaN``, ``inf``), typu ``bool`` albo ``seed`` niebędący liczbą całkowitą.
         """
         self._require_in_range("delta", delta, MIN_DELTA, MAX_DELTA)
-        self._require_in_range("seed", seed, MIN_SEED, MAX_SEED)
+        self._require_int_in_range("seed", seed, MIN_SEED, MAX_SEED)
         self.delta = float(delta)
         self.seed = int(seed)
         self._order = self._block_order()

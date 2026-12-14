@@ -102,6 +102,12 @@ ALLOWED_NUMPY_RANDOM = frozenset(
 )
 INVALID_CHOICE = "__poza_choices__"
 NON_FINITE_VALUES: tuple[float, float] = (math.nan, math.inf)
+BOOL_AS_NUMBER_VALUES: tuple[bool, bool] = (True, False)
+"""``bool`` jest podklasą ``int``: parametr liczbowy odrzuca go mimo wartości z zakresu."""
+NON_INTEGER_OFFSET = 0.5
+"""Przesunięcie ``min`` parametru ``int`` dające liczbę niecałkowitą."""
+NEGATIVE_LENGTH = -1
+"""``expected_length`` ujemne – ``extract()`` zgłasza ``ValueError``."""
 CAPACITY_PROBE_EXTRA_BITS = 64
 """Bity ładunku ponad ``effective_capacity_bits()`` (dopełniane zerami) i liczba ostatnich
 bitów przed pojemnością, które muszą być odczytem (64 zera losowego ładunku: prawdopodobieństwo 2^-64)."""
@@ -401,7 +407,8 @@ def check_registry(report: PluginTestReport, path: Path, config: dict[str, Any],
 def check_contract(
     report: PluginTestReport, path: Path, config: dict[str, Any], plugin_class: type
 ) -> list[str]:
-    """Grupa 4: profile, ``test.verify_plugin`` dla każdego profilu, pojemność, plan FPR i walidacja ``params``.
+    """Grupa 4: profile, ``test.verify_plugin`` dla każdego profilu, pojemność, plan FPR, ujemne ``expected_length``
+    i walidacja ``params``.
 
     Returns:
         Nazwy zadeklarowanych profili (``"A"``, ``"B"``) dla grupy 5.
@@ -422,6 +429,7 @@ def check_contract(
     covers = unmarked_covers(config)
     check_capacity(report, config, plugin_class, profiles, covers[0])
     check_unmarked_extraction(report, config, plugin_class, profiles, covers)
+    check_negative_length(report, config, plugin_class, covers)
     _check_param_validation(report, config.get("params", {}), plugin_class)
     return profiles
 
@@ -625,6 +633,29 @@ def check_unmarked_extraction(
     )
 
 
+def check_negative_length(
+    report: PluginTestReport, config: dict[str, Any], plugin_class: type, covers: tuple[np.ndarray, np.ndarray]
+) -> None:
+    """``extract()`` z ujemnym ``expected_length`` zgłasza ``ValueError``; dla wtyczki nieślepej z drugim nośnikiem."""
+    name = f"extract(expected_length={NEGATIVE_LENGTH}) zgłasza ValueError"
+    cover, other_cover = covers
+    reference = None if bool(config.get("is_blind", True)) else other_cover.copy()
+    try:
+        plugin = plugin_class()
+    except Exception as error:
+        report.check(GROUP_CONTRACT, name, False, f"__init__(): {type(error).__name__}: {error}")
+        return
+    try:
+        extracted = plugin.extract(cover.copy(), expected_length=NEGATIVE_LENGTH, reference_image=reference)
+    except ValueError:
+        problem = ""
+    except Exception as error:
+        problem = f"{type(error).__name__} zamiast ValueError: {error}"
+    else:
+        problem = f"zwrócono {contract_test.describe_array(extracted)} bez wyjątku"
+    report.check(GROUP_CONTRACT, name, not problem, problem)
+
+
 def _overrides_capacity(plugin_class: type) -> bool:
     return plugin_class.effective_capacity_bits is not BasePlugin.effective_capacity_bits
 
@@ -669,9 +700,10 @@ def _check_param_validation(
 def _invalid_values(spec: dict[str, Any]) -> list[Any]:
     declared_type = spec.get("type")
     if declared_type == "int":
-        return [spec["min"] - 1, spec["max"] + 1, *NON_FINITE_VALUES]
+        non_integer = spec["min"] + NON_INTEGER_OFFSET
+        return [spec["min"] - 1, spec["max"] + 1, non_integer, *BOOL_AS_NUMBER_VALUES, *NON_FINITE_VALUES]
     if declared_type == "float":
-        return [spec["min"] - 1.0, spec["max"] + 1.0, *NON_FINITE_VALUES]
+        return [spec["min"] - 1.0, spec["max"] + 1.0, *BOOL_AS_NUMBER_VALUES, *NON_FINITE_VALUES]
     if declared_type == "str":
         return [INVALID_CHOICE]
     return []

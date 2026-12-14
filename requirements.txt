@@ -19,7 +19,7 @@ torch>=2.5.0                   # Główny silnik tensorowy (torch.serialization.
 torchvision>=0.17.0            # Transformacje tensorowe dla modeli wizyjnych
 
 # --- GUI (Streamlit, 7 zakładek wywołujących bezpośrednio core; okna Eksploratora: tkinter z biblioteki standardowej) ---
-streamlit>=1.46.0              # Interfejs 7 zakładek wyłącznie na localhost; od 1.46 config.toml z gui/.streamlit/
+streamlit>=1.67.0,<2.0.0       # Interfejs 7 zakładek wyłącznie na localhost; API GUI (st.space, st.grid, width/height="stretch", alt=) i gui/theme.css sprawdzone na 1.67
 pandas>=2.2.0                  # Odczyt i agregacja results.csv (raport zbiorczy, scenariusze analizy)
 plotly>=5.19.0                 # Interaktywne wykresy scenariuszy w zakładce Analysis, zaznaczanie obszaru cropping
 
