@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import pywt
+from scipy import stats
 from scipy.fft import dctn
 
 from core import attack_mgr, engine, image_mgr, metrics
@@ -436,17 +437,115 @@ def test_stopped_run_resumes_mid_epoch_like_uninterrupted_run(tmp_path: Path, mo
     )
 
 
-def test_matched_gaussian_noise_hits_target_attack_psnr() -> None:
+@pytest.mark.parametrize("baseline", adversarial_env.NOISE_BASELINES, ids=lambda baseline: baseline.prefix)
+def test_matched_noise_hits_target_attack_psnr(baseline: Any) -> None:
     watermarked = image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")
 
     for target in (32.0, 38.5, 45.0):
-        noisy, sigma = adversarial_env.matched_gaussian_noise(watermarked, target)
+        noisy, sigma = adversarial_env.matched_noise(watermarked, target, baseline.add_noise)
 
         assert abs(metrics.psnr(watermarked, noisy) - target) <= adversarial_env.NOISE_PSNR_TOLERANCE_DB
-        np.testing.assert_array_equal(noisy, attack_mgr.apply_attack(watermarked, "gaussian_noise", {"sigma": sigma}))
-    unchanged, zero_sigma = adversarial_env.matched_gaussian_noise(watermarked, float("inf"))
+        np.testing.assert_array_equal(noisy, baseline.add_noise(watermarked, sigma))
+    unchanged, zero_sigma = adversarial_env.matched_noise(watermarked, float("inf"), baseline.add_noise)
     np.testing.assert_array_equal(unchanged, watermarked)
     assert zero_sigma == 0.0
+
+
+def test_rgb_reference_noise_is_gaussian_noise_attack_with_benchmark_seed() -> None:
+    watermarked = image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")
+
+    np.testing.assert_array_equal(
+        adversarial_env.rgb_reference_noise(watermarked, 3.7),
+        attack_mgr.apply_attack(watermarked, "gaussian_noise", {"sigma": 3.7}),
+    )
+
+
+def test_matched_luminance_noise_is_achromatic_without_clipping() -> None:
+    gray = np.full((512, 512, 3), 128, dtype=np.uint8)
+
+    noisy, sigma = adversarial_env.matched_noise(gray, 38.0, adversarial_env.luminance_reference_noise)
+
+    difference = noisy.astype(np.int16) - gray
+    assert sigma > 0.0 and np.abs(difference).max() < 127
+    np.testing.assert_array_equal(difference[:, :, 0], difference[:, :, 1])
+    np.testing.assert_array_equal(difference[:, :, 0], difference[:, :, 2])
+    np.testing.assert_array_equal(image_mgr.split_luminance(noisy)[1], image_mgr.split_luminance(gray)[1])
+
+
+def test_independent_rgb_noise_carries_bt601_fraction_of_achromatic_luminance_energy() -> None:
+    gray = np.full((512, 512, 3), 128, dtype=np.uint8)
+    weights = np.asarray(image_mgr.BT601_LUMA_WEIGHTS)
+
+    def luminance_mse(noisy: np.ndarray) -> float:
+        return float(np.mean(((noisy.astype(np.float64) - gray) @ weights) ** 2))
+
+    ratio = luminance_mse(adversarial_env.rgb_reference_noise(gray, 6.0)) / luminance_mse(
+        adversarial_env.luminance_reference_noise(gray, 6.0)
+    )
+
+    assert float(np.sum(weights**2)) == pytest.approx(0.447, abs=5e-4)
+    assert ratio == pytest.approx(float(np.sum(weights**2)), abs=0.01)
+
+
+def test_evaluate_attacked_reports_both_noise_baselines_and_keeps_rgb_columns() -> None:
+    cover_path = PROJECT_ROOT / "src" / "example.png"
+    watermarked = adversarial_env.embed_validation_image(("dwt", cover_path))
+    attacked = adversarial_env.luminance_reference_noise(watermarked, 3.0)
+    task = adversarial_env.EvaluationTask("dwt", 0, cover_path, 4.0, watermarked, attacked)
+
+    record = adversarial_env.evaluate_attacked(task)
+
+    assert list(record) == [
+        "plugin", "image", "epsilon", "ber", "ncc", "attack_psnr", "attack_ssim",
+        "noise_sigma", "noise_psnr", "noise_ber", "noise_ncc", "ber_advantage",
+        "luma_noise_sigma", "luma_noise_psnr", "luma_noise_ber", "luma_noise_ncc", "luma_ber_advantage",
+    ]
+    for baseline in adversarial_env.NOISE_BASELINES:
+        assert abs(record[f"{baseline.prefix}_psnr"] - record["attack_psnr"]) <= adversarial_env.NOISE_PSNR_TOLERANCE_DB
+        assert record[baseline.advantage] == record["ber"] - record[f"{baseline.prefix}_ber"]
+    assert record["luma_noise_sigma"] == pytest.approx(3.0, rel=0.02)
+
+
+def _evaluation_records() -> pd.DataFrame:
+    """Dwie wtyczki × 4 obrazy: ΔBER = 0,30 dla każdego obrazu, ΔBER_Y = 0,10 − 0,01·obraz."""
+    return pd.DataFrame.from_records(
+        {
+            "plugin": plugin, "image": image, "epsilon": 4.0, "ber": 0.40 + 0.01 * image, "ncc": 0.1,
+            "attack_psnr": 40.0, "attack_ssim": 0.98, "noise_ber": 0.10 + 0.01 * image, "ber_advantage": 0.30,
+            "luma_noise_ber": 0.30 + 0.02 * image, "luma_ber_advantage": 0.10 - 0.01 * image,
+        }
+        for plugin in ("dwt", NON_ORACLE_PLUGIN_KEY)
+        for image in range(4)
+    )
+
+
+def test_summarize_validation_reports_luminance_advantage_with_confidence_interval() -> None:
+    summary = adversarial_env.summarize_validation(_evaluation_records())
+
+    half_width = stats.t.ppf(0.975, 3) * np.std([0.10, 0.09, 0.08, 0.07], ddof=1) / 2.0
+    assert [row["plugin"] for row in summary] == ["dwt", NON_ORACLE_PLUGIN_KEY]
+    row = summary[0]
+    assert row["luma_noise_ber"] == pytest.approx(0.33)
+    assert row["luma_ber_advantage"] == pytest.approx(0.085)
+    assert row["luma_ber_advantage_ci_low"] == pytest.approx(0.085 - half_width)
+    assert row["luma_ber_advantage_ci_high"] == pytest.approx(0.085 + half_width)
+    assert row["noise_ber"] == pytest.approx(0.115) and row["n"] == 4.0
+    assert [row[name] for name in ("ber_advantage", "ber_advantage_ci_low", "ber_advantage_ci_high")] == pytest.approx([0.30] * 3)
+    printed = adversarial_env.format_validation(summary)
+    assert "szum RGB 0.1150 ΔBER=+0.3000" in printed and "szum Y 0.3300 ΔBER_Y=+0.0850" in printed
+    assert "wyrocznia ε=4: ΔBER=+0.3000  ΔBER_Y=+0.0850  SSIM=0.9800" in printed
+
+
+def test_format_validation_prints_history_saved_before_luminance_baseline() -> None:
+    for key in ORACLE_PLUGIN_KEYS:
+        _oracle_info(key)
+    legacy = _validation_summary(0.05, 0.97)
+
+    printed = adversarial_env.format_validation(legacy)
+
+    assert "wyrocznia ε=4: ΔBER=+0.0500  SSIM=0.9700" in printed
+    assert "szum RGB 0.0500 ΔBER=+0.0500" in printed and "ΔBER_Y" not in printed
+    assert adversarial_env.selection_score(legacy) == pytest.approx(0.05)
 
 
 def test_saturation_penalty_is_zero_inside_threshold_and_quadratic_outside() -> None:
@@ -477,11 +576,12 @@ def test_attack_rgb_with_logits_returns_pre_tanh_output_of_the_same_attack() -> 
     assert not generator.output._forward_hooks
 
 
-def test_matched_gaussian_noise_clamps_targets_outside_sigma_range() -> None:
+@pytest.mark.parametrize("baseline", adversarial_env.NOISE_BASELINES, ids=lambda baseline: baseline.prefix)
+def test_matched_noise_clamps_targets_outside_sigma_range(baseline: Any) -> None:
     watermarked = image_mgr.load_image(PROJECT_ROOT / "src" / "example.png")
 
-    _, sigma_for_low_psnr = adversarial_env.matched_gaussian_noise(watermarked, 3.0)
-    _, sigma_for_high_psnr = adversarial_env.matched_gaussian_noise(watermarked, 90.0)
+    _, sigma_for_low_psnr = adversarial_env.matched_noise(watermarked, 3.0, baseline.add_noise)
+    _, sigma_for_high_psnr = adversarial_env.matched_noise(watermarked, 90.0, baseline.add_noise)
 
     assert math.isclose(sigma_for_low_psnr, adversarial_env.NOISE_SIGMA_MAX)
     assert math.isclose(sigma_for_high_psnr, adversarial_env.NOISE_SIGMA_MIN)
@@ -630,7 +730,10 @@ def test_smoke_run_saves_checkpoint_metadata_and_resumes(tmp_path: Path) -> None
     assert len(meta["validation_files"][split_source]["names"]) == 4
     validation = meta["history"][-1]["validation"]
     assert {row["plugin"] for row in validation} == set(adversarial_env.evaluation_plugin_keys())
-    assert {"ber", "ncc", "attack_psnr", "attack_ssim", "noise_ber", "ber_advantage"} <= set(validation[0])
+    assert {
+        "ber", "ncc", "attack_psnr", "attack_ssim", "noise_ber", "ber_advantage", "luma_noise_ber", "luma_ber_advantage",
+        "luma_ber_advantage_ci_low", "luma_ber_advantage_ci_high",
+    } <= set(validation[0])
     assert {"1-SSIM", "sat", "|G|>3", "BER~[DWT]", "|NCC~|[DCT-STDM]"} <= set(meta["history"][-1]["train"])
     assert any(not torch.equal(first_weights[name], checkpoint["state_dict"][name]) for name in first_weights)
     with pytest.raises(ValueError, match="innego przebiegu"):

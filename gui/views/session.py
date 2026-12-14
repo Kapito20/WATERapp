@@ -89,6 +89,7 @@ def _render_preset_save() -> None:
         default=PRESET_SOURCE_LAB,
         required=True,
         key=PRESET_SOURCE_KEY,
+        width="stretch",
         help=(
             "„Konfiguracja z Lab” zapisuje bieżący układ zakładek (z zakresami start..stop..step); "
             "„Bieżąca sesja (current)” tworzy preset na podstawie konfiguracji aktywnej sesji."
@@ -200,7 +201,7 @@ def _render_save() -> None:
 
 
 def _render_restore(restorable: Sequence[str]) -> None:
-    st.markdown("**Przywrócenie sesji do current**")
+    st.markdown("**Przywrócenie sesji do \"current\"**")
     if not restorable:
         st.caption("Brak sesji do przywrócenia: slot previous jest pusty i nie ma sesji zapisanych.")
         return
@@ -222,12 +223,12 @@ def _render_export(exportable: Sequence[str]) -> None:
         return
     slot = st.selectbox("Slot", exportable, key=EXPORT_SLOT_KEY)
     export_format = st.segmented_control(
-        "Postać", EXPORT_FORMATS, default=EXPORT_FORMATS[0], required=True, key=EXPORT_FORMAT_KEY
+        "Postać", EXPORT_FORMATS, default=EXPORT_FORMATS[0], required=True, key=EXPORT_FORMAT_KEY, width="stretch"
     )
     folder = ui.folder_choice_control(EXPORT_FOLDER_KEY, "Folder docelowy eksportu sesji")
     st.text_input("Folder docelowy", value=str(folder) if folder else "", disabled=True)
-    ready = ui.action_ready([] if folder is not None else ["folderu docelowego („Wybierz folder…”)"])
     st.space("stretch")
+    ready = ui.action_ready([] if folder is not None else ["folderu docelowego („Wybierz folder…”)"])
     if st.button("Eksportuj sesję", type="primary", width="stretch", disabled=not ready) and folder is not None:
         with ui.input_errors():
             target = storage_mgr.export_session(slot, folder, archive=export_format == EXPORT_FORMATS[1])
@@ -266,7 +267,13 @@ def _render_clear() -> None:
     with st.form("session-clear-form", border=False, height="stretch"):
         st.space("stretch")
         ready = ui.action_ready([] if confirmed else ["potwierdzenia wyczyszczenia"])
-        submitted = st.form_submit_button("Wyczyść bieżącą sesję", type="primary", width="stretch", disabled=not ready)
+        submitted = st.form_submit_button(
+            "Wyczyść bieżącą sesję",
+            key=ui.danger_key("session-clear"),
+            type="primary",
+            width="stretch",
+            disabled=not ready,
+        )
     if submitted:
         with ui.input_errors():
             moved = storage_mgr.clear_session()

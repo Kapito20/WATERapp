@@ -17,7 +17,12 @@ Ostatni wyraz trzyma wyjście ``G`` przed tanh w zakresie z niezerowym gradiente
   (``training/surrogate_extractors.py``); w partii każda wtyczka wyroczni ma tyle samo próbek.
 * Ewaluacja walidacyjna w warunkach benchmarku (klucz ``seed = 42``, logo ``src/logo.png``):
   prawdziwe ``plugin.extract()`` i ``core.metrics`` dla wtyczek wyroczni i celów transferu (LSB, DCT,
-  HiDDeN) wraz z odniesieniem ``gaussian_noise`` o równym ``attack_psnr`` (przewaga ΔBER).
+  HiDDeN) wraz z dwoma odniesieniami szumowymi o równym ``attack_psnr``: ``gaussian_noise``
+  niezależnym w R, G i B (przewaga ΔBER) i szumem achromatycznym ``δR = δG = δB = n`` (przewaga ΔBER_Y).
+  Perturbacja ``dl_adv`` jest achromatyczna (``ΔY = δ_Y``), więc przy równym PSNR RGB niesie do Y tę
+  samą energię co szum achromatyczny, a szum niezależny wnosi do Y tylko ``0,299² + 0,587² + 0,114²
+  ≈ 0,447`` tej energii (−3,5 dB). Wtyczki ``Grayscale`` czytają wyłącznie Y, więc ΔBER miesza zysk
+  adwersarialny z koncentracją mocy w luminancji, a ΔBER_Y mierzy sam zysk adwersarialny.
 * Podział danych: pozycje 0–99 listy ``sorted()`` nazw ``BOWS2/cover`` to zbiór testowy benchmarku,
   100–499 walidacja, od 500 trening; pozostałe foldery ``--data`` są w całości treningowe, a każda
   epoka losuje z domen po tyle samo obrazów (1:1). Rozłączność ze zbiorem testowym, ``bows2_100/``,
@@ -116,7 +121,8 @@ DEFAULT_VALIDATION_EPSILONS: tuple[float, ...] = (4.0,)
 SELECTION_EPSILON: float = 4.0
 SELECTION_MIN_SSIM: float = 0.95
 """Kryterium wyboru (konfiguracja siatki i najlepsza epoka treningu): największa średnia ΔBER
-wtyczek wyroczni przy ``ε = 4`` przy średnim ``attack_ssim`` wyroczni ≥ 0,95."""
+(względem szumu RGB) wtyczek wyroczni przy ``ε = 4`` przy średnim ``attack_ssim`` wyroczni ≥ 0,95."""
+SELECTION_COLUMNS: tuple[str, ...] = ("ber_advantage", "attack_ssim")
 
 DEFAULT_EPOCHS: int = 10
 DEFAULT_BATCH_SIZE: int = 8
@@ -155,6 +161,7 @@ MSE_FLOOR: float = 1e-12
 
 T = TypeVar("T")
 R = TypeVar("R")
+NoiseFunction = Callable[[np.ndarray, float], np.ndarray]
 
 
 @dataclass(frozen=True)
@@ -810,8 +817,48 @@ def embed_validation_image(task: tuple[str, Path]) -> np.ndarray:
     return engine._embed_one(benchmark_plugin(key), plugin_info(key), load_image(path), validation_bits())[0]
 
 
-def matched_gaussian_noise(image: np.ndarray, target_psnr: float) -> tuple[np.ndarray, float]:
-    """``gaussian_noise`` (``seed = 42``) z ``attack_psnr`` równym ``target_psnr`` z dokładnością ``NOISE_PSNR_TOLERANCE_DB``.
+def rgb_reference_noise(image: np.ndarray, sigma: float) -> np.ndarray:
+    """``gaussian_noise`` ``N(0, σ²)`` niezależny w R, G i B z ziarnem ``NOISE_REFERENCE_SEED``."""
+    return attack_mgr.gaussian_noise(image, sigma=sigma, seed=NOISE_REFERENCE_SEED)
+
+
+def luminance_reference_noise(image: np.ndarray, sigma: float) -> np.ndarray:
+    """Szum achromatyczny obrazu RGB: ``δR = δG = δB = n``, ``n ~ N(0, σ²)`` z ziarnem ``NOISE_REFERENCE_SEED``.
+
+    Jedno pole ``n`` o kształcie ``(H, W)`` trafia do trzech kanałów, a wynik jest zaokrąglany
+    i przycinany do ``uint8`` jak w ``attack_mgr``, więc kanały różnią się tylko w pikselach przyciętych.
+    Jak perturbacja ``dl_adv`` szum zmienia wyłącznie Y (``ΔY = n``), więc przy równym MSE RGB
+    wnosi do Y tę samą energię co atak.
+    """
+    noise = np.random.default_rng(NOISE_REFERENCE_SEED).normal(0.0, sigma, image.shape[:2])
+    return np.clip(np.round(image.astype(np.float64) + noise[:, :, None]), 0.0, PIXEL_MAX).astype(np.uint8)
+
+
+@dataclass(frozen=True)
+class NoiseBaseline:
+    """Szum odniesienia o ``attack_psnr`` równym atakowi ``dl_adv``.
+
+    Kolumny wiersza ewaluacji: ``<prefix>_sigma``, ``<prefix>_psnr``, ``<prefix>_ber``, ``<prefix>_ncc``
+    i przewaga ``<advantage> = ber − <prefix>_ber``; podsumowanie dodaje ``<advantage>_ci_low/high``.
+    """
+
+    prefix: str
+    advantage: str
+    noise_label: str
+    advantage_label: str
+    add_noise: NoiseFunction
+
+
+NOISE_BASELINES: tuple[NoiseBaseline, ...] = (
+    NoiseBaseline("noise", "ber_advantage", "szum RGB", "ΔBER", rgb_reference_noise),
+    NoiseBaseline("luma_noise", "luma_ber_advantage", "szum Y", "ΔBER_Y", luminance_reference_noise),
+)
+"""Przy równym MSE RGB szum niezależny wnosi do Y ``Σ w_c² ≈ 0,447`` (wagi BT.601) energii szumu
+achromatycznego i perturbacji ``dl_adv``: ΔBER_Y oddziela zysk adwersarialny od koncentracji mocy w Y."""
+
+
+def matched_noise(image: np.ndarray, target_psnr: float, add_noise: NoiseFunction) -> tuple[np.ndarray, float]:
+    """Szum ``add_noise(image, σ)`` z ``attack_psnr`` równym ``target_psnr`` z dokładnością ``NOISE_PSNR_TOLERANCE_DB``.
 
     Metoda siecznych na ``ln σ`` dla ``ln MSE(σ)``; zaokrąglenie do ``uint8`` dodaje do wariancji szumu
     ok. 1/12, stąd start ``σ_0 = sqrt(MSE − 1/12)``. Nieskończone ``target_psnr`` (atak nie zmienił
@@ -827,7 +874,7 @@ def matched_gaussian_noise(image: np.ndarray, target_psnr: float) -> tuple[np.nd
     tolerance = math.log(10.0 ** (NOISE_PSNR_TOLERANCE_DB / 10.0))
 
     def log_mse_gap(log_sigma: float) -> tuple[float, np.ndarray]:
-        noisy = attack_mgr.gaussian_noise(image, sigma=math.exp(log_sigma), seed=NOISE_REFERENCE_SEED)
+        noisy = add_noise(image, math.exp(log_sigma))
         mse = float(np.mean((noisy.astype(np.float64) - image) ** 2))
         return math.log(mse + MSE_FLOOR) - math.log(target_mse), noisy
 
@@ -850,7 +897,7 @@ def matched_gaussian_noise(image: np.ndarray, target_psnr: float) -> tuple[np.nd
 
 
 def evaluate_attacked(task: EvaluationTask) -> dict[str, Any]:
-    """Prawdziwe ``plugin.extract()`` i ``core.metrics`` po ataku ``dl_adv`` i po szumie o równym ``attack_psnr``."""
+    """Prawdziwe ``plugin.extract()`` i ``core.metrics`` po ataku ``dl_adv`` i po szumach ``NOISE_BASELINES`` o równym ``attack_psnr``."""
     info = plugin_info(task.plugin_key)
     plugin = benchmark_plugin(task.plugin_key)
     reference = None if info.is_blind else engine._to_plugin_space(load_image(task.cover_path), info)[0]
@@ -861,10 +908,8 @@ def evaluate_attacked(task: EvaluationTask) -> dict[str, Any]:
         return metrics.ber(expected, extracted), metrics.ncc(expected, extracted)
 
     attack_psnr = metrics.psnr(task.watermarked, task.attacked)
-    noisy, sigma = matched_gaussian_noise(task.watermarked, attack_psnr)
     ber_value, ncc_value = read_mark(task.attacked)
-    noise_ber, noise_ncc = read_mark(noisy)
-    return {
+    record: dict[str, Any] = {
         "plugin": task.plugin_key,
         "image": task.image_index,
         "epsilon": task.epsilon,
@@ -872,12 +917,18 @@ def evaluate_attacked(task: EvaluationTask) -> dict[str, Any]:
         "ncc": ncc_value,
         "attack_psnr": attack_psnr,
         "attack_ssim": metrics.ssim(task.watermarked, task.attacked),
-        "noise_sigma": sigma,
-        "noise_psnr": metrics.psnr(task.watermarked, noisy),
-        "noise_ber": noise_ber,
-        "noise_ncc": noise_ncc,
-        "ber_advantage": ber_value - noise_ber,
     }
+    for baseline in NOISE_BASELINES:
+        noisy, sigma = matched_noise(task.watermarked, attack_psnr, baseline.add_noise)
+        noise_ber, noise_ncc = read_mark(noisy)
+        record |= {
+            f"{baseline.prefix}_sigma": sigma,
+            f"{baseline.prefix}_psnr": metrics.psnr(task.watermarked, noisy),
+            f"{baseline.prefix}_ber": noise_ber,
+            f"{baseline.prefix}_ncc": noise_ncc,
+            baseline.advantage: ber_value - noise_ber,
+        }
+    return record
 
 
 def evaluation_plugin_keys() -> tuple[str, ...]:
@@ -939,7 +990,7 @@ def evaluate(
     executor: concurrent.futures.Executor | None,
     stop: StopRequest | None = None,
 ) -> pd.DataFrame:
-    """Wiersz na obraz × wtyczka × ``ε``: BER, NCC, ``attack_psnr``, ``attack_ssim`` i odniesienie szumowe.
+    """Wiersz na obraz × wtyczka × ``ε``: BER, NCC, ``attack_psnr``, ``attack_ssim`` i odniesienia ``NOISE_BASELINES``.
 
     Raises:
         TrainingStopped: Zatrzymanie zgłoszone przed kolejną grupą wtyczka × ``ε``.
@@ -959,14 +1010,16 @@ def evaluate(
 
 
 def summarize_validation(records: pd.DataFrame) -> list[dict[str, Any]]:
-    """Średnie metryk na wtyczkę i ``ε`` oraz ΔBER z 95% przedziałem ufności po obrazach."""
+    """Średnie metryk na wtyczkę i ``ε`` oraz przewagi ``NOISE_BASELINES`` (ΔBER, ΔBER_Y) z 95% CI po obrazach."""
     grouped = records.groupby(["plugin", "epsilon"], sort=False)
-    summary = grouped[["ber", "ncc", "attack_psnr", "attack_ssim", "noise_ber", "ber_advantage"]].mean()
-    deviation = grouped["ber_advantage"].std()
+    baseline_columns = [name for baseline in NOISE_BASELINES for name in (f"{baseline.prefix}_ber", baseline.advantage)]
+    summary = grouped[["ber", "ncc", "attack_psnr", "attack_ssim", *baseline_columns]].mean()
     counts = grouped.size()
-    low, high = metrics.confidence_bounds(summary["ber_advantage"], deviation, counts, domain=(-1.0, 1.0))
-    summary["ber_advantage_ci_low"] = low
-    summary["ber_advantage_ci_high"] = high
+    for baseline in NOISE_BASELINES:
+        deviation = grouped[baseline.advantage].std()
+        low, high = metrics.confidence_bounds(summary[baseline.advantage], deviation, counts, domain=(-1.0, 1.0))
+        summary[f"{baseline.advantage}_ci_low"] = low
+        summary[f"{baseline.advantage}_ci_high"] = high
     summary["n"] = counts
     return [
         {"plugin": plugin, "epsilon": float(epsilon), **{name: float(value) for name, value in row.items()}}
@@ -974,10 +1027,12 @@ def summarize_validation(records: pd.DataFrame) -> list[dict[str, Any]]:
     ]
 
 
-def oracle_means(summary: Sequence[Mapping[str, Any]], epsilon: float) -> dict[str, float]:
-    """Średnie ΔBER i ``attack_ssim`` wtyczek wyroczni przy budżecie ``epsilon`` (kryterium wyboru)."""
+def oracle_means(
+    summary: Sequence[Mapping[str, Any]], epsilon: float, columns: Sequence[str] = SELECTION_COLUMNS
+) -> dict[str, float]:
+    """Średnie kolumn wtyczek wyroczni przy budżecie ``epsilon``; domyślnie ΔBER i ``attack_ssim`` (kryterium wyboru)."""
     rows = [row for row in summary if row["plugin"] in ORACLE_PLUGIN_KEYS and row["epsilon"] == epsilon]
-    return {name: float(np.mean([row[name] for row in rows])) for name in ("ber_advantage", "attack_ssim")}
+    return {name: float(np.mean([row[name] for row in rows])) for name in columns}
 
 
 def selection_score(summary: Sequence[Mapping[str, Any]]) -> float | None:
@@ -1003,22 +1058,47 @@ def format_metrics(values: Mapping[str, float]) -> str:
     return "  ".join(f"{name}={value:.4g}" for name, value in values.items())
 
 
-def format_validation(summary: Sequence[Mapping[str, Any]]) -> str:
-    """Wiersze walidacji: wtyczka, ``ε``, BER (szum), ΔBER z 95% CI, NCC, ``attack_psnr``, ``attack_ssim``.
+def reported_baselines(rows: Sequence[Mapping[str, Any]]) -> list[NoiseBaseline]:
+    """Odniesienia szumowe obecne we wszystkich wierszach podsumowania.
 
-    Pierwsze wiersze podają kryterium wyboru konfiguracji dla każdego ``ε``: średnią ΔBER
-    i średni ``attack_ssim`` wtyczek wyroczni.
+    Historia epok zapisana przed wprowadzeniem szumu achromatycznego (checkpointy i stany ``--resume``)
+    ma tylko kolumny szumu RGB.
     """
-    lines = []
-    for epsilon in dict.fromkeys(row["epsilon"] for row in summary):
-        means = oracle_means(summary, epsilon)
-        lines.append(f"    wyrocznia ε={epsilon:g}: ΔBER={means['ber_advantage']:+.4f}  SSIM={means['attack_ssim']:.4f}")
+    return [baseline for baseline in NOISE_BASELINES if all(baseline.advantage in row for row in rows)]
+
+
+def format_oracle_means(summary: Sequence[Mapping[str, Any]], epsilon: float) -> str:
+    """Średnie przewag i ``attack_ssim`` wtyczek wyroczni przy budżecie ``epsilon``."""
+    baselines = reported_baselines(summary)
+    means = oracle_means(summary, epsilon, [*(baseline.advantage for baseline in baselines), "attack_ssim"])
+    advantages = "".join(f"{baseline.advantage_label}={means[baseline.advantage]:+.4f}  " for baseline in baselines)
+    return f"{advantages}SSIM={means['attack_ssim']:.4f}"
+
+
+def format_baseline(row: Mapping[str, Any], baseline: NoiseBaseline) -> str:
+    """BER po szumie odniesienia i przewaga względem niego z 95% CI."""
+    advantage = baseline.advantage
+    return (
+        f"{baseline.noise_label} {row[f'{baseline.prefix}_ber']:.4f} {baseline.advantage_label}={row[advantage]:+.4f} "
+        f"[{row[f'{advantage}_ci_low']:+.4f}, {row[f'{advantage}_ci_high']:+.4f}]"
+    )
+
+
+def format_validation(summary: Sequence[Mapping[str, Any]]) -> str:
+    """Wiersze walidacji: wtyczka, ``ε``, BER, BER szumów odniesienia z przewagą (95% CI), NCC, ``attack_psnr``, ``attack_ssim``.
+
+    Pierwsze wiersze podają dla każdego ``ε`` średnie przewagi i średni ``attack_ssim`` wtyczek wyroczni;
+    kryterium wyboru konfiguracji to ΔBER (szum RGB) i ``attack_ssim``.
+    """
+    lines = [
+        f"    wyrocznia ε={epsilon:g}: {format_oracle_means(summary, epsilon)}"
+        for epsilon in dict.fromkeys(row["epsilon"] for row in summary)
+    ]
     for row in summary:
+        baselines = "  ".join(format_baseline(row, baseline) for baseline in reported_baselines([row]))
         lines.append(
-            f"    {plugin_info(row['plugin']).display_name:<9} ε={row['epsilon']:g}  BER={row['ber']:.4f} "
-            f"(szum {row['noise_ber']:.4f})  ΔBER={row['ber_advantage']:+.4f} "
-            f"[{row['ber_advantage_ci_low']:+.4f}, {row['ber_advantage_ci_high']:+.4f}]  NCC={row['ncc']:.4f}  "
-            f"PSNR={row['attack_psnr']:.2f} dB  SSIM={row['attack_ssim']:.4f}  n={int(row['n'])}"
+            f"    {plugin_info(row['plugin']).display_name:<9} ε={row['epsilon']:g}  BER={row['ber']:.4f}  {baselines}  "
+            f"NCC={row['ncc']:.4f}  PSNR={row['attack_psnr']:.2f} dB  SSIM={row['attack_ssim']:.4f}  n={int(row['n'])}"
         )
     return "\n".join(lines)
 
@@ -1325,7 +1405,7 @@ def evaluation_files(val_count: int, meta: Mapping[str, Any]) -> list[Path]:
 def evaluate_checkpoint(config: EvaluationConfig) -> pd.DataFrame:
     """Ocena zapisanego checkpointu w warunkach benchmarku z zapisem wierszy ``evaluate`` do CSV.
 
-    Atak inferencyjny jest deterministyczny w obrębie urządzenia, a szum odniesienia ma stałe ziarno,
+    Atak inferencyjny jest deterministyczny w obrębie urządzenia, a szumy odniesienia mają stałe ziarno,
     więc dwa przebiegi na tym samym urządzeniu dają identyczny plik wyników.
 
     Raises:

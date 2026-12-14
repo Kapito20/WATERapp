@@ -3,6 +3,7 @@
 import ast
 import ctypes
 import functools
+import hashlib
 import io
 import json
 import math
@@ -16,7 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NoReturn
 
 import cv2
 import numpy as np
@@ -30,6 +31,7 @@ from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr
 import test as contract_test
 import test_plugin
 from plugins.base_plugin import BasePlugin
+from plugins.deep_learning import hidden_plugin
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
@@ -1549,6 +1551,61 @@ def test_restore_saved_session_copy_failure_leaves_slots_unchanged(tmp_path: Pat
     assert list(tmp_path.glob(f"{storage_mgr.RESTORE_STAGING_PREFIX}*")) == []
 
 
+def _saved_root_entries(workspace: Path) -> list[str]:
+    return sorted(entry.name for entry in (workspace / storage_mgr.SAVED_DIR_NAME).iterdir())
+
+
+def test_save_session_overwrite_replaces_saved_session_completely(tmp_path: Path) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    saved = storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    (saved / "stray.txt").write_text("pozostałość starej wersji", encoding="utf-8")
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+
+    with pytest.raises(FileExistsError):
+        storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    storage_mgr.save_session("pierwsza", workspace=tmp_path, overwrite=True)
+
+    assert _session_files(saved) == _session_files(storage_mgr.current_dir(tmp_path))
+    assert not (saved / "stray.txt").exists()
+    assert _manifest_plugin_keys(saved) == ["dct_plugin.py"]
+    assert _saved_root_entries(tmp_path) == ["pierwsza"]
+
+
+def test_save_session_copy_failure_keeps_saved_session_without_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    saved = storage_mgr.save_session("pierwsza", workspace=tmp_path)
+    saved_before = _session_files(saved)
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=tmp_path)
+
+    def copy_manifest_then_fail(source: Path, target: Path, **kwargs: Any) -> None:
+        manifest = storage_mgr.manifest_path(Path(source))
+        (Path(target) / manifest.name).write_bytes(manifest.read_bytes())
+        raise OSError("Brak miejsca na dysku")
+
+    monkeypatch.setattr(storage_mgr.shutil, "copytree", copy_manifest_then_fail)
+    with pytest.raises(OSError, match="Brak miejsca"):
+        storage_mgr.save_session("pierwsza", workspace=tmp_path, overwrite=True)
+    with pytest.raises(OSError, match="Brak miejsca"):
+        storage_mgr.save_session("druga", workspace=tmp_path)
+
+    assert _session_files(saved) == saved_before
+    assert _saved_root_entries(tmp_path) == ["pierwsza"]
+    assert storage_mgr.list_saved_sessions(tmp_path) == ["pierwsza"]
+
+
+def test_list_saved_sessions_skips_staging_and_reserved_directories(tmp_path: Path) -> None:
+    saved_root = tmp_path / storage_mgr.SAVED_DIR_NAME
+    for name in (
+        "pierwsza",
+        f"{storage_mgr.SAVE_STAGING_PREFIX}abc",
+        f"{storage_mgr.IMPORT_REPLACED_PREFIX}abc",
+        storage_mgr.PREVIOUS_DIR_NAME,
+    ):
+        (saved_root / name).mkdir(parents=True)
+
+    assert storage_mgr.list_saved_sessions(tmp_path) == ["pierwsza"]
+
+
 @contextmanager
 def _workspace_locked_by_other_thread(workspace: Path) -> Iterator[None]:
     """Blokada ``workspace_lock`` trzymana przez inny wątek (np. druga karta GUI) na czas bloku."""
@@ -1702,6 +1759,33 @@ def test_interrupted_fpr_stage_of_benchmark_leaves_chain_without_fpr(tmp_path: P
     assert not storage_mgr.fpr_results_path(session).exists()
     assert not storage_mgr.evaluation_incomplete(session)
     assert _lock_free_for_other_thread(workspace)
+
+
+@pytest.mark.parametrize("payload_mode", [engine.PAYLOAD_RANDOM, engine.PAYLOAD_SIGNATURE])
+def test_interrupted_evaluate_fpr_leaves_current_without_manifest_and_keeps_previous(tmp_path: Path, payload_mode: str) -> None:
+    workspace = tmp_path / "workspace"
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace)
+    first_session = _session_files(storage_mgr.current_dir(workspace))
+
+    with pytest.raises(StageInterrupted):
+        engine.evaluate_fpr(
+            _clean_folder(tmp_path),
+            ["lsb"],
+            payload_mode=payload_mode,
+            workspace=workspace,
+            on_progress=_interrupt_at(1),
+            text=SIGNATURE_TEXT,
+        )
+
+    session = storage_mgr.current_dir(workspace)
+    assert not storage_mgr.manifest_path(session).exists()
+    assert not storage_mgr.fpr_results_path(session).exists()
+    assert not storage_mgr.signature_results_path(session).exists()
+    assert _session_files(storage_mgr.previous_dir(workspace)) == first_session
+    assert _lock_free_for_other_thread(workspace)
+
+    engine.embed(EXAMPLE_IMAGE, ["dct"], workspace=workspace)
+    assert _session_files(storage_mgr.previous_dir(workspace)) == first_session
 
 
 def test_run_progress_counts_branches_of_plugin_range_like_benchmark(tmp_path: Path) -> None:
@@ -2513,6 +2597,27 @@ def test_discover_plugins_disambiguates_duplicate_user_plugin_names(tmp_path: Pa
     assert report_mgr.plugin_name("beta_qim", workspace) == "QIM (beta_qim)"
 
 
+def test_plugin_info_is_visible_only_for_visible_flag_true(tmp_path: Path) -> None:
+    plugins = storage_mgr.plugins_dir(tmp_path / "workspace")
+    gpu_flag = '    "requires_gpu": False,\n'
+    _user_plugin_file(plugins)
+    _user_plugin_file(plugins, "visible_qim", {gpu_flag: f'{gpu_flag}    "visible": True,\n'})
+    _user_plugin_file(plugins, "text_flag_qim", {gpu_flag: f'{gpu_flag}    "visible": "tak",\n'})
+
+    discovered = engine.discover_plugins(tmp_path / "workspace")
+
+    assert engine.VISIBLE_CONFIG_KEY not in discovered[TEMPLATE_KEY].config
+    assert discovered[TEMPLATE_KEY].is_visible is False
+    assert not any(info.is_visible for info in discovered.values() if not info.user)
+    assert discovered["visible_qim"].is_visible is True
+    assert discovered["text_flag_qim"].is_visible is False
+    assert contract_test.config_value_problems(dict(discovered[TEMPLATE_KEY].config)) == []
+    assert contract_test.config_value_problems(dict(discovered["visible_qim"].config)) == []
+    assert contract_test.config_value_problems(dict(discovered["text_flag_qim"].config)) == [
+        "visible='tak': opcjonalny klucz wymaga wartości bool"
+    ]
+
+
 def test_remove_plugin_deletes_only_user_plugins(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     engine.install_plugin(_user_plugin_file(tmp_path / "source"), workspace)
@@ -2575,6 +2680,31 @@ def test_cli_import_plugin_and_remove(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "agents/" not in refused.output and "plugin_template.py" in refused.output
     assert removed.exit_code == 0, removed.output
     assert not list(storage_mgr.plugins_dir(workspace).glob(f"*{engine.PLUGIN_FILE_SUFFIX}"))
+
+
+def _table_cells(line: str) -> list[str]:
+    """Komórki wiersza tabeli ``rich`` rozdzielone pionową kreską."""
+    return [cell.strip() for cell in line.strip().strip("│").split("│")]
+
+
+def test_cli_plugins_table_marks_visible_watermark_plugins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "workspace"
+    _user_plugin_file(
+        storage_mgr.plugins_dir(workspace),
+        replacements={'    "is_blind": True,\n': f'    "is_blind": True,\n    "{engine.VISIBLE_CONFIG_KEY}": True,\n'},
+    )
+    monkeypatch.setattr(engine, "discover_plugins", functools.partial(engine.discover_plugins, workspace=workspace))
+    monkeypatch.setattr(cli_app, "console", Console(width=400))
+
+    listed = CliRunner().invoke(cli_app.app, ["plugins"])
+
+    assert listed.exit_code == 0, listed.output
+    lines = listed.output.splitlines()
+    header = _table_cells(next(line for line in lines if "widoczny" in line))
+    visible_column = header.index("widoczny")
+    rows = {cells[0]: cells for cells in map(_table_cells, lines) if len(cells) == len(header)}
+    assert rows[TEMPLATE_KEY][visible_column] == "tak"
+    assert all(rows[key][visible_column] == "nie" for key in ("lsb", "dct", "dwt", "dwt_dct", "dwt_svd", "hidden"))
 
 
 DWT_PLUGIN_FILE = PROJECT_ROOT / "plugins" / "classic" / "dwt_plugin.py"
@@ -3502,3 +3632,167 @@ def test_gui_signature_preset_roundtrip_and_trimmed_state(tmp_path: Path, monkey
     manifest = {"payload": engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=64).manifest_entry()}
     from_manifest = ui.build_preset_from_manifest("z_sesji", "", {**manifest, "mode": "fpr", "images": ["src/example.png"], "profile": "A", "plugins": []})
     assert from_manifest["payload"]["text"] == SIGNATURE_TEXT and from_manifest["payload"]["signature_bits"] == 64
+
+
+HIDDEN_DEFAULT_CHECKPOINT = hidden_plugin.CHECKPOINTS_DIR / hidden_plugin.META_CHECKPOINT
+requires_hidden_weights = pytest.mark.skipif(
+    not HIDDEN_DEFAULT_CHECKPOINT.is_file(), reason=f"Brak wag HiDDeN: {HIDDEN_DEFAULT_CHECKPOINT}"
+)
+
+
+def test_hidden_plugin_import_and_discovery_do_not_import_torch(tmp_path: Path) -> None:
+    probe = "\n".join(
+        [
+            "import sys",
+            "from pathlib import Path",
+            "from core import engine",
+            "from plugins.deep_learning import hidden_plugin",
+            "assert 'hidden' in engine.discover_plugins(Path(sys.argv[1]))",
+            "assert 'torch' not in sys.modules, 'torch zaimportowany przy imporcie lub wykrywaniu wtyczek'",
+        ]
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-c", probe, str(tmp_path)], cwd=PROJECT_ROOT, capture_output=True, text=True, check=False
+    )
+
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("name", list(hidden_plugin.NETWORK_CLASS_FACTORIES))
+def test_hidden_network_class_is_cached_module_attribute(name: str) -> None:
+    import torch
+
+    network_class = getattr(hidden_plugin, name)
+
+    assert network_class is getattr(hidden_plugin, name)
+    assert issubclass(network_class, torch.nn.Module)
+    assert (network_class.__module__, network_class.__qualname__) == (hidden_plugin.__name__, name)
+
+
+def test_hidden_module_rejects_unknown_attribute() -> None:
+    with pytest.raises(AttributeError):
+        getattr(hidden_plugin, "NieznanaSiec")
+
+
+def test_training_script_builds_plugin_network_classes() -> None:
+    from training import train_hidden
+
+    assert train_hidden.Encoder is hidden_plugin.Encoder
+    assert train_hidden.Decoder is hidden_plugin.Decoder
+    assert isinstance(train_hidden.Encoder(), hidden_plugin.Encoder)
+    assert isinstance(train_hidden.Decoder(), hidden_plugin.Decoder)
+
+
+def _unexpected_checkpoint_load(*args: Any, **kwargs: Any) -> NoReturn:
+    raise AssertionError("Wagi wczytane mimo błędnego parametru lub niezgodnej sumy SHA-256.")
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"strength": True},
+        {"strength": math.nan},
+        {"strength": "1.0"},
+        {"checkpoint": "inny.pt"},
+        {"device": "tpu"},
+        {"device": True},
+    ],
+    ids=["strength-bool", "strength-nan", "strength-str", "checkpoint", "device", "device-bool"],
+)
+def test_hidden_plugin_rejects_invalid_params_before_loading_weights(
+    params: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hidden_plugin.WatermarkPlugin, "_load_checkpoint", _unexpected_checkpoint_load)
+
+    with pytest.raises(ValueError):
+        hidden_plugin.WatermarkPlugin(**params)
+
+
+@pytest.fixture(scope="module")
+def hidden_default() -> BasePlugin:
+    """Wtyczka HiDDeN z wagami domyślnymi (jedno wczytanie checkpointu na moduł testów)."""
+    return hidden_plugin.WatermarkPlugin()
+
+
+@requires_hidden_weights
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        ([0, 1] * 512, TypeError),
+        (np.zeros(1024, dtype=np.int64), ValueError),
+        (np.zeros((32, 32), dtype=np.uint8), ValueError),
+        (np.full(1024, 2, dtype=np.uint8), ValueError),
+    ],
+    ids=["list", "int64", "2d", "non-bit"],
+)
+def test_hidden_plugin_validates_payload_like_base_plugin(
+    hidden_default: BasePlugin, example_cover: np.ndarray, payload: Any, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        hidden_default.embed(example_cover, payload)
+
+
+@requires_hidden_weights
+@pytest.mark.parametrize(
+    ("image", "error"),
+    [
+        (np.zeros((512, 512, 3), dtype=np.uint8).tolist(), TypeError),
+        (np.zeros((512, 512, 3), dtype=np.float32), ValueError),
+        (np.zeros((512, 512), dtype=np.uint8), ValueError),
+    ],
+    ids=["list", "float32", "luminance"],
+)
+def test_hidden_plugin_validates_images_like_base_plugin(
+    hidden_default: BasePlugin, image: Any, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        hidden_default.extract(image)
+
+
+def _fake_meta_checkpoint(folder: Path, monkeypatch: pytest.MonkeyPatch) -> bytes:
+    """Plik ``hidden_replicate.pth`` o dowolnej zawartości w ``folder`` jako katalog wag wtyczki."""
+    content = b"niepelny plik wag"
+    (folder / hidden_plugin.META_CHECKPOINT).write_bytes(content)
+    monkeypatch.setattr(hidden_plugin, "CHECKPOINTS_DIR", folder)
+    return content
+
+
+def test_hidden_checkpoint_with_wrong_digest_is_rejected_before_torch_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import torch
+
+    content = _fake_meta_checkpoint(tmp_path, monkeypatch)
+    monkeypatch.setattr(torch, "load", _unexpected_checkpoint_load)
+
+    with pytest.raises(ValueError, match="SHA-256") as raised:
+        hidden_plugin.WatermarkPlugin()
+
+    message = str(raised.value)
+    assert hashlib.sha256(content).hexdigest() in message
+    assert hidden_plugin.CHECKPOINT_SHA256[hidden_plugin.META_CHECKPOINT] in message
+    assert hidden_plugin.META_CHECKPOINT_URL in message
+
+
+def test_hidden_checkpoint_with_matching_digest_loads_verified_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import torch
+
+    content = _fake_meta_checkpoint(tmp_path, monkeypatch)
+    monkeypatch.setitem(
+        hidden_plugin.CHECKPOINT_SHA256, hidden_plugin.META_CHECKPOINT, hashlib.sha256(content).hexdigest()
+    )
+    loaded: list[bytes] = []
+
+    def record_load(source: Any, **kwargs: Any) -> dict[str, Any]:
+        loaded.append(source.read())
+        return {}
+
+    monkeypatch.setattr(torch, "load", record_load)
+
+    with pytest.raises(ValueError, match="Nieznany format checkpointu"):
+        hidden_plugin.WatermarkPlugin()
+
+    assert loaded == [content]

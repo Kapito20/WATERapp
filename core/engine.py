@@ -87,6 +87,8 @@ REQUIRED_CONFIG_KEYS: tuple[str, ...] = (
     "requires_gpu",
     "params",
 )
+VISIBLE_CONFIG_KEY: str = "visible"
+"""Opcjonalny klucz ``PLUGIN_CONFIG`` (``bool``, domyślnie ``False``) wtyczki znakowania widocznego (``plugin.md`` §1.3)."""
 LUMINANCE_COLORSPACE: str = "Grayscale"
 
 DEFAULT_PROFILE: str = "A"
@@ -159,6 +161,14 @@ class PluginInfo:
     def is_blind(self) -> bool:
         """``False``, gdy ekstrakcja wymaga obrazu referencyjnego z ``0_cover/``."""
         return bool(self.config["is_blind"])
+
+    @property
+    def is_visible(self) -> bool:
+        """``True`` wyłącznie dla ``PLUGIN_CONFIG["visible"] is True``; brak klucza – znak niewidoczny.
+
+        Wtyczka znaku widocznego jest oznaczana w wynikach dopiskiem i pomijana w rankingach metod (frontiera Pareto).
+        """
+        return self.config.get(VISIBLE_CONFIG_KEY) is True
 
     @property
     def uses_luminance(self) -> bool:
@@ -1319,10 +1329,11 @@ def evaluate_fpr(
     """Plan analizy FPR: nowa analiza na nieznakowanych obrazach.
 
     Przenosi bieżącą sesję do ``previous/``, zapisuje nośniki
-    512x512 w ``0_cover/`` i manifest w trybie ``fpr`` (bez osadzania i ataków), a następnie odczytuje
-    ładunek każdą wtyczką z listy algorytmów z każdego czystego nośnika i zapisuje ``fpr_results.csv``
-    (``results.csv`` nie powstaje). Wtyczka nieślepa dostaje jako obraz referencyjny sąsiedni nośnik
-    (``_fpr_stage``). Plan FPR na nośnikach benchmarku wykonuje ``benchmark(fpr=True)``.
+    512x512 w ``0_cover/``, a następnie odczytuje ładunek każdą wtyczką z listy algorytmów z każdego
+    czystego nośnika i zapisuje ``fpr_results.csv`` (``results.csv`` nie powstaje). Wtyczka nieślepa dostaje
+    jako obraz referencyjny sąsiedni nośnik (``_fpr_stage``). Manifest w trybie ``fpr`` (bez osadzania
+    i ataków) powstaje dopiero po zapisaniu wyników, jak w ``embed``: przerwany plan zostawia ``current/``
+    bez manifestu, a ``previous/`` bez zmian. Plan FPR na nośnikach benchmarku wykonuje ``benchmark(fpr=True)``.
 
     Args:
         source: Folder obrazów nieznakowanych, obraz lub lista obrazów.
@@ -1364,9 +1375,8 @@ def evaluate_fpr(
             storage_mgr.write_stage_image(load_image(image), COVER_STAGE, storage_mgr.cover_stem(image.name), workspace)
         except Exception as error:
             _record_error(cover_report, error, {"stage": STAGE_FPR, "image": image.name}, workspace)
-    storage_mgr.write_manifest(manifest, workspace)
 
-    report = _fpr_stage(workspace, on_progress)
+    report = _fpr_stage(workspace, on_progress, new_manifest=manifest)
     report.errors[:0] = cover_report.errors
     return report
 
@@ -1594,7 +1604,9 @@ def _result_row(
     }
 
 
-def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageReport:
+def _fpr_stage(
+    workspace: Path, on_progress: ProgressCallback | None, new_manifest: dict[str, Any] | None = None
+) -> StageReport:
     """Ekstrakcja ładunku manifestu z każdego nieznakowanego nośnika ``0_cover/`` każdą wtyczką → ``fpr_results.csv``.
 
     Nośniki bez pliku w ``0_cover/`` (błąd zapisu zgłoszony wcześniej) są pomijane. Wtyczka nieślepa
@@ -1604,8 +1616,13 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
     referencyjnego), więc fałszywy alarm oznacza „wykrycie” znaku właściciela w cudzym obrazie.
     W sesji ``signature`` każdy odczyt daje też wiersz ``signature_results.csv`` z ``marked = False``
     i ``attack = none`` (fałszywa weryfikacja podpisu), który zastępuje poprzednie wiersze nieznakowane.
+
+    Args:
+        new_manifest: Manifest nowej sesji ``fpr`` (``evaluate_fpr``), zapisywany dopiero po wynikach;
+            ``None`` – plan FPR istniejącej sesji (``benchmark(fpr=True)``), której manifest z dysku
+            jest zapisywany na starcie bez etapu ``fpr`` (``_begin_stage``).
     """
-    manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace))
+    manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace)) if new_manifest is None else new_manifest
     payload_profile = payload_mgr.get_profile(manifest["profile"])
     payload = PayloadSpec(**manifest["payload"])
     entries = [_manifest_plugin_entry(plugin, workspace) for plugin in manifest["plugins"]]
@@ -1615,7 +1632,8 @@ def _fpr_stage(workspace: Path, on_progress: ProgressCallback | None) -> StageRe
         for name in (Path(image).name for image in manifest["images"])
         if (cover_dir / f"{storage_mgr.cover_stem(name)}{storage_mgr.IMAGE_SUFFIX}").is_file()
     )
-    _begin_stage(manifest, STAGE_FPR, workspace)
+    if new_manifest is None:
+        _begin_stage(manifest, STAGE_FPR, workspace)
     storage_mgr.fpr_results_path(storage_mgr.current_dir(workspace)).unlink(missing_ok=True)
 
     report = StageReport(STAGE_FPR)

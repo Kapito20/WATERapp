@@ -4,8 +4,14 @@ Uruchomienie z korzenia repozytorium: ``python -m streamlit run gui/app.py``. Ka
 ma odpowiednik w komendach CLI. Znacznik sesji pokazuje wyłącznie zawartość plików sesji;
 szczegółowy opis protokołu, progów i komend jest wyłącznie w oknie „Pomoc”. Przed każdym
 widokiem utrwalana jest konfiguracja wspólna zakładek (``ui.persist_configuration``).
+
+Na czas długiej operacji silnika (``ui.begin_operation`` → ``ui.blocking_operation``) nawigacja
+i okna „Styl” i „Pomoc” są ukryte: kliknięcie zakładki byłoby nowym przebiegiem, który przerywa
+operację po bieżącej kombinacji. Przerwanie rozpoznaje ``ui.settle_interrupted_operation`` na
+starcie następnego przebiegu.
 """
 
+import functools
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,7 +164,7 @@ def render_help(tab: Tab) -> None:
     st.markdown(
         f"- Nośnik: obraz RGB `{side}x{side}` px; większy jest kadrowany do środka, mniejszy powiększany "
         "(krótszy bok do 512) i kadrowany.\n"
-        "- Wtyczki :blue[Grayscale] otrzymują kanał `Y` (pomost `RGB ↔ YCbCr`), a obraz ze znakiem jest "
+        "- Wtyczki `Grayscale` otrzymują kanał `Y` (pomost `RGB ↔ YCbCr`), a obraz ze znakiem jest "
         "kwantyzowany do `uint8`.\n"
         f"- Ataki: {ui.attack_count_label()} z zamkniętej listy, także kaskady; lista startowa to ataki klasyczne, "
         "ataki DL dodaje „Dodaj atak”; atak `none` oceniany zawsze."
@@ -166,7 +172,7 @@ def render_help(tab: Tab) -> None:
     st.markdown("**Profile ładunku i kalibracja**")
     st.markdown(
         "\n".join(
-            f"- :blue[Profil {name}]: `{profile.n_bits}` bitów, logo `{profile.side}x{profile.side}` px"
+            f"- **Profil {name}**: `{profile.n_bits}` bitów, logo `{profile.side}x{profile.side}` px"
             for name, profile in payload_mgr.PROFILES.items()
         )
         + "\n- Kalibracja siły: domyślne `params` wtyczek dają PSNR `40 ± 1 dB` dla profilu A."
@@ -195,29 +201,42 @@ def render_help(tab: Tab) -> None:
         st.code("\n".join(ATTACK_SYNTAX), language="bash")
 
 
+@functools.cache
+def _load_stylesheet(_mtime_ns: int) -> str:
+    return THEME_STYLESHEET.read_text(encoding="utf-8")
+
+
 def main() -> None:
     """Arkusz ról kafelków, wielkość czcionki i obrazów, nawigacja z oknami „Styl” i „Pomoc” przy prawej krawędzi, znacznik sesji.
 
-    Znacznik sesji jest wypełniany po wykonaniu widoku, więc pokazuje stan po jego akcjach.
+    Znacznik sesji jest wypełniany po wykonaniu widoku, więc pokazuje stan po jego akcjach. Operacja silnika
+    zgłoszona albo w toku ukrywa nawigację i okna; wynik operacji innej zakładki stoi nad treścią strony.
     """
     st.set_page_config(page_title="WATERapp", layout="wide", initial_sidebar_state="collapsed")
-    st.html(THEME_STYLESHEET)
-    ui.apply_style_settings()
+    st.html(f"<style>{_load_stylesheet(THEME_STYLESHEET.stat().st_mtime_ns)}\n{ui.style_settings_css()}</style>")
+    ui.settle_interrupted_operation()
+    operation = ui.active_operation()
     pages = {tab.title: st.Page(tab.page, title=tab.title, default=index == 0) for index, tab in enumerate(TABS)}
-    current_page = st.navigation(list(pages.values()), position="top")
+    current_page = st.navigation(list(pages.values()), position="top" if operation is None else "hidden")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)
 
-    # Streamlit nie przyjmuje widżetów do górnej nawigacji: klucz pozwala theme.css przypiąć kontener do nagłówka.
-    with st.container(key=HEADER_TOOLS_KEY, horizontal=True, horizontal_alignment="right", width="content"):
-        with st.popover("Styl", icon=":material/palette:"):
-            ui.render_style_settings()
-        with st.popover("Pomoc", icon=":material/help:"):
-            render_help(current_tab)
+    if operation is None:
+        # Streamlit nie przyjmuje widżetów do górnej nawigacji: klucz pozwala theme.css przypiąć kontener do nagłówka.
+        with st.container(key=HEADER_TOOLS_KEY, horizontal=True, horizontal_alignment="right", width="content"):
+            with st.popover("Styl", icon=":material/palette:"):
+                ui.render_style_settings()
+            with st.popover("Pomoc", icon=":material/help:"):
+                render_help(current_tab)
+    else:
+        ui.operation_notice(operation, current_tab.title)
 
-    marker = st.empty()
+    marker_slot = st.container()
+    ui.foreign_operation_outcome(current_tab.title)
     ui.persist_configuration(current_tab.title)
     current_page.run()
-    marker.page_link(pages[SESSION_TAB_TITLE], label=session_marker())
+    ui.close_operation_run()
+    with marker_slot:
+        st.page_link(pages[SESSION_TAB_TITLE], label=session_marker())
 
 
 main()

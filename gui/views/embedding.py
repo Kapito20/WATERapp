@@ -23,6 +23,11 @@ COMPARISON_PLUGIN_KEY: str = "embedding-comparison-plugin"
 COMPARISON_PAGE_KEY: str = "embedding-comparison-page"
 ATTACK_PAGE: str = "views/attack.py"
 EXTRACTION_PAGE: str = "views/extraction.py"
+EMBED_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Osadzanie (etap embed)",
+    "Bez manifestu bieżąca sesja jest nieaktywna, a sesja sprzed osadzania pozostaje w slocie previous; "
+    "powtórz etap embed przyciskiem „Uruchom osadzanie”.",
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,7 @@ def render() -> None:
         request = _render_configuration()
     if request is not None:
         _run_embedding(request)
+    ui.operation_outcome()
     _render_comparison()
 
 
@@ -75,8 +81,8 @@ def _render_configuration() -> EmbeddingRequest | None:
         type="primary",
         width="stretch",
         disabled=not (ready and distinct),
-        on_click=ui.collapse_panel,
-        args=(PANEL_KEY,),
+        on_click=ui.begin_operation,
+        args=(PANEL_KEY, EMBED_OPERATION),
     )
     if not clicked or config.embedding_source is None:
         return None
@@ -121,7 +127,7 @@ def _render_plugins_step(plugins: Mapping[str, engine.PluginInfo]) -> list[ui.Qu
 
 
 def _run_embedding(request: EmbeddingRequest) -> None:
-    with ui.input_errors(), ui.progress_bar() as on_progress:
+    with ui.blocking_operation(EMBED_OPERATION) as operation:
         report = engine.embed(
             request.source,
             request.plugins,
@@ -129,11 +135,10 @@ def _run_embedding(request: EmbeddingRequest) -> None:
             payload_mode=request.payload.mode,
             logo=request.logo,
             seed=request.payload.seed,
-            on_progress=on_progress,
+            on_progress=operation.on_progress,
             **request.payload.signature_options,
         )
-        st.success(f"Etap embed zakończony: {len(report.outputs)} obrazów ze znakiem.")
-        ui.stage_errors(report.errors)
+        operation.succeed(f"Etap embed zakończony: {len(report.outputs)} obrazów ze znakiem.", report.errors)
 
 
 def _render_comparison() -> None:
@@ -200,7 +205,7 @@ def _render_branch(
             ],
             key=identifier,
         )
-        ui.badge_row([*image_badges, *ui.plugin_badges(plugin_key, params), *_quality_badges(cover, embedded)])
+        st.caption(_branch_summary(image_badges, plugin_key, params, cover, embedded))
         ui.details(
             [
                 f"Obraz źródłowy analizy → `{_source_path(manifest, image_name)}`",
@@ -213,12 +218,23 @@ def _render_branch(
         )
 
 
-def _quality_badges(cover: Path, embedded: Path) -> list[ui.Badge]:
+def _branch_summary(
+    image_badges: Sequence[ui.Badge],
+    plugin_key: str,
+    params: Mapping[str, Any],
+    cover: Path,
+    embedded: Path,
+) -> str:
+    parts: list[str] = [badge[0] for badge in image_badges]
     quality = ui.embedding_quality(cover, embedded)
-    if quality is None:
-        return []
-    psnr, ssim = quality
-    return [(f"PSNR {ui.format_metric('psnr', psnr)} dB", "gray"), (f"SSIM {ui.format_metric('ssim', ssim)}", "gray")]
+    if quality is not None:
+        psnr, ssim = quality
+        parts.append(f"PSNR `{ui.format_metric('psnr', psnr)}` dB")
+        parts.append(f"SSIM `{ui.format_metric('ssim', ssim)}`")
+    formatted_params = ui.format_plugin_params(plugin_key, params)
+    if formatted_params and formatted_params != ui.MISSING_VALUE:
+        parts.append(f"`{formatted_params}`")
+    return " · ".join(parts)
 
 
 def _source_path(manifest: Mapping[str, Any], image_name: str) -> str:

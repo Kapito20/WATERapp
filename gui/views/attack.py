@@ -35,6 +35,11 @@ OWN_OUTPUT_KEY: str = "attack-own-output"
 OWN_RESULT_KEY: str = "attack-own-result"
 EXTRACTION_PAGE: str = "views/extraction.py"
 MIN_ROW_COLUMNS: int = 3
+ATTACK_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Atak (etap attack)",
+    "Sesja nie ma zakończonego etapu attack (2_attacked/ zawiera część obrazów po ataku); "
+    "powtórz go przyciskiem „Wykonaj ataki”.",
+)
 
 
 @dataclass(frozen=True)
@@ -83,19 +88,20 @@ def render() -> None:
         own_request = _render_own_file_builder() if own_file else None
         session_cascades = None if own_file else _render_session_builder()
 
+    if session_cascades is not None:
+        _run_session_attack(session_cascades)
+    ui.operation_outcome()
     if own_file:
         if own_request is not None:
             _run_own_file_attack(own_request)
         _render_own_file_result()
         return
-    if session_cascades is not None:
-        _run_session_attack(session_cascades)
     if _render_session_results():
         ui.stage_links([ui.StageLink(EXTRACTION_PAGE, "Przejdź do zakładki Ekstrakcja")])
 
 
 def _render_session_builder() -> list[ui.AttackCascade] | None:
-    """Lewa kolumna: krok 1 lista ataków, krok 2 obraz do podglądu w edytorze; prawa: kafelki kaskad; „Wykonaj ataki”.
+    """Wiersz wyboru (krok 1 lista ataków, krok 2 podgląd obrazu), pod nim pełnoszerokościowa siatka kaskad; „Wykonaj ataki”.
 
     Kafelek kroku 1 powstaje przed kafelkiem kroku 2, a wypełnia się po nim, bo edytor kroku potrzebuje obrazu
     do podglądu.
@@ -105,16 +111,17 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
     """
     manifest = ui.current_manifest()
     branches = _embedded_branches(manifest) if manifest is not None else {}
-    steps_column, attack_grid = st.columns([1, 2])
-    with steps_column:
-        attacks_tile = ui.tile(ui.TILE_INPUT, "attack-session-attacks")
-        with ui.tile(ui.TILE_INPUT, "attack-session-source"):
-            st.markdown("**2. Obraz do podglądu**")
-            branch = _preview_branch_control(branches)
+    attacks_column, source_column = st.columns([1, 2])
+    with attacks_column:
+        attacks_tile = ui.tile(ui.TILE_INPUT, "attack-session-attacks", fill_row=True)
+    with source_column, ui.tile(ui.TILE_INPUT, "attack-session-source", fill_row=True):
+        st.markdown("**2. Obraz do podglądu**")
+        branch = _preview_branch_control(branches)
+    attack_grid = st.container()
     with attacks_tile:
         st.markdown("**1. Lista ataków i kaskad**")
         preview = ui.PreviewSource(branch.path, ui.ROLE_EMBEDDED) if branch is not None else None
-        choice = ui.attack_steps(preview, grid=attack_grid, columns=ui.ATTACK_PANEL_GRID_COLUMNS)
+        choice = ui.attack_steps(preview, grid=attack_grid)
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     missing = [] if cascades else ["ataku ani kaskady (krok 1)"]
@@ -125,8 +132,8 @@ def _render_session_builder() -> list[ui.AttackCascade] | None:
         type="primary",
         width="stretch",
         disabled=not (ui.action_ready(missing) and branches),
-        on_click=ui.collapse_panel,
-        args=(PANEL_KEY,),
+        on_click=ui.begin_operation,
+        args=(PANEL_KEY, ATTACK_OPERATION),
     )
     return cascades if clicked else None
 
@@ -136,7 +143,7 @@ def _preview_branch_control(branches: Mapping[Path, EmbeddedBranch]) -> Embedded
         st.caption("Bieżąca sesja nie ma obrazów ze znakiem.")
         return None
     branch = _branch_control(branches, PREVIEW_SOURCE_KEY)
-    st.image(str(branch.path), width="stretch", alt=f"Obraz do podglądu ataku: {branch.path.name}")
+    ui.preview_image(branch.path, f"Obraz do podglądu ataku: {branch.path.name}", "attack-preview")
     ui.role_caption(ui.ROLE_EMBEDDED, branch.path)
     ui.badge_row(branch.badges)
     st.caption(
@@ -146,10 +153,12 @@ def _preview_branch_control(branches: Mapping[Path, EmbeddedBranch]) -> Embedded
 
 
 def _run_session_attack(cascades: list[ui.AttackCascade]) -> None:
-    with ui.input_errors(), ui.progress_bar() as on_progress:
-        report = engine.attack(cascades, on_progress=on_progress)
-        st.success(f"Etap attack zakończony: {len(report.outputs)} obrazów po ataku w {storage_mgr.ATTACKED_STAGE}/.")
-        ui.stage_errors(report.errors)
+    with ui.blocking_operation(ATTACK_OPERATION) as operation:
+        report = engine.attack(cascades, on_progress=operation.on_progress)
+        operation.succeed(
+            f"Etap attack zakończony: {len(report.outputs)} obrazów po ataku w {storage_mgr.ATTACKED_STAGE}/.",
+            report.errors,
+        )
 
 
 def _render_session_results() -> bool:
@@ -203,20 +212,21 @@ def _render_session_results() -> bool:
 
 
 def _render_own_file_builder() -> OwnFileRequest | None:
-    """Lewa kolumna: krok 1 lista ataków, krok 2 obraz własny, krok 3 folder zapisu; prawa: kafelki kaskad; „Wykonaj i zapisz”."""
-    steps_column, attack_grid = st.columns([1, 2])
-    with steps_column:
-        attacks_tile = ui.tile(ui.TILE_INPUT, "attack-own-attacks")
-        with ui.tile(ui.TILE_INPUT, "attack-own-image"):
-            source = ui.own_image_step(
-                "2. Obraz własny", OWN_IMPORT_KEY, OWN_IMAGE_KEY, "Wczytaj obraz przyciskiem „Wczytaj z dysku…”."
-            )
-        with ui.tile(ui.TILE_INPUT, "attack-own-output"):
-            output = _render_own_output_step()
+    """Wiersz 3 kroków (lista ataków | obraz własny | zapis), pod nim pełnoszerokościowa siatka kaskad; „Wykonaj i zapisz”."""
+    attacks_column, image_column, output_column = st.columns(3)
+    with attacks_column:
+        attacks_tile = ui.tile(ui.TILE_INPUT, "attack-own-attacks", fill_row=True)
+    with image_column, ui.tile(ui.TILE_INPUT, "attack-own-image", fill_row=True):
+        source = ui.own_image_step(
+            "2. Obraz własny", OWN_IMPORT_KEY, OWN_IMAGE_KEY, "Wczytaj obraz przyciskiem „Wczytaj z dysku…”."
+        )
+    with output_column, ui.tile(ui.TILE_INPUT, "attack-own-output", fill_row=True):
+        output = _render_own_output_step()
+    attack_grid = st.container()
     with attacks_tile:
         st.markdown("**1. Lista ataków i kaskad**")
         preview = ui.PreviewSource(source, ui.ROLE_OWN_IMAGE) if source is not None else None
-        choice = ui.attack_steps(preview, grid=attack_grid, columns=ui.ATTACK_PANEL_GRID_COLUMNS)
+        choice = ui.attack_steps(preview, grid=attack_grid)
 
     cascades = ui.shared_configuration(engine.discover_plugins()).attacks
     clicked = st.button(

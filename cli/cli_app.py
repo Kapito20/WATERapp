@@ -172,7 +172,7 @@ def list_plugins(
     with _user_errors():
         discovered = engine.discover_plugins()
     table = Table(title="Wtyczki", show_lines=True)
-    columns = ("klucz", "nazwa", "źródło", "ścieżka", "domena", "przestrzeń", "profile", "pojemność [bit]", "ślepa", "params")
+    columns = ("klucz", "nazwa", "źródło", "ścieżka", "domena", "przestrzeń", "profile", "pojemność [bit]", "ślepa", "widoczny", "params")
     for column in columns:
         table.add_column(column)
     for key, info in discovered.items():
@@ -187,6 +187,7 @@ def list_plugins(
             ", ".join(config["supported_profiles"]),
             str(info.max_capacity_bits),
             _yes_no(info.is_blind),
+            _yes_no(info.is_visible),
             engine.format_spec_params(info.default_params()),
         )
     console.print(table)

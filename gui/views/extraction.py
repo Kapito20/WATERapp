@@ -55,6 +55,10 @@ ANALYSIS_PAGE: str = "views/analysis.py"
 SESSION_QUERY: str = "session"
 PDF_NAME: str = f"raport_{storage_mgr.CURRENT_DIR_NAME}.pdf"
 ROW_COLUMNS: int = 3
+EXTRACT_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Ekstrakcja z oceną (etapy extract i evaluate)",
+    "Znaki odzyskane lub wyniki oceny są niepełne; powtórz etap extract przyciskiem „Wyodrębnij i oceń”.",
+)
 
 
 @dataclass(frozen=True)
@@ -109,13 +113,14 @@ def render() -> None:
         own_request = _render_own_file_controls() if own_file else None
         extract_session = False if own_file else _render_session_controls()
 
+    if extract_session:
+        _run_session_extraction()
+    ui.operation_outcome()
     if own_file:
         if own_request is not None:
             _run_own_file_extraction(own_request)
         _render_own_file_result()
     else:
-        if extract_session:
-            _run_session_extraction()
         _render_session_results()
 
     # Przycisk nagłówka powstaje po akcji, więc jego stan odpowiada results.csv po ekstrakcji.
@@ -163,17 +168,18 @@ def _render_session_controls() -> bool:
         type="primary",
         width="stretch",
         disabled=not ready,
-        on_click=ui.collapse_panel,
-        args=(PANEL_KEY,),
+        on_click=ui.begin_operation,
+        args=(PANEL_KEY, EXTRACT_OPERATION),
     )
 
 
 def _run_session_extraction() -> None:
-    with ui.input_errors(), ui.pipeline_progress() as (on_progress, on_evaluate_progress):
-        report = engine.extract(on_progress=on_progress, on_evaluate_progress=on_evaluate_progress)
+    with ui.blocking_operation(EXTRACT_OPERATION) as operation:
+        report = engine.extract(on_progress=operation.on_progress, on_evaluate_progress=operation.on_evaluate_progress)
         rows = 0 if report.results is None else len(report.results)
-        st.success(f"Etap extract zakończony: {len(report.outputs)} znaków odzyskanych, {rows} wierszy wyników.")
-        ui.stage_errors(report.errors)
+        operation.succeed(
+            f"Etap extract zakończony: {len(report.outputs)} znaków odzyskanych, {rows} wierszy wyników.", report.errors
+        )
 
 
 def _render_session_results() -> None:
@@ -184,6 +190,8 @@ def _render_session_results() -> None:
     if manifest is None:
         st.info("Brak aktywnej sesji – zacznij od zakładki Osadzanie.")
         return
+    if storage_mgr.evaluation_incomplete(storage_mgr.current_dir()):
+        st.warning(storage_mgr.EVALUATION_INCOMPLETE_MESSAGE)
     if results is None or results.empty:
         st.info(
             "Brak wyników oceny – kliknij „Wyodrębnij i oceń” w panelu sterowania; obrazy ze znakiem tworzy "
@@ -245,9 +253,7 @@ def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any], ima
     passed = ui.yes_no(row[ui.PASSED_COLUMN])
     identifier = f"extraction-{extracted.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        ui.badge_row(
-            [*image_badges, *ui.plugin_badges(row["plugin"], plugin_params), ui.attack_chip(ui.row_cascade(row))]
-        )
+        _render_tile_header(row["plugin"], params, attack, image_badges)
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, verified_role, verified),
@@ -256,13 +262,11 @@ def _render_result_tile(manifest: Mapping[str, Any], row: Mapping[str, Any], ima
             ],
             key=identifier,
         )
-        ui.badge_row(
-            [
-                (f"BER {ui.format_metric('ber', row['ber'])}", "gray"),
-                (f"NCC {ui.format_metric('ncc', row['ncc'])}", "gray"),
-                (f"passed: {passed}", "green" if passed == ui.YES else "red"),
-            ]
-        )
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.badge(f"passed: {passed}", color="green" if passed == ui.YES else "red")
+            st.caption(
+                f"BER `{ui.format_metric('ber', row['ber'])}` · NCC `{ui.format_metric('ncc', row['ncc'])}`"
+            )
         ui.details(
             [
                 f"{verified_role} → `{ui.display_path(verified)}`",
@@ -290,9 +294,7 @@ def _render_signature_tile(
     passed = ui.yes_no(row[ui.PASSED_COLUMN])
     identifier = f"extraction-{extracted.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        ui.badge_row(
-            [*image_badges, *ui.plugin_badges(row["plugin"], plugin_params), ui.attack_chip(ui.row_cascade(row))]
-        )
+        _render_tile_header(row["plugin"], params, ui.attack_label(row), image_badges)
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, verified_role, verified),
@@ -305,14 +307,11 @@ def _render_signature_tile(
                 ),
             ],
             key=identifier,
-            columns=ROW_COLUMNS,
+            columns=2,
         )
-        ui.badge_row(
-            [
-                (f"NCC kanału {ui.format_metric('ncc', row['ncc'])}", "gray", CHANNEL_METRICS_HELP),
-                (f"passed (kanał): {passed}", "green" if passed == ui.YES else "red", CHANNEL_METRICS_HELP),
-            ]
-        )
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.badge(f"passed (kanał): {passed}", color="green" if passed == ui.YES else "red", help=CHANNEL_METRICS_HELP)
+            st.caption(f"NCC kanału `{ui.format_metric('ncc', row['ncc'])}`", help=CHANNEL_METRICS_HELP)
         ui.details(
             [
                 f"{verified_role} → `{ui.display_path(verified)}`",
@@ -322,6 +321,17 @@ def _render_signature_tile(
                 f"Atak `{ui.attack_label(row)}` · obraz źródłowy `{row['image']}`",
             ]
         )
+
+
+def _render_tile_header(
+    plugin_key: str, params: str, attack_label: str, image_badges: Sequence[ui.Badge]
+) -> None:
+    st.markdown(f"**{ui.plugin_label(plugin_key)}** · {attack_label}")
+    meta = [badge[0] for badge in image_badges]
+    if params and params != ui.MISSING_VALUE:
+        meta.append(f"`{params}`")
+    if meta:
+        st.caption(" · ".join(meta))
 
 
 def _render_own_file_controls() -> OwnFileRequest | None:
@@ -398,7 +408,7 @@ def _render_own_plugin_step(plugins: Mapping[str, engine.PluginInfo]) -> tuple[e
     cover = ui.choice_control("Obraz oryginalny", ui.cover_source_choices(include_folders=False), OWN_COVER_KEY)
     if cover is not None:
         with ui.input_errors():
-            st.image(ui.source_image(cover), width="stretch", alt=f"{ui.ROLE_ORIGINAL}: {cover.name}")
+            ui.preview_image(ui.source_image(cover), f"{ui.ROLE_ORIGINAL}: {cover.name}", "extraction-own-cover")
             st.caption(ui.ROLE_ORIGINAL, help=ui.display_path(cover))
             ui.details([f"{ui.ROLE_ORIGINAL} → `{ui.display_path(cover)}`"])
     return info, profile, cover
@@ -409,7 +419,12 @@ def _render_own_output_step(profile: str) -> OwnReference:
     st.markdown("**3. Wzorzec i zapis**")
     ui._seed(OWN_REFERENCE_KIND_KEY, REFERENCE_LOGO)
     kind = st.segmented_control(
-        "Wzorzec weryfikacji", REFERENCE_KINDS, required=True, key=OWN_REFERENCE_KIND_KEY, help=REFERENCE_KIND_HELP
+        "Wzorzec weryfikacji",
+        REFERENCE_KINDS,
+        required=True,
+        key=OWN_REFERENCE_KIND_KEY,
+        help=REFERENCE_KIND_HELP,
+        width="stretch",
     )
     logo: Path | None = None
     text: str | None = None
@@ -437,7 +452,7 @@ def _render_own_logo(profile: str) -> Path | None:
     )
     if logo is not None:
         with ui.input_errors():
-            st.image(ui.payload_logo(logo, profile), width="stretch", alt=f"{ui.ROLE_REFERENCE_MARK}: {logo.name}")
+            ui.logo_preview(ui.payload_logo(logo, profile))
             st.caption(ui.ROLE_REFERENCE_MARK, help=ui.display_path(logo))
     return logo
 
@@ -499,18 +514,17 @@ def _render_own_file_result() -> None:
             cells.append(ui.ImageCell(ui.TILE_REFERENCE, ui.ROLE_REFERENCE_MARK, reference, ui.display_path(result.logo)))
         params = ui.format_plugin_params(extraction.plugin, extraction.params)
         with ui.tile(ui.TILE_NEUTRAL, "extraction-own-result"):
-            ui.badge_row(
-                [*ui.plugin_badges(extraction.plugin, extraction.params), (f"profil {extraction.profile}", "gray")]
-            )
-            ui.image_row(cells, key="extraction-own-result", columns=ROW_COLUMNS)
+            st.markdown(f"**{ui.plugin_label(extraction.plugin)}**")
+            meta = [f"profil `{extraction.profile}`"]
+            if params and params != ui.MISSING_VALUE:
+                meta.append(f"`{params}`")
+            st.caption(" · ".join(meta))
+            ui.image_row(cells, key="extraction-own-result", columns=len(cells))
             if extraction.ber is None:
                 st.caption("BER i NCC wymagają logo wzorcowego.")
             else:
-                ui.badge_row(
-                    [
-                        (f"BER {ui.format_metric('ber', extraction.ber)}", "gray"),
-                        (f"NCC {ui.format_metric('ncc', extraction.ncc)}", "gray"),
-                    ]
+                st.caption(
+                    f"BER `{ui.format_metric('ber', extraction.ber)}` · NCC `{ui.format_metric('ncc', extraction.ncc)}`"
                 )
             ui.details(
                 [
@@ -535,13 +549,11 @@ def _render_own_signature_result(result: OwnFileResult) -> None:
     readout = ui.signature_readout_from_check(check, extraction.ber)
     params = ui.format_plugin_params(extraction.plugin, extraction.params)
     with ui.tile(ui.TILE_NEUTRAL, "extraction-own-result"):
-        ui.badge_row(
-            [
-                *ui.plugin_badges(extraction.plugin, extraction.params),
-                (f"profil {extraction.profile}", "gray"),
-                (f"r = {check.copies}", "gray", ui.SIGNATURE_COPIES_HELP),
-            ]
-        )
+        st.markdown(f"**{ui.plugin_label(extraction.plugin)}**")
+        meta = [f"profil `{extraction.profile}`", f"r = `{check.copies}`"]
+        if params and params != ui.MISSING_VALUE:
+            meta.append(f"`{params}`")
+        st.caption(" · ".join(meta), help=ui.SIGNATURE_COPIES_HELP)
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, ui.ROLE_OWN_IMAGE, result.source),
@@ -550,7 +562,7 @@ def _render_own_signature_result(result: OwnFileResult) -> None:
                 ),
             ],
             key="extraction-own-result",
-            columns=ROW_COLUMNS,
+            columns=2,
         )
         ui.details(
             [

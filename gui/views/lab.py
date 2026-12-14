@@ -95,6 +95,23 @@ FPR_ONLY_ATTACKS_NOTE: str = (
     "dopóki przełącznik „Dołącz benchmark z listą ataków (TPR@FPR)” jest wyłączony."
 )
 COMPARE_MIN_PLUGINS: int = 2
+RUN_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Analiza pojedyncza (embed → attack → extract z oceną)",
+    f"Bieżąca sesja jest niepełna; powtórz analizę przyciskiem „{ACTION_SINGLE}”.",
+)
+BENCHMARK_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Badanie statystyczne (benchmark)",
+    f"Bieżąca sesja jest niepełna; powtórz badanie przyciskiem „{ACTION_STUDY}”.",
+)
+BENCHMARK_FPR_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Badanie statystyczne z planem FPR (benchmark --fpr)",
+    f"Bieżąca sesja jest niepełna; powtórz badanie przyciskiem „{ACTION_STUDY}”.",
+)
+FPR_OPERATION: ui.OperationSpec = ui.OperationSpec(
+    "Plan FPR (fpr)",
+    "Bez manifestu bieżąca sesja jest nieaktywna, a sesja sprzed planu pozostaje w slocie previous; "
+    f"powtórz plan przyciskiem „{ACTION_STUDY}”.",
+)
 
 
 @dataclass(frozen=True)
@@ -190,6 +207,7 @@ def render() -> None:
         request = _render_configuration(plugins)
     if request is not None:
         _run(request)
+    ui.operation_outcome()
     manifest = ui.current_manifest()
     results = ui.current_results()
     _render_stage_grid(manifest, results)
@@ -274,7 +292,7 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
     with methods_column, ui.tile(ui.TILE_INPUT, "lab-step-methods", fill_row=True):
         st.markdown("**Algorytmy**")
         plugin_entries = ui.plugin_steps(plugins, allow_ranges=contract.allow_plugin_ranges)
-        st.divider()
+        st.space("small")
         st.markdown("**Ataki i kaskady**")
         if with_attacks:
             attack_entries = ui.attack_list_control(ui.CONFIG_PREFIX, preview, default=ui.default_attacks())
@@ -330,8 +348,8 @@ def _render_configuration(plugins: Mapping[str, engine.PluginInfo]) -> AnalysisR
         type="primary",
         width="stretch",
         disabled=not (ready and distinct),
-        on_click=ui.collapse_panel,
-        args=(PANEL_KEY,),
+        on_click=ui.begin_operation,
+        args=(PANEL_KEY, _operation_spec(plan, with_attacks)),
     )
     if engine_source is not None and config.plugins:
         st.caption(f"Odpowiednik CLI: {_inline_code(_cli_command(plan, engine_source, config, with_attacks))}")
@@ -824,8 +842,17 @@ def _inline_code(text: str) -> str:
     return f"`` {text} ``" if "`" in text else f"`{text}`"
 
 
+def _operation_spec(plan: str, with_attacks: bool) -> ui.OperationSpec:
+    """Operacja silnika planu: ``engine.run`` (analiza pojedyncza), ``engine.evaluate_fpr`` albo ``engine.benchmark``."""
+    if plan == PLAN_SINGLE:
+        return RUN_OPERATION
+    if not with_attacks:
+        return FPR_OPERATION
+    return BENCHMARK_FPR_OPERATION if plan == PLAN_FPR else BENCHMARK_OPERATION
+
+
 def _run(request: AnalysisRequest) -> None:
-    """Funkcja silnika planu: ``engine.run`` (``st.spinner``), ``engine.evaluate_fpr`` albo ``engine.benchmark`` (pasek postępu)."""
+    """Funkcja silnika planu z paskiem postępu: ``engine.run``, ``engine.evaluate_fpr`` albo ``engine.benchmark``."""
     if request.plan == PLAN_SINGLE:
         _run_single(request.source, request.config)
     elif request.with_attacks:
@@ -835,7 +862,7 @@ def _run(request: AnalysisRequest) -> None:
 
 
 def _run_single(image: Path, config: ui.SharedConfiguration) -> None:
-    with ui.input_errors(), st.spinner("Potok embed → attack → extract → obliczanie metryk…"):
+    with ui.blocking_operation(RUN_OPERATION) as operation:
         report = engine.run(
             image,
             config.plugins,
@@ -844,14 +871,15 @@ def _run_single(image: Path, config: ui.SharedConfiguration) -> None:
             payload_mode=config.payload.mode,
             logo=config.logo,
             seed=config.payload.seed,
+            on_progress=operation.on_progress,
+            on_evaluate_progress=operation.on_evaluate_progress,
             **config.payload.signature_options,
         )
-        st.success(f"Analiza zakończona: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}.")
-        ui.stage_errors(report.errors)
+        operation.succeed(f"Analiza zakończona: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}.", report.errors)
 
 
 def _run_benchmark(folder: Path, config: ui.SharedConfiguration, fpr: bool) -> None:
-    with ui.input_errors(), ui.pipeline_progress() as (on_progress, on_evaluate_progress):
+    with ui.blocking_operation(BENCHMARK_FPR_OPERATION if fpr else BENCHMARK_OPERATION) as operation:
         report = engine.benchmark(
             folder,
             config.plugins,
@@ -860,21 +888,21 @@ def _run_benchmark(folder: Path, config: ui.SharedConfiguration, fpr: bool) -> N
             payload_mode=config.payload.mode,
             logo=config.logo,
             seed=config.payload.seed,
-            on_progress=on_progress,
+            on_progress=operation.on_progress,
             fpr=fpr,
-            on_evaluate_progress=on_evaluate_progress,
+            on_evaluate_progress=operation.on_evaluate_progress,
             **config.payload.signature_options,
         )
         fpr_text = f" i {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME}" if fpr else ""
-        st.success(
+        operation.succeed(
             f"Badanie zakończone: {len(report.results)} wierszy w {storage_mgr.RESULTS_NAME}{fpr_text} bieżącej sesji "
-            "– wykresy w zakładce Analiza."
+            "– wykresy w zakładce Analiza.",
+            report.errors,
         )
-        ui.stage_errors(report.errors)
 
 
 def _run_fpr(folder: Path, config: ui.SharedConfiguration) -> None:
-    with ui.input_errors(), ui.progress_bar() as on_progress:
+    with ui.blocking_operation(FPR_OPERATION) as operation:
         report = engine.evaluate_fpr(
             folder,
             config.plugins,
@@ -882,14 +910,14 @@ def _run_fpr(folder: Path, config: ui.SharedConfiguration) -> None:
             payload_mode=config.payload.mode,
             logo=config.logo,
             seed=config.payload.seed,
-            on_progress=on_progress,
+            on_progress=operation.on_progress,
             **config.payload.signature_options,
         )
-        st.success(
+        operation.succeed(
             f"Plan FPR zakończony: {_row_count(report.fpr_results)} wierszy w {storage_mgr.FPR_RESULTS_NAME} "
-            "bieżącej sesji – kafelek FPR w zakładce Analiza."
+            "bieżącej sesji – kafelek FPR w zakładce Analiza.",
+            report.errors,
         )
-        ui.stage_errors(report.errors)
 
 
 def _row_count(frame: pd.DataFrame | None) -> int:
@@ -902,39 +930,38 @@ def _render_stage_grid(manifest: Mapping[str, Any] | None, results: pd.DataFrame
     Wspólna skala map osadzenia każdego obrazu pochodzi ze wszystkich jego wierszy, więc nie zmienia się przy
     filtrach i stronach; skala jest liczona tylko dla obrazów bieżącej strony.
     """
-    with ui.tile(ui.TILE_NEUTRAL, "lab-grid"):
-        st.subheader("Macierz wizualna etapów")
-        if manifest is None or results is None:
-            st.info(_empty_grid_text())
-            return
-        ui.session_caption(manifest)
-        with st.container(horizontal=True):
-            image_name = ui.image_choice(manifest, PREVIEW_IMAGE_KEY)
-            image_rows = results[ui.all_or_one_mask(results["image"], image_name)]
-            plugin_key = ui.all_or_one_choice(
-                "Algorytm do podglądu", PREVIEW_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
-            )
-            attack_key = ui.all_or_one_choice(
-                "Atak do podglądu",
-                PREVIEW_ATTACK_KEY,
-                report_mgr.ordered_attacks(image_rows["attack"]),
-                ui.attack_option_label,
-            )
-        shown_rows = image_rows[
-            ui.all_or_one_mask(image_rows["plugin"], plugin_key) & ui.all_or_one_mask(image_rows["attack"], attack_key)
-        ]
-        if shown_rows.empty:
-            st.info("Brak kombinacji wybranego obrazu, algorytmu i ataku.")
-        scales: dict[str, int | None] = {}
-        signature = report_mgr.is_signature_session(manifest)
-        capacities = ui.signature_capacities(storage_mgr.current_dir()) if signature else {}
-        with ui.input_errors(), ui.paginated(shown_rows.to_dict(orient="records"), PREVIEW_PAGE_KEY, "Kombinacje") as page:
-            for row in page:
-                if row["image"] not in scales:
-                    scales[row["image"]] = _image_scale_max(results, row["image"])
-                image_badges = ui.image_chips(manifest, image_name, row["image"])
-                readout_cell = _signature_cell(manifest, row, capacities) if signature else None
-                _render_combination(row, ui.cover_file(row["image"]), scales[row["image"]], image_badges, readout_cell)
+    st.subheader("Macierz wizualna etapów")
+    if manifest is None or results is None:
+        st.info(_empty_grid_text())
+        return
+    ui.session_caption(manifest)
+    with st.container(horizontal=True):
+        image_name = ui.image_choice(manifest, PREVIEW_IMAGE_KEY)
+        image_rows = results[ui.all_or_one_mask(results["image"], image_name)]
+        plugin_key = ui.all_or_one_choice(
+            "Algorytm do podglądu", PREVIEW_PLUGIN_KEY, list(dict.fromkeys(image_rows["plugin"])), ui.plugin_label
+        )
+        attack_key = ui.all_or_one_choice(
+            "Atak do podglądu",
+            PREVIEW_ATTACK_KEY,
+            report_mgr.ordered_attacks(image_rows["attack"]),
+            ui.attack_option_label,
+        )
+    shown_rows = image_rows[
+        ui.all_or_one_mask(image_rows["plugin"], plugin_key) & ui.all_or_one_mask(image_rows["attack"], attack_key)
+    ]
+    if shown_rows.empty:
+        st.info("Brak kombinacji wybranego obrazu, algorytmu i ataku.")
+    scales: dict[str, int | None] = {}
+    signature = report_mgr.is_signature_session(manifest)
+    capacities = ui.signature_capacities(storage_mgr.current_dir()) if signature else {}
+    with ui.input_errors(), ui.paginated(shown_rows.to_dict(orient="records"), PREVIEW_PAGE_KEY, "Kombinacje") as page:
+        for row in page:
+            if row["image"] not in scales:
+                scales[row["image"]] = _image_scale_max(results, row["image"])
+            image_badges = ui.image_chips(manifest, image_name, row["image"])
+            readout_cell = _signature_cell(manifest, row, capacities) if signature else None
+            _render_combination(row, ui.cover_file(row["image"]), scales[row["image"]], image_badges, readout_cell)
 
 
 def _empty_grid_text() -> str:
@@ -1006,15 +1033,14 @@ def _render_combination(
         result_line = f"{ui.ROLE_DECODED_SIGNATURE}: głosowanie kopii nośnika `{ui.display_path(extracted)}`"
     identifier = f"lab-{extracted.stem}"
     with ui.tile(ui.TILE_NEUTRAL, identifier):
-        ui.badge_row(
-            [
-                *image_badges,
-                *ui.plugin_badges(row["plugin"], plugin_params),
-                ui.attack_chip(ui.row_cascade(row)),
-                (f"BER {ui.format_metric('ber', row['ber'])}", "gray"),
-                (f"passed: {passed}", "green" if passed == ui.YES else "red"),
-            ]
-        )
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f"**{ui.plugin_label(row['plugin'])}** · {attack}")
+            st.badge(f"passed: {passed}", color="green" if passed == ui.YES else "red")
+        meta = [badge[0] for badge in image_badges]
+        meta.append(f"BER `{ui.format_metric('ber', row['ber'])}`")
+        if params and params != ui.MISSING_VALUE:
+            meta.append(f"`{params}`")
+        st.caption(" · ".join(meta))
         ui.image_row(
             [
                 ui.ImageCell(ui.TILE_INPUT, ui.ROLE_ORIGINAL, cover),

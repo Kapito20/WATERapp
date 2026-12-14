@@ -2,10 +2,25 @@
 
 [theme]
 base = "dark"
-primaryColor = "#3B82F6"
-backgroundColor = "#0F172A"
-secondaryBackgroundColor = "#1E293B"
-textColor = "#F8FAFC"
+primaryColor = "#B55E2B"
+backgroundColor = "#111315"
+secondaryBackgroundColor = "#181B1F"
+textColor = "#E6E8EC"
+linkColor = "#E0915E"
+linkUnderline = false
+borderColor = "#282C34"
+codeBackgroundColor = "#14171B"
+codeTextColor = "#D4D8E0"
+dataframeBorderColor = "#282C34"
+dataframeHeaderBackgroundColor = "#14171B"
+dataframeHeaderTextColor = "#B8BFC9"
+baseRadius = "0.2rem"
+buttonRadius = "0.2rem"
+showWidgetBorder = true
+paddingTop = "1.5rem"
+paddingBottom = "2.5rem"
+headingFontWeights = [600, 600, 600, 500, 500, 500]
+metricValueFontWeight = 600
 font = "sans-serif"
 codeFont = "monospace"
 

@@ -50,7 +50,7 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Na Ubuntu moduły `venv` i `tkinter` (okna wyboru plików w GUI) są osobnymi pakietami systemowymi, więc przed utworzeniem `.venv` uruchom `sudo apt install python3.12-venv python3-tk`. Brakujący `python3-tk` GUI próbuje też doinstalować samo przy pierwszym oknie wyboru pliku (zob. [GUI](#gui)).
+Na Ubuntu moduły `venv` i `tkinter` (okna wyboru plików w GUI) są osobnymi pakietami systemowymi, więc przed utworzeniem `.venv` uruchom `sudo apt install python3.12-venv python3-tk`. GUI nie instaluje pakietów systemowych: bez `python3-tk` okno wyboru pliku wyświetla to polecenie (zob. [GUI](#gui)).
 
 `requirements.txt` jest jedynym źródłem listy i wersji zależności. Osiem ataków klasycznych i pięć wtyczek klasycznych działa bez `torch` (import leniwy tylko w modułach DL). Ataki DL i HiDDeN działają na CPU; ataki DL korzystają z GPU automatycznie, gdy `torch.cuda.is_available()`. Na GPU NVIDIA zainstaluj `torch` z CUDA, np.:
 
@@ -102,7 +102,7 @@ Obrazu Lena nie używaj w wynikach: pliki `src/lena_*.png` służą wyłącznie 
 
 ## Wagi modeli DL
 
-Wagi ataków DL są sprawdzane sumą SHA-256 przy pierwszym ładowaniu (niezgodna suma → `ValueError`). Wtyczka HiDDeN sprawdza zgodność parametrów checkpointu z architekturą, ale nie sumę pliku, więc sumę `hidden_replicate.pth` sprawdza się ręcznie po pobraniu. Brak pliku wag zgłasza czytelny błąd dopiero przy wywołaniu ataku DL lub wtyczki HiDDeN i nie blokuje metod klasycznych.
+Wagi ataków DL są sprawdzane sumą SHA-256 przy pierwszym ładowaniu (niezgodna suma → `ValueError`). Wtyczka HiDDeN sprawdza pełną sumę SHA-256 pliku `hidden_replicate.pth` przed `torch.load` (niezgodna suma → `ValueError` z sumą oczekiwaną, otrzymaną i adresem pobrania), a następnie zgodność parametrów checkpointu z architekturą; `hidden64.pt` powstaje z treningu lokalnego i nie ma stałej sumy. Brak pliku wag zgłasza czytelny błąd dopiero przy wywołaniu ataku DL lub wtyczki HiDDeN i nie blokuje metod klasycznych.
 
 | Plik | Użycie | W repozytorium | Źródło i licencja |
 |---|---|---|---|
@@ -136,7 +136,7 @@ done
 sha256sum plugins/deep_learning/checkpoints/*.pth core/checkpoints/*.pth.tar core/checkpoints/*.pt
 ```
 
-W PowerShell sumę pokazuje `Get-FileHash -Algorithm SHA256 <plik>`. Pełne sumy są też stałymi w kodzie: `core/dl_attacks.py` (`REGEN_CHECKPOINTS`, `ADV_GENERATOR_SHA256`).
+W PowerShell sumę pokazuje `Get-FileHash -Algorithm SHA256 <plik>`. Pełne sumy są też stałymi w kodzie: `core/dl_attacks.py` (`REGEN_CHECKPOINTS`, `ADV_GENERATOR_SHA256`) i `plugins/deep_learning/hidden_plugin.py` (`CHECKPOINT_SHA256`).
 
 ## GUI
 
@@ -144,7 +144,7 @@ W PowerShell sumę pokazuje `Get-FileHash -Algorithm SHA256 <plik>`. Pełne sumy
 python -m streamlit run gui/app.py     # http://localhost:8501
 ```
 
-Serwer nasłuchuje wyłącznie na `localhost`. Konfiguracja `gui/.streamlit/config.toml` (czytana obok skryptu niezależnie od katalogu roboczego) ustawia ciemny motyw i wyłącza monit o e-mail, zbieranie statystyk oraz komunikat powitalny, więc aplikacja startuje bez pytań. Okna wyboru plików (wczytanie pliku, „Zapisz jako”, wybór folderu) korzystają z `tkinter` z biblioteki standardowej Pythona: na Windows to okna Eksploratora, na Ubuntu okna Tk. Gdy na Ubuntu brakuje pakietu `python3-tk`, GUI przy pierwszym oknie instaluje go przez `apt-get`: bezpośrednio jako root, przez `sudo` bez hasła albo po podaniu hasła w oknie `pkexec`. Jeśli instalacja się nie uda, GUI wyświetla polecenie `sudo apt install python3-tk`; po ręcznej instalacji nie trzeba restartować GUI. Każda zakładka pokazuje odpowiadające jej komendy CLI.
+Serwer nasłuchuje wyłącznie na `localhost`. Konfiguracja `gui/.streamlit/config.toml` (czytana obok skryptu niezależnie od katalogu roboczego) ustawia ciemny motyw i wyłącza monit o e-mail, zbieranie statystyk oraz komunikat powitalny, więc aplikacja startuje bez pytań. Okna wyboru plików (wczytanie pliku, „Zapisz jako”, wybór folderu) korzystają z `tkinter` z biblioteki standardowej Pythona: na Windows to okna Eksploratora, na Ubuntu okna Tk. GUI nie instaluje pakietów systemowych ani nie podnosi uprawnień (bez `sudo`, `pkexec`, `apt-get`): gdy brakuje `tkinter`, kliknięcie przycisku okna wyświetla polecenie instalacji do wykonania samodzielnie, na Ubuntu `sudo apt install python3-tk`, a na Windows instalator python.org z opcją „tcl/tk and IDLE”. Każde kliknięcie ponawia import `tkinter`, więc po ręcznej instalacji nie trzeba restartować GUI. Każda zakładka pokazuje odpowiadające jej komendy CLI.
 
 | Zakładka | Rola | Odpowiednik w CLI |
 |---|---|---|

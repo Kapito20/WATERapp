@@ -1,57 +1,60 @@
 [class*="st-key-tile-neutral-"] {
-  border: 1px solid #334155;
-  background-color: #1E293B;
-  border-radius: 0.5rem;
+  border: 1px solid #282C34;
+  background-color: #181B1F;
+  border-radius: 0.2rem;
   padding: 1rem;
 }
 
 [class*="st-key-tile-input-"] {
-  border: 1px solid #3B82F6;
-  background-color: #1E293B;
-  border-radius: 0.5rem;
+  border: 1px solid #282C34;
+  border-left: 2px solid #4E5666;
+  background-color: #181B1F;
+  border-radius: 0.2rem;
   padding: 1rem;
 }
 
 [class*="st-key-tile-result-"] {
-  border: 2px solid #22D3EE;
-  background-color: #0C2A36;
-  border-radius: 0.5rem;
+  border: 1px solid #353B47;
+  border-left: 2px solid #C26D3A;
+  background-color: #1D2127;
+  border-radius: 0.2rem;
   padding: 1rem;
 }
 
 [class*="st-key-tile-reference-"] {
-  border: 1px solid #F59E0B;
-  background-color: #1E293B;
-  border-radius: 0.5rem;
+  border: 1px dashed #3D4452;
+  background-color: #181B1F;
+  border-radius: 0.2rem;
   padding: 1rem;
 }
 
 [class*="st-key-danger-"] button:not(:disabled),
 [class*="st-key-danger-"] button:not(:disabled):focus:not(:active) {
-  border-color: #EF4444;
-  background-color: #1E293B;
-  color: #F87171;
+  border-color: #D14343;
+  background-color: #181B1F;
+  color: #F28B82;
 }
 
 [class*="st-key-danger-"] button:not(:disabled):hover,
 [class*="st-key-danger-"] button:not(:disabled):active,
 [class*="st-key-danger-"] button[data-testid^="stBaseButton-primary"]:not(:disabled),
 [class*="st-key-danger-"] button[data-testid^="stBaseButton-primary"]:not(:disabled):focus:not(:active) {
-  border-color: #DC2626;
-  background-color: #DC2626;
-  color: #F8FAFC;
+  border-color: #B93838;
+  background-color: #B93838;
+  color: #F5F6F8;
 }
 
 [class*="st-key-danger-"] button[data-testid^="stBaseButton-primary"]:not(:disabled):hover {
-  border-color: #B91C1C;
-  background-color: #B91C1C;
+  border-color: #992B2B;
+  background-color: #992B2B;
 }
 
+/* Sześć planów w Lab tworzy dwa symetryczne wiersze po 3 równe przyciski. */
 .st-key-config-plan button {
-  flex: 1 1 auto;
-  min-height: 2.85rem;
-  padding: 0.5rem 0.9rem;
-  font-size: 0.95rem;
+  flex: 1 1 calc(33% - 0.5rem);
+  min-height: 2.6rem;
+  padding: 0.45rem 0.8rem;
+  font-size: 0.9rem;
 }
 
 /* Okna „Styl” i „Pomoc” przy prawej krawędzi paska nawigacji; z-index tuż nad nagłówkiem Streamlit (999990). */
@@ -74,7 +77,37 @@ div:has(> .st-key-header-tools) {
 
 /* Rezerwa na te przyciski: zakładki, wskaźnik pracy i menu Streamlit kończą się przed nimi. */
 .stAppHeader .stAppToolbar {
-  padding-right: 15.5rem;
+  padding-right: 13.5rem;
+}
+
+/* Pasek zakładek: większe etykiety i wyrównanie do lewej krawędzi obszaru roboczego (.stMainBlockContainer). */
+.stAppHeader [data-testid="stTopNav"] {
+  padding-left: 1rem;
+}
+
+.stAppHeader [data-testid="stTopNav"] [data-testid="stTopNavLink"] {
+  border-radius: 0.2rem;
+  padding-inline: 0.65rem;
+}
+
+.stAppHeader [data-testid="stTopNav"] [data-testid="stTopNavLink"] span,
+.stAppHeader [data-testid="stTopNav"] [data-testid="stTopNavSection"] {
+  font-size: 1.08rem;
+}
+
+/* Próg szerokiego układu Streamlit (contentMaxWidth 736px + 2 * (5rem - 1rem)): wyrównanie z krawędziami treści. */
+@media (min-width: calc(736px + 8rem)) {
+  .stAppHeader [data-testid="stTopNav"] {
+    padding-left: 5rem;
+  }
+
+  div.st-key-header-tools {
+    right: 5rem;
+  }
+
+  .stAppHeader .stAppToolbar {
+    padding-right: 17.5rem;
+  }
 }
 
 [class*="st-key-tile-"][class*="-image-cell-"] {
@@ -83,14 +116,21 @@ div:has(> .st-key-header-tools) {
   margin-inline: auto;
 }
 
+/* Podglądy nośnika i obrazu własnego w kolumnach konfiguracji nie rozciągają sąsiednich paneli. */
+[class*="st-key-preview-media-"] {
+  width: 100%;
+  max-width: var(--image-max-width, 13rem);
+  margin-inline: auto;
+}
+
 /* Znaki odzyskane: domyślny pasek przewijania Streamlit widać dopiero po najechaniu kursorem. */
 [class*="st-key-marks-grid-"] {
-  scrollbar-color: #64748B transparent;
+  scrollbar-color: #4E5666 transparent;
 }
 
 /* Obwódka oddziela czarny znak od tła kafelka. */
 [class*="st-key-marks-grid-"] img {
-  outline: 1px solid #64748B;
+  outline: 1px solid #4E5666;
 }
 
 [class*="st-key-marks-name-"] {
@@ -98,4 +138,10 @@ div:has(> .st-key-header-tools) {
   left: 0;
   /* Element nadrzędny ma szerokość wszystkich kolumn, więc wąska nazwa może się po nim przesuwać. */
   width: fit-content;
+}
+
+/* Operacja silnika w toku (kontener operation-state z gui/app.py): kliknięcie nieaktualnego elementu poprzedniego
+   przebiegu byłoby nowym przebiegiem, który przerwałby operację. Atrybut data-stale nadaje Streamlit 1.67. */
+body:has(.st-key-operation-state) [data-stale="true"] {
+  pointer-events: none;
 }

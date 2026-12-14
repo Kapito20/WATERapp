@@ -11,7 +11,9 @@ nazw algorytmów, etykiet i formatowania liczb dla CLI, PDF i zakładki Analysis
 
 Kolejność, kolory i nazwy wtyczek wynikają z rejestru wtyczek katalogu roboczego (argument ``workspace``,
 domyślnie ``workspace/`` repozytorium): wtyczka użytkownika z ``workspace/plugins/`` ma w raporcie PDF
-sesji izolowanej ten sam kolor, kolejność i nazwę co w rejestrze tego katalogu.
+sesji izolowanej ten sam kolor, kolejność i nazwę co w rejestrze tego katalogu. Wtyczka znaku widocznego
+(``PluginInfo.is_visible``) ma nazwę z dopiskiem ``VISIBLE_WATERMARK_SUFFIX`` i nie wchodzi do rankingów
+metod (frontiera Pareto), które porównują wyłącznie znakowanie niewidoczne.
 
 Koszt czasowy liczony jest z wierszy ``attack = none``: każde osadzenie występuje w nich
 dokładnie raz, a w wierszach z atakiem ten sam czas ``embed()`` jest powtórzony. Wąsy wykresów
@@ -210,6 +212,12 @@ BER_INVERSION_BORDER_PDF: str = "#0F172A"
 MISSING_CELL_COLOR: str = "#CBD5E1"
 """Tło komórki mapy ciepła bez wyniku (``NaN``) w PDF i w Analiza; tekst „—” w ``DARK_TEXT_HEX`` (kontrast ≥ 12:1)."""
 SINGLE_IMAGE_NOTE: str = "n = 1 – dla pojedynczego obrazu przedział niepewności nie jest określony (wąsy ukryte)."
+VISIBLE_WATERMARK_SUFFIX: str = " (znak widoczny)"
+"""Dopisek nazwy algorytmu wtyczki ``PLUGIN_CONFIG["visible"]`` we wszystkich tabelach i na wykresach (PDF i Analiza)."""
+VISIBLE_PARETO_NOTE: str = (
+    f"Wtyczki znaku widocznego, oznaczone dopiskiem „{VISIBLE_WATERMARK_SUFFIX.strip()}”, pozostają na wykresie, "
+    "ale nie wchodzą do frontiery Pareto: ranking metod obejmuje wyłącznie znakowanie niewidoczne."
+)
 PDF_COMPARISON_MARKERS: tuple[str, str] = ("o", "D")
 PDF_COMPARISON_LINESTYLES: tuple[str, str] = ("-", "--")
 PDF_COMPARISON_DODGE: float = 0.14
@@ -857,14 +865,34 @@ def row_cascade(row: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 
 
 def plugin_name(key: str, workspace: Path = WORKSPACE_DIR) -> str:
-    """Nazwa algorytmu do wyświetlenia: ``PluginInfo.display_name`` z rejestru ``workspace``;
-    wtyczka spoza rejestru – klucz wielkimi literami."""
-    return _registry_names(Path(workspace), engine.plugin_registry_signature(workspace)).get(key, key.upper())
+    """Nazwa algorytmu do wyświetlenia: ``PluginInfo.display_name`` z rejestru ``workspace``.
+
+    Wtyczka znaku widocznego dostaje dopisek ``VISIBLE_WATERMARK_SUFFIX``; wtyczka spoza rejestru – klucz wielkimi literami.
+    """
+    info = _registry(workspace).get(key)
+    if info is None:
+        return key.upper()
+    return f"{info.display_name}{VISIBLE_WATERMARK_SUFFIX}" if info.is_visible else info.display_name
+
+
+def visible_plugin_keys(workspace: Path = WORKSPACE_DIR) -> frozenset[str]:
+    """Klucze wtyczek rejestru ``workspace`` ze znakiem widocznym (``PluginInfo.is_visible``)."""
+    return frozenset(key for key, info in _registry(workspace).items() if info.is_visible)
+
+
+def invisible_plugin_rows(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> pd.DataFrame:
+    """Wiersze wtyczek znaku niewidocznego (kolumna ``plugin``) – jedyne kandydatki rankingów metod (frontiera Pareto)."""
+    return table[~table["plugin"].astype(str).isin(visible_plugin_keys(workspace))]
+
+
+def has_visible_plugins(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> bool:
+    """Czy tabela (kolumna ``plugin``) obejmuje wtyczkę znaku widocznego – warunek noty ``VISIBLE_PARETO_NOTE``."""
+    return bool(table["plugin"].astype(str).isin(visible_plugin_keys(workspace)).any())
 
 
 def refresh_plugin_names() -> None:
-    """Czyści pamięć nazw algorytmów (po wczytaniu, zastąpieniu lub usunięciu wtyczki użytkownika)."""
-    _registry_names.cache_clear()
+    """Czyści pamięć rejestru nazw i flag algorytmów (po wczytaniu, zastąpieniu lub usunięciu wtyczki użytkownika)."""
+    _registry_plugins.cache_clear()
 
 
 def scenario_title(scenario: Scenario, robustness_metric: str | None = None, workspace: Path = WORKSPACE_DIR) -> str:
@@ -2561,12 +2589,19 @@ def _plugin_labels(results: pd.DataFrame, workspace: Path) -> dict[tuple[str, st
     return labels
 
 
+def _registry(workspace: Path) -> Mapping[str, engine.PluginInfo]:
+    """Rejestr wtyczek ``workspace`` z pamięci ``_registry_plugins`` dla bieżącej sygnatury plików."""
+    return _registry_plugins(Path(workspace), engine.plugin_registry_signature(workspace))
+
+
 @functools.lru_cache(maxsize=REGISTRY_CACHE_SIZE)
-def _registry_names(workspace: Path, signature: tuple[tuple[str, int, int], ...]) -> Mapping[str, str]:
-    """Nazwy ``PluginInfo.display_name`` rejestru ``workspace`` (z rozwiązanymi kolizjami ``name``);
+def _registry_plugins(workspace: Path, signature: tuple[tuple[str, int, int], ...]) -> Mapping[str, engine.PluginInfo]:
+    """Wtyczki rejestru ``workspace`` (``display_name`` z rozwiązanymi kolizjami ``name``, flaga ``is_visible``).
+
     ``signature`` (klucze, czasy modyfikacji i rozmiary plików) wymusza ponowny odczyt przy dodaniu,
-    aktualizacji lub usunięciu wtyczki bez importu modułów przy każdej etykiecie."""
-    return MappingProxyType({key: info.display_name for key, info in engine.discover_plugins(workspace).items()})
+    aktualizacji lub usunięciu wtyczki bez importu modułów przy każdej etykiecie.
+    """
+    return MappingProxyType(engine.discover_plugins(workspace))
 
 
 def _whisker_lengths(table: pd.DataFrame, metric: str, low_suffix: str, high_suffix: str) -> tuple[pd.Series, pd.Series]:
@@ -2780,7 +2815,8 @@ def _thresholds_pages() -> list[Figure]:
                 "Kompromis niewidoczność–odporność: PSNR osadzenia (none) i średni BER po atakach z równym ważeniem "
                 "kategorii ataków osobno w rodzinach i podrodzinach (najpierw średnia w obrębie nazwy ataku, potem "
                 "średnia kategorii – wiele wariantów jednego ataku nie dominuje wyniku); oznaczona empiryczna "
-                "frontiera Pareto (wyższy PSNR, niższy BER); rozrzut między kategoriami ataków w tabeli scenariusza. "
+                "frontiera Pareto (wyższy PSNR, niższy BER) bez wtyczek znaku widocznego, oznaczonych dopiskiem "
+                f"„{VISIBLE_WATERMARK_SUFFIX.strip()}”; rozrzut między kategoriami ataków w tabeli scenariusza. "
                 "Pasmo wokół łamanej obejmuje wyłącznie niepewność BER (oś Y), a wąsy na obu osiach (PSNR i BER) "
                 "mają tylko serie jednopunktowe.",
                 f"Macierz średniego BER: percepcyjnie jednorodna skala barw (domyślnie {DEFAULT_HEATMAP_COLORSCALE}) "
@@ -3150,8 +3186,11 @@ def _scenario_page_note(
             notes.append(geo)
     elif scenario.kind == SCENARIO_TRADEOFF:
         families = tradeoff_families(table)
-        if any(len(sub_df) >= 2 for _, sub_df in families.groupby(FAMILY_COLUMN, sort=False)):
+        ranked = invisible_plugin_rows(families, workspace)
+        if any(len(sub_df) >= 2 for _, sub_df in ranked.groupby(FAMILY_COLUMN, sort=False)):
             notes.append("Obrys turkusowy i linia schodkowa: empiryczna frontiera Pareto (wyższy PSNR, niższy BER).")
+        if has_visible_plugins(families, workspace):
+            notes.append(VISIBLE_PARETO_NOTE)
         if results is not None and len([sf for sf in available_attack_subfamilies(results) if sf != SUBFAMILY_CLASSICAL_ALL]) >= 2:
             notes.append("Panel prawy: równo ważony średni BER w podziale na podrodziny ataków.")
     elif scenario.kind == SCENARIO_TIMING and should_use_log_timing(table, scenario.metrics):
@@ -3691,8 +3730,9 @@ def _draw_tradeoff(
     """BER po atakach (równe ważenie kategorii) w funkcji PSNR osadzenia: dokładne łamane, frontiera Pareto i podrodziny.
 
     Lewy panel (``axes[0]``): rodziny główne (``ataki klasyczne``, ``ataki DL``) z dokładnymi łamanymi w kolejności
-    parametru, 95% CI oraz empiryczną frontierą Pareto. Gdy sesja obejmuje ≥ 2 podrodziny (np. ``Sygnałowe`` i
-    ``Geometryczne`` lub ``Ataki DL``), prawy panel (``axes[1]``) prezentuje równo ważony BER w podziale na podrodziny.
+    parametru, 95% CI oraz empiryczną frontierą Pareto wtyczek znaku niewidocznego (``invisible_plugin_rows``).
+    Gdy sesja obejmuje ≥ 2 podrodziny (np. ``Sygnałowe`` i ``Geometryczne`` lub ``Ataki DL``), prawy panel
+    (``axes[1]``) prezentuje równo ważony BER w podziale na podrodziny.
     """
     quality_metric, robustness_metric = scenario.metrics
     granular_subfamilies = (
@@ -3785,9 +3825,10 @@ def _draw_tradeoff(
             )
 
     for family_key, sub_df in families.groupby(FAMILY_COLUMN, sort=False):
-        if len(sub_df) < 2:
+        ranked = invisible_plugin_rows(sub_df, workspace)
+        if len(ranked) < 2:
             continue
-        frontier = pareto_frontier(sub_df, x_col, y_col)
+        frontier = pareto_frontier(ranked, x_col, y_col)
         if frontier.empty:
             continue
         fx = frontier[x_col].to_numpy(dtype=float)

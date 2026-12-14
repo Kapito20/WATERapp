@@ -699,6 +699,93 @@ def test_user_plugin_of_isolated_workspace_has_registry_color_order_and_name(tmp
     }
 
 
+VISIBLE_PLUGIN_KEY = "demo_visible"
+VISIBLE_PLUGIN_NAME = f"{USER_PLUGIN_NAME}{report_mgr.VISIBLE_WATERMARK_SUFFIX}"
+
+
+def _install_visible_user_plugin(workspace: Path) -> None:
+    """Szablon wtyczki z flagą ``PLUGIN_CONFIG["visible"] = True`` jako wtyczka użytkownika ``demo_visible``."""
+    gpu_flag = '    "requires_gpu": False,\n'
+    source = PLUGIN_TEMPLATE.read_text(encoding="utf-8")
+    assert source.count(gpu_flag) == 1
+    target = storage_mgr.plugins_dir(workspace) / f"{VISIBLE_PLUGIN_KEY}{engine.PLUGIN_FILE_SUFFIX}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source.replace(gpu_flag, f'{gpu_flag}    "visible": True,\n'), encoding="utf-8")
+
+
+def _pareto_offsets(axis: Any) -> np.ndarray:
+    """Punkty (PSNR, BER) obrysów frontiery Pareto na osi wykresu kompromisu PDF."""
+    offsets = [
+        collection.get_offsets()
+        for collection in axis.collections
+        if len(collection.get_edgecolor()) and to_hex(collection.get_edgecolor()[0]).upper() == report_mgr.PDF_PARETO_COLOR.upper()
+    ]
+    return np.vstack(offsets) if offsets else np.empty((0, 2))
+
+
+def test_visible_plugin_label_suffix_and_pdf_tradeoff_pareto_without_visible_plugin(results: pd.DataFrame, tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    _install_visible_user_plugin(workspace)
+    visible_results = results.assign(plugin=results["plugin"].replace({"lsb": VISIBLE_PLUGIN_KEY}))
+    session = tmp_path / "sesja_znak_widoczny"
+    _write_manifest(session, list(IMAGES))
+    visible_results.to_csv(storage_mgr.results_path(session), index=False)
+
+    assert engine.get_plugin(VISIBLE_PLUGIN_KEY, workspace).is_visible is True
+    assert report_mgr.visible_plugin_keys(workspace) == {VISIBLE_PLUGIN_KEY}
+    assert report_mgr.plugin_name(VISIBLE_PLUGIN_KEY, workspace) == VISIBLE_PLUGIN_NAME
+    assert report_mgr.plugin_name("dct", workspace) == "DCT-RDH"
+    named = report_mgr.with_plugin_names(visible_results[["plugin"]].drop_duplicates(), workspace)
+    assert list(named["plugin"]) == ["DCT-RDH", VISIBLE_PLUGIN_NAME]
+
+    scenario = _scenario(visible_results, report_mgr.SCENARIO_TRADEOFF)
+    families = report_mgr.tradeoff_families(report_mgr.scenario_table(visible_results, scenario, workspace))
+    x_column, y_column = (f"{metric}{report_mgr.MEAN_SUFFIX}" for metric in scenario.metrics)
+    ranked = report_mgr.invisible_plugin_rows(families, workspace)
+    expected_frontier = report_mgr.pareto_frontier(ranked, x_column, y_column)
+    assert VISIBLE_PLUGIN_KEY in set(report_mgr.pareto_frontier(families, x_column, y_column)["plugin"])
+    assert set(ranked["plugin"]) == {"dct"} and set(expected_frontier["plugin"]) == {"dct"}
+    assert report_mgr.has_visible_plugins(families, workspace) and not report_mgr.has_visible_plugins(ranked, workspace)
+
+    pages = report_mgr.report_pages(session, workspace)
+    tradeoff = next(page for page in pages if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
+    axis = tradeoff.axes[0]
+    page_text = " ".join(" ".join(text.get_text().split()) for text in tradeoff.texts)
+
+    assert [series.get_label() for series in axis.containers] == ["DCT-RDH · ataki klasyczne", f"{VISIBLE_PLUGIN_NAME} · ataki klasyczne"]
+    assert np.allclose(_pareto_offsets(axis), expected_frontier[[x_column, y_column]].to_numpy(dtype=float))
+    assert report_mgr.VISIBLE_PARETO_NOTE in page_text
+    assert f"Algorytmy: DCT-RDH, {VISIBLE_PLUGIN_NAME}" in " ".join(tradeoff.get_suptitle().split())
+
+
+def test_analysis_tradeoff_chart_marks_visible_plugin_and_excludes_it_from_pareto(
+    results: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_visible_tradeoff")
+    registry = {"dct": engine.get_plugin("dct"), "lsb": _fake_plugin_info("lsb", "LSB", visible=True)}
+    monkeypatch.setattr(report_mgr, "_registry", lambda workspace: registry)
+    figures: list[Any] = []
+    captions: list[str] = []
+    monkeypatch.setattr(analysis, "_show_chart", lambda figure, *args, **kwargs: figures.append(figure))
+    monkeypatch.setattr(analysis.st, "caption", lambda body, *args, **kwargs: captions.append(body))
+    scenario = _scenario(results, report_mgr.SCENARIO_TRADEOFF)
+    frame = analysis._chart_frame(report_mgr.scenario_table(results, scenario), {})
+    x_column, y_column = (f"{metric}{report_mgr.MEAN_SUFFIX}" for metric in scenario.metrics)
+    families = report_mgr.tradeoff_families(frame)
+    expected_frontier = report_mgr.pareto_frontier(report_mgr.invisible_plugin_rows(families), x_column, y_column)
+
+    analysis._tradeoff_chart(frame, scenario, analysis.ChartContext(session=Path("sesja"), metric="ber", image=None, key="visible"))
+
+    traces = {trace.name: trace for trace in figures[0].data if trace.name}
+    pareto = traces["Frontiera Pareto (ataki klasyczne)"]
+    assert f"LSB{report_mgr.VISIBLE_WATERMARK_SUFFIX} · ataki klasyczne" in traces
+    assert "lsb" in set(report_mgr.pareto_frontier(families, x_column, y_column)["plugin"])
+    assert set(expected_frontier["plugin"]) == {"dct"}
+    assert list(pareto.x) == pytest.approx(list(expected_frontier[x_column]))
+    assert list(pareto.y) == pytest.approx(list(expected_frontier[y_column]))
+    assert any(report_mgr.VISIBLE_PARETO_NOTE in caption for caption in captions)
+
+
 def test_export_pdf_of_session_with_dl_attacks_draws_family_series(
     results: pd.DataFrame, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1453,10 +1540,11 @@ def test_lab_panel_keeps_open_state_across_reruns(monkeypatch: pytest.MonkeyPatc
     assert state["lab-panel"] is True
     assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
 
-    # Kliknięcie akcji zwija panel przez collapse_panel przy tej samej sygnaturze expander.
-    ui.collapse_panel("lab-panel")
+    # Kliknięcie długiej operacji zwija panel przez begin_operation przy tej samej sygnaturze expander i zgłasza operację.
+    ui.begin_operation("lab-panel", ui.OperationSpec("Analiza pojedyncza", "Powtórz analizę."))
     ui.panel("Konfiguracja analizy", "lab-panel", expanded=True)
     assert state["lab-panel"] is False
+    assert state[ui.OPERATION_KEY].status == ui.OPERATION_REQUESTED
     assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
 
     # Pierwsze wejście na czystą sesję (brak klucza w stanie): expanded=True inicjuje stan na True przy stałym argumencie False.
@@ -1464,6 +1552,139 @@ def test_lab_panel_keeps_open_state_across_reruns(monkeypatch: pytest.MonkeyPatc
     ui.panel("Konfiguracja analizy", "lab-panel", expanded=True)
     assert state["lab-panel"] is True
     assert calls[-1] == ("Konfiguracja analizy", False, "lab-panel", "rerun")
+
+
+def _blocking_operation_script(mode: str, workspace: str) -> None:
+    """Skrypt ``AppTest``: operacja z trzema kombinacjami kończona sukcesem, błędem danych albo przerwaniem po drugiej."""
+    from pathlib import Path
+
+    import streamlit as st
+    from streamlit.runtime.scriptrunner_utils.exceptions import StopException
+
+    from gui import views as ui
+
+    ui.settle_interrupted_operation(Path(workspace), timeout_s=1.0)
+    spec = ui.OperationSpec("Operacja testowa", "Powtórz operację.")
+    if not st.session_state.get("started"):
+        st.session_state["started"] = True
+        ui.begin_operation("test-panel", spec)
+        with ui.blocking_operation(spec) as operation:
+            for done in (1, 2, 3):
+                operation.on_progress(done, 3)
+                if mode == "stop" and done == 2:
+                    raise StopException()
+            if mode == "error":
+                raise ValueError("pusty zakres 5..1..1")
+            operation.succeed("Operacja testowa zakończona.", ["img1.png: błąd kombinacji"])
+    ui.operation_outcome()
+
+
+@pytest.mark.parametrize("mode", ["success", "error"])
+def test_blocking_operation_stores_outcome_removes_state_and_reruns(mode: str, tmp_path: Path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gui import views as ui
+
+    app = AppTest.from_function(_blocking_operation_script, args=(mode, str(tmp_path)))
+    app.run()
+
+    assert not app.exception
+    assert ui.OPERATION_KEY not in app.session_state
+    assert ui.OPERATION_OUTCOME_KEY not in app.session_state
+    assert not app.get("progress")
+    if mode == "success":
+        assert [element.value for element in app.success] == ["Operacja testowa zakończona."]
+        assert [expander.label for expander in app.expander] == ["Błędy wykonania (1)"]
+    else:
+        assert not app.success
+        assert app.error[0].value.startswith("ValueError: pusty zakres")
+
+
+def test_interrupted_blocking_operation_keeps_state_for_next_run(tmp_path: Path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    from gui import views as ui
+
+    app = AppTest.from_function(_blocking_operation_script, args=("stop", str(tmp_path)))
+    app.run()
+    operation = app.session_state[ui.OPERATION_KEY]
+    assert (operation.status, operation.done, operation.total) == (ui.OPERATION_RUNNING, 2, 3)
+    assert ui.OPERATION_OUTCOME_KEY not in app.session_state
+
+    app.run()
+    assert ui.OPERATION_KEY not in app.session_state
+    assert [element.value for element in app.warning] == [
+        "Operacja „Operacja testowa” przerwana po 2 / 3 kombinacjach. Powtórz operację."
+    ]
+
+
+def test_settle_interrupted_operation_waits_for_workspace_lock_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import threading
+    import time
+
+    import streamlit as st
+
+    from gui import views as ui
+
+    state: dict[str, Any] = {}
+    monkeypatch.setattr(st, "session_state", state)
+    monkeypatch.setattr(st, "spinner", lambda *args, **kwargs: contextlib.nullcontext())
+    spec = ui.OperationSpec("Atak (etap attack)", "Powtórz etap attack.")
+    acquired, release = threading.Event(), threading.Event()
+
+    def hold_lock() -> None:
+        with storage_mgr.workspace_lock(tmp_path):
+            acquired.set()
+            release.wait(10)
+
+    # Stary wątek kończy bieżącą kombinację: wynik powstaje dopiero po zwolnieniu blokady i obejmuje jej postęp.
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert acquired.wait(5)
+    operation = ui.Operation(spec, status=ui.OPERATION_RUNNING, page="Atak", done=3, total=8)
+    state[ui.OPERATION_KEY] = operation
+
+    def finish_combination() -> None:
+        operation.done = 4
+        release.set()
+
+    timer = threading.Timer(0.4, finish_combination)
+    timer.start()
+    started = time.monotonic()
+    ui.settle_interrupted_operation(tmp_path, timeout_s=5.0)
+    holder.join()
+    assert time.monotonic() - started >= 0.3
+    outcome = state[ui.OPERATION_OUTCOME_KEY]
+    assert ui.OPERATION_KEY not in state
+    assert (outcome.kind, outcome.page) == (ui.OUTCOME_INTERRUPTED, "Atak")
+    assert outcome.text == "Operacja „Atak (etap attack)” przerwana po 4 / 8 kombinacjach. Powtórz etap attack."
+
+    # Blokada zajęta dłużej niż limit: przerwanie z informacją o kombinacji kończonej w tle.
+    acquired.clear()
+    release.clear()
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    assert acquired.wait(5)
+    state[ui.OPERATION_KEY] = ui.Operation(spec, status=ui.OPERATION_RUNNING, page="Atak", done=5, total=8, metrics=True)
+    ui.settle_interrupted_operation(tmp_path, timeout_s=0.3)
+    release.set()
+    holder.join()
+    text = state[ui.OPERATION_OUTCOME_KEY].text
+    assert "w trakcie obliczania metryk, po 5 / 8 wierszach results.csv" in text
+    assert "trwa w tle" in text
+
+    # Silnik zakończony tuż przed przerwaniem zachowuje swój wynik; operacja zgłoszona (requested) nie jest rozstrzygana.
+    finished = ui.OperationOutcome(ui.OUTCOME_SUCCESS, "Etap attack zakończony.", "Atak")
+    state[ui.OPERATION_KEY] = ui.Operation(spec, status=ui.OPERATION_RUNNING, page="Atak", outcome=finished)
+    ui.settle_interrupted_operation(tmp_path, timeout_s=1.0)
+    assert state[ui.OPERATION_OUTCOME_KEY] is finished
+    requested = ui.Operation(spec)
+    state[ui.OPERATION_KEY] = requested
+    ui.settle_interrupted_operation(tmp_path, timeout_s=1.0)
+    assert state[ui.OPERATION_KEY] is requested
 
 
 def test_per_entry_plugin_ranges_support_multiple_algorithms_and_second_param(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1771,19 +1992,24 @@ def test_lab_stage_grid_plugin_and_attack_filters(monkeypatch: pytest.MonkeyPatc
 
 def _load_lab_module(name: str = "lab_g3_test") -> Any:
     """Wczytuje moduł ``gui/views/lab.py`` bez wywołania końcowego ``render()`` (testy jednostkowe reguł)."""
+    return _load_view_module("gui/views/lab.py", name)
+
+
+def _load_view_module(script: str, name: str) -> Any:
+    """Wczytuje skrypt strony GUI ``script`` bez wywołania końcowego ``render()`` (testy jednostkowe reguł)."""
     import ast
     import types
 
-    lab_source = Path("gui/views/lab.py").read_text(encoding="utf-8")
-    tree = ast.parse(lab_source, filename="gui/views/lab.py")
+    source = Path(script).read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=script)
     tree.body = [
         node
         for node in tree.body
         if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "") == "render")
     ]
-    lab_module = types.ModuleType(name)
-    exec(compile(tree, "gui/views/lab.py", "exec"), lab_module.__dict__)
-    return lab_module
+    module = types.ModuleType(name)
+    exec(compile(tree, script, "exec"), module.__dict__)
+    return module
 
 
 def _fake_plugin_info(
@@ -1795,6 +2021,7 @@ def _fake_plugin_info(
     profiles: Sequence[str] = ("Profile_A", "Profile_B"),
     is_blind: bool = True,
     stateful_methods: bool = False,
+    visible: bool = False,
 ) -> engine.PluginInfo:
     from plugins.base_plugin import BasePlugin
 
@@ -1837,6 +2064,8 @@ def _fake_plugin_info(
             }
         },
     }
+    if visible:
+        config[engine.VISIBLE_CONFIG_KEY] = True
     return engine.PluginInfo(key=key, path=f"workspace/plugins/{key}_plugin.py", config=config, plugin_class=_DummyPlugin, user=True)
 
 
@@ -2103,12 +2332,12 @@ def test_plan_warnings_density_visible_and_stateful_plugins() -> None:
     lab = _load_lab_module("lab_g3_warnings")
     lsb_info = engine.get_plugin("lsb")
     dct_info = engine.get_plugin("dct")
-    visible_info = _fake_plugin_info(
-        "cocoa_demo",
-        "COCOA",
+    visible_info = _fake_plugin_info("cocoa_demo", "COCOA", is_blind=False, visible=True)
+    described_visible_info = _fake_plugin_info(
+        "described_demo",
+        "DESC",
         summary="widoczne znakowanie adaptacyjne w 5-poziomowej DWT 9/7",
         title="A visible watermarking algorithm based on COCOA",
-        is_blind=False,
     )
     stateful_info = _fake_plugin_info(
         "lai_demo",
@@ -2120,6 +2349,7 @@ def test_plan_warnings_density_visible_and_stateful_plugins() -> None:
     registry = {"lsb": lsb_info, "dct": dct_info, "cocoa_demo": visible_info, "lai_demo": stateful_info}
 
     assert ui.is_visible_watermark_plugin(visible_info) is True
+    assert ui.is_visible_watermark_plugin(described_visible_info) is False
     assert ui.is_visible_watermark_plugin(lsb_info) is False
     assert ui.is_visible_watermark_plugin(dct_info) is False
     assert ui.is_visible_watermark_plugin(stateful_info) is False
@@ -2730,14 +2960,56 @@ def test_g5_pdf_session_comparison_colors_cli_and_hygiene(
     assert pdf_out.is_file() and pdf_out.read_bytes().startswith(b"%PDF")
 
 
+def _magic_printed_expressions(tree: ast.Module) -> list[ast.Expr]:
+    """Samodzielne wyrażenia, które „magic” Streamlit wyświetla: wszystko poza wywołaniem i docstringiem.
+
+    Napis jest docstringiem wyłącznie jako pierwsza instrukcja ciała modułu, klasy lub funkcji; ten sam
+    napis w dalszej instrukcji (np. „docstring atrybutu” pod stałą) Streamlit renderuje na stronie.
+    """
+    docstring_nodes = {
+        id(owner.body[0])
+        for owner in ast.walk(tree)
+        if isinstance(owner, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and owner.body
+    }
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr)
+        and not isinstance(node.value, ast.Call)
+        and not (
+            id(node) in docstring_nodes and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        )
+    ]
+
+
+def test_magic_expression_scan_allows_only_leading_docstrings() -> None:
+    source = textwrap.dedent(
+        '''
+        """Docstring modułu."""
+        LIMIT = 24
+        """Napis pod stałą."""
+
+
+        class Widok:
+            """Docstring klasy."""
+
+            def rysuj(self) -> None:
+                """Docstring metody."""
+                "napis w ciele"
+                ...
+        '''
+    )
+    printed = [node.lineno for node in _magic_printed_expressions(ast.parse(source))]
+    assert printed == [4, 12, 13]
+
+
 def test_gui_page_scripts_have_no_bare_expressions_printed_by_streamlit_magic() -> None:
     pages = [PROJECT_ROOT / "gui" / "app.py", *sorted((PROJECT_ROOT / "gui" / "views").glob("*.py"))]
     printed = [
         f"{path.name}:{node.lineno}"
         for path in pages
         if path.name != "__init__.py"
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Expr) and not isinstance(node.value, ast.Call | ast.Constant)
+        for node in _magic_printed_expressions(ast.parse(path.read_text(encoding="utf-8")))
     ]
     assert printed == []
 
@@ -2761,6 +3033,107 @@ def test_analysis_chart_background_switches_theme_and_palette(monkeypatch: pytes
     assert dark_theme == "streamlit" and dark_figure.layout.paper_bgcolor is None
     assert light_theme is None and light_figure.layout.paper_bgcolor == report_mgr.PDF_BACKGROUND_HEX
     assert light_figure.layout.font.color == report_mgr.DARK_TEXT_HEX
+
+
+def test_explorer_window_without_tkinter_shows_install_command_without_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    from types import ModuleType
+
+    from gui import views as ui
+
+    events: list[str] = []
+    errors: list[str] = []
+
+    def missing_tkinter() -> ModuleType:
+        events.append("import")
+        raise ModuleNotFoundError("No module named 'tkinter'")
+
+    def forbidden_process(*args: object, **_kwargs: object) -> None:
+        raise AssertionError(f"GUI uruchomiło proces: {args}")
+
+    monkeypatch.setattr(ui, "_import_tkinter", missing_tkinter)
+    monkeypatch.setattr(ui.importlib, "invalidate_caches", lambda: events.append("invalidate"))
+    monkeypatch.setattr(subprocess, "Popen", forbidden_process)
+    monkeypatch.setattr(ui.st, "error", errors.append)
+
+    with ui._explorer_window() as window:
+        assert window is None
+    assert events == ["import", "invalidate", "import"]
+    assert errors == [ui._tkinter_missing_message()]
+    assert not hasattr(ui, "subprocess")
+
+
+def test_tkinter_installed_while_server_runs_loads_after_import_cache_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import ModuleType
+
+    from gui import views as ui
+
+    installed = ModuleType("tkinter")
+    invalidations: list[int] = []
+
+    def tkinter_visible_after_invalidation() -> ModuleType:
+        if not invalidations:
+            raise ModuleNotFoundError("No module named 'tkinter'")
+        return installed
+
+    monkeypatch.setattr(ui, "_import_tkinter", tkinter_visible_after_invalidation)
+    monkeypatch.setattr(ui.importlib, "invalidate_caches", lambda: invalidations.append(1))
+
+    assert ui._load_tkinter() is installed
+    assert invalidations == [1]
+
+
+@pytest.mark.parametrize("system_python_is_server_python", [True, False])
+def test_tkinter_missing_message_on_debian_system_python_gives_apt_command(
+    monkeypatch: pytest.MonkeyPatch, system_python_is_server_python: bool
+) -> None:
+    import sys
+
+    from gui import views as ui
+
+    server_python = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    system_python = server_python if system_python_is_server_python else "python3.99"
+    expected_package = ui.TKINTER_APT_PACKAGE if system_python_is_server_python else f"{server_python}-tk"
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    monkeypatch.setattr(ui.shutil, "which", lambda command: f"/usr/bin/{command}")
+    monkeypatch.setattr(ui, "SYSTEM_PYTHON", Path("/usr/bin") / system_python)
+
+    message = ui._tkinter_missing_message()
+
+    assert f"`sudo apt install {expected_package}`" in message
+    assert "kliknij przycisk ponownie" in message and "bez restartu" in message
+
+
+@pytest.mark.parametrize(
+    ("platform", "base_prefix", "apt"),
+    [
+        ("win32", "C:/Python312", None),
+        ("linux", "/home/user/.pyenv/versions/3.12.8", "/usr/bin/apt"),
+        ("linux", "/usr", None),
+    ],
+    ids=["windows", "pyenv", "linux-bez-apt"],
+)
+def test_tkinter_missing_message_outside_debian_system_python_gives_tcl_tk_guidance(
+    monkeypatch: pytest.MonkeyPatch, platform: str, base_prefix: str, apt: str | None
+) -> None:
+    import sys
+
+    from gui import views as ui
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "base_prefix", base_prefix)
+    monkeypatch.setattr(ui.shutil, "which", lambda _command: apt)
+
+    message = ui._tkinter_missing_message()
+
+    assert "„tcl/tk and IDLE”" in message
+    assert "sudo apt install" not in message
+    assert "kliknij przycisk ponownie" in message and "bez restartu" in message
 
 
 SIGNATURE_TEXT = "WATERapp 2026"

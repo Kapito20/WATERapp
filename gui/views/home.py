@@ -111,13 +111,17 @@ def render() -> None:
 
 def _render_overview(plugin_count: int) -> None:
     with ui.tile(ui.TILE_NEUTRAL, "home-overview"):
-        st.markdown(
-            "Każdy algorytm przechodzi ten sam protokół: :blue[osadzenie] znaku w obrazie nośnym, "
-            ":blue[atak] z zamkniętej listy zniekształceń, :blue[ekstrakcja] i :blue[ocena] metrykami "
-            "niewidoczności i odporności. Wyniki każdej analizy trafiają do tabeli wyników sesji roboczej."
-        )
-        if st.button("Zaplanuj badanie", type="secondary"):
-            st.switch_page(LAB_PAGE, query_params=PLANNER_QUERY)
+        text_column, cta_column = st.columns([3, 1], vertical_alignment="center")
+        with text_column:
+            st.markdown(
+                "Każdy algorytm przechodzi ten sam protokół: **osadzenie** znaku w obrazie nośnym, "
+                "**atak** z zamkniętej listy zniekształceń, **ekstrakcja** i **ocena** metrykami "
+                "niewidoczności i odporności. Wyniki każdej analizy trafiają do tabeli wyników sesji roboczej."
+            )
+        with cta_column:
+            if st.button("Zaplanuj badanie", type="primary", width="stretch"):
+                st.switch_page(LAB_PAGE, query_params=PLANNER_QUERY)
+        st.space("small")
         for column, assumption in zip(st.columns(5), _assumptions(plugin_count)):
             with column:
                 st.caption(assumption.label)
@@ -174,9 +178,10 @@ def _render_plugin_report() -> None:
                     hide_index=True,
                     alt="Metryki informacyjne wtyczki",
                 )
-        if st.button("Zamknij raport", key="home-plugin-report-close", type="secondary", width="stretch"):
-            st.session_state.pop(PLUGIN_REPORT_KEY, None)
-            st.rerun()
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            if st.button("Zamknij raport", key="home-plugin-report-close", type="secondary"):
+                st.session_state.pop(PLUGIN_REPORT_KEY, None)
+                st.rerun()
 
 
 def _failed_check_line(check: engine.PluginCheck) -> str:
@@ -211,6 +216,15 @@ def _render_plugins(plugins: dict[str, engine.PluginInfo]) -> None:
         st.info("Nie wykryto żadnej wtyczki; szczegóły w workspace/logs/app_errors.jsonl.")
         return
     infos = list(plugins.values())
+    builtin = [info for info in infos if not info.user]
+    custom = [info for info in infos if info.user]
+    _render_plugin_grid(builtin)
+    if custom:
+        st.caption("Wtyczki użytkownika")
+        _render_plugin_grid(custom)
+
+
+def _render_plugin_grid(infos: list[engine.PluginInfo]) -> None:
     for start in range(0, len(infos), PLUGIN_GRID_COLUMNS):
         row = infos[start : start + PLUGIN_GRID_COLUMNS]
         for column, info in zip(st.columns(PLUGIN_GRID_COLUMNS), row):
@@ -231,19 +245,17 @@ def _plugin_card(info: engine.PluginInfo) -> None:
     if info.user:
         badges.append((USER_PLUGIN_BADGE, USER_PLUGIN_BADGE_COLOR, f"Wtyczka wczytana z pliku: {info.path}"))
     ui.badge_row(badges)
-    st.markdown(
-        f"Algorytm opracowany w pracy „{source['title']}” w roku {source['year']}, "
-        f"opublikowanej w {source['venue']}: {info.description}."
+    st.markdown(f"{info.description}.")
+    st.caption(
+        f"„{source['title']}” · {', '.join(source['authors'])} ({source['year']}), {source['venue']} · `{source['identifier']}`"
     )
-    st.markdown(f"Autorzy: {', '.join(source['authors'])}")
-    st.markdown(f"`{source['identifier']}`")
     if source.get("note"):
-        st.markdown(source["note"])
+        st.caption(source["note"])
     profiles = ", ".join(str(profile).removeprefix(PROFILE_PREFIX) for profile in config["supported_profiles"])
+    st.space("stretch")
     st.markdown(f"{ui.plugin_footer(info)} · Profile `{profiles}`")
     if not info.user:
         return
-    st.space("stretch")
     if st.button(
         "Usuń",
         key=ui.danger_key(f"home-remove-{info.key}"),
@@ -271,6 +283,7 @@ def _render_metrics() -> None:
             st.markdown(f"**{card.title}**")
             st.latex(card.latex)
             st.caption(f"Zakres: {card.value_range}")
+            st.space("stretch")
             st.markdown("Próg: " + ", ".join(f"`{threshold}`" for threshold in card.thresholds))
     _render_fpr_card()
 
@@ -297,7 +310,7 @@ def _render_fpr_card() -> None:
                 "`Bin(K, 1/2)` dla losowego odczytu `K` bitów (pojemność algorytmu). Algorytm nieślepy otrzymuje "
                 "jako obraz referencyjny sąsiedni nieznakowany nośnik (wymagane co najmniej 2 obrazy).\n"
                 "- Po dołączeniu benchmarku z atakami wyznaczany jest wskaźnik "
-                ":blue[TPR@FPR]: udział obrazów ze znakiem o `BER ≤ τ*`, gdzie `τ*` to najwyższy próg siatki "
+                "**TPR@FPR**: udział obrazów ze znakiem o `BER ≤ τ*`, gdzie `τ*` to najwyższy próg siatki "
                 "z empirycznym `FPR(τ*) ≤ α`."
             )
 

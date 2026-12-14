@@ -165,8 +165,8 @@ SIGNATURE_NOTES: Mapping[str, str] = {
     ),
 }
 SWEEP_SCENARIOS: frozenset[str] = frozenset({report_mgr.SCENARIO_ATTACK_PARAM, report_mgr.SCENARIO_PLUGIN_PARAM})
+# st.grid przyjmuje najwyżej 24 kolumny; większa liczba wariantów ataku trafia do kolejnych siatek.
 MARK_GRID_MAX_COLUMNS: int = 24
-"""Limit liczby kolumn ``st.grid``; większa liczba wariantów ataku daje kolejne siatki."""
 MARK_COLUMN_WIDTH: int = 148
 MARK_COLUMN_GAP: int = 8
 MARK_GRID_SIZE: int = 128
@@ -206,7 +206,7 @@ LIGHT_WHISKER_COLOR: str = "rgba(30, 41, 59, 0.78)"
 LIGHT_MARKER_COLOR: str = "#475569"
 RIBBON_ALPHA: float = 0.16
 REFERENCE_BAND_ALPHA: float = 0.11
-POINT_BORDER_COLOR: str = "#0F172A"
+POINT_BORDER_COLOR: str = "#111315"
 REFERENCE_BORDER_COLOR: str = "#F8FAFC"
 PARETO_COLOR: str = "#22D3EE"
 BER_INVERSION_BORDER_COLOR: str = "#22D3EE"
@@ -356,6 +356,8 @@ def render() -> None:
         _render_session_comparison(session, second)
 
     results = ui.session_results(session)
+    if storage_mgr.evaluation_incomplete(session):
+        st.warning(storage_mgr.EVALUATION_INCOMPLETE_MESSAGE)
     has_fpr = storage_mgr.fpr_results_path(session).is_file()
     signature_results = ui.session_signature_results(session)
     if results is None and has_fpr:
@@ -793,11 +795,11 @@ def _render_chart_configuration(
                     required=True,
                     key=ui.options_key(CHART_VIEW_KEY, views),
                     help=VIEW_HELP,
+                    width="stretch",
                     wrap=True,
                 )
                 or default_view
             )
-            st.caption(VIEW_DESCRIPTIONS[view])
         with metric_column:
             metric = (
                 st.segmented_control(
@@ -807,6 +809,7 @@ def _render_chart_configuration(
                     default=next(iter(ROBUSTNESS_METRICS)),
                     required=True,
                     key=METRIC_KEY,
+                    width="stretch",
                     help=(
                         "Oś Y kafelków degradacji obrazu po ataku i przebiegu parametru ataku; sekcja odporności "
                         "znakowania pokazuje BER i NCC obok siebie."
@@ -823,10 +826,12 @@ def _render_chart_configuration(
                     default=report_mgr.DEFAULT_UNCERTAINTY_MODE,
                     required=True,
                     key=UNCERTAINTY_KEY,
+                    width="stretch",
                     help=UNCERTAINTY_HELP,
                 )
                 or report_mgr.DEFAULT_UNCERTAINTY_MODE
             )
+        st.caption(VIEW_DESCRIPTIONS[view])
         multi_image = len(images) > 1 and not signature
         series_column, attack_column, *image_column = st.columns(3 if multi_image else 2)
         with series_column:
@@ -938,7 +943,7 @@ def _render_robustness_section(entries: Sequence[ScenarioEntry], labels: Mapping
         heading.markdown(f"**{shown[0][0].title if single else ROBUSTNESS_ALL_TITLE}**")
         for position, (scenario, table, context) in enumerate(shown):
             if position:
-                st.divider()
+                st.space("small")
             if not single:
                 st.markdown(f"**{scenario.title}**")
             _render_robustness_attack(scenario, table, labels, context)
@@ -2057,7 +2062,10 @@ def _degradation_series_figure(
 
 
 def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context: ChartContext) -> None:
-    """Kompromis PSNR vs BER z filtrem podrodzin, dokładnymi łamanymi (bez LOESS) i empiryczną frontierą Pareto."""
+    """Kompromis PSNR vs BER z filtrem podrodzin, dokładnymi łamanymi (bez LOESS) i empiryczną frontierą Pareto.
+
+    Wtyczki znaku widocznego pozostają na wykresie, ale frontierę wyznaczają wyłącznie wtyczki znaku niewidocznego.
+    """
     quality_metric, robustness_metric = scenario.metrics
     x_column = f"{quality_metric}{report_mgr.MEAN_SUFFIX}"
     y_column = f"{robustness_metric}{report_mgr.MEAN_SUFFIX}"
@@ -2189,9 +2197,10 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
 
     # Empiryczna frontiera Pareto (wyższy PSNR, niższy BER) osobno dla każdej wybranej podrodziny.
     for subfamily_key, sub_df in subfamily_table.groupby(report_mgr.SUBFAMILY_COLUMN, sort=False):
-        if len(sub_df) < 2:
+        ranked = report_mgr.invisible_plugin_rows(sub_df)
+        if len(ranked) < 2:
             continue
-        frontier = report_mgr.pareto_frontier(sub_df, x_column, y_column)
+        frontier = report_mgr.pareto_frontier(ranked, x_column, y_column)
         if frontier.empty:
             continue
         pareto_shown = True
@@ -2259,6 +2268,8 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
             notes.append(TRADEOFF_RIBBON_NOTE)
     if pareto_shown:
         notes.append("Turkusowy obrys i linia schodkowa: empiryczna frontiera Pareto (wyższy PSNR, niższy BER).")
+    if report_mgr.has_visible_plugins(subfamily_table):
+        notes.append(report_mgr.VISIBLE_PARETO_NOTE)
     st.caption(" ".join(notes))
 
 
@@ -3739,11 +3750,8 @@ def _render_fpr(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) 
             _fpr_curve_chart(curve, tables.summary)
         if not tables.tpr.empty:
             st.markdown(f"**{report_mgr.TITLE_TPR_AT_FPR} ({report_mgr.TPR_AT_FPR_AXIS_TITLE})**")
-            tpr_matrix_col, tpr_chart_col = st.columns(2)
-            with tpr_matrix_col:
-                _tpr_matrix_chart(tables.tpr, colorscale)
-            with tpr_chart_col:
-                _tpr_attack_chart(tables.tpr)
+            _tpr_matrix_chart(tables.tpr, colorscale)
+            _tpr_attack_chart(tables.tpr)
         ui.lazy_expander("Tabela scenariusza", "analysis-fpr-table", partial(_fpr_summary_tables, tables))
         ui.lazy_expander(
             f"Surowe dane pomiarowe ({storage_mgr.FPR_RESULTS_NAME})", "analysis-fpr-raw", partial(_fpr_raw_table, rows)

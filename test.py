@@ -229,6 +229,9 @@ def config_value_problems(config: dict[str, Any]) -> list[str]:
     for flag in ("is_blind", "requires_gpu"):
         if not isinstance(config.get(flag), bool):
             problems.append(f"{flag}={config.get(flag)!r}: wymagana wartość bool")
+    visible = config.get(engine.VISIBLE_CONFIG_KEY, False)
+    if not isinstance(visible, bool):
+        problems.append(f"{engine.VISIBLE_CONFIG_KEY}={visible!r}: opcjonalny klucz wymaga wartości bool")
     for text_key in ("name", "summary"):
         if not is_nonempty_text(config.get(text_key)):
             problems.append(f"{text_key}={config.get(text_key)!r}: wymagany niepusty napis")
@@ -316,7 +319,7 @@ def check_declarations(
 
     value_problems = config_value_problems(config)
     report.check(
-        "Dozwolone wartości name, summary, source, domain, supported_colorspaces, is_blind, requires_gpu",
+        "Dozwolone wartości name, summary, source, domain, supported_colorspaces, is_blind, requires_gpu, visible",
         not value_problems,
         "; ".join(value_problems),
     )

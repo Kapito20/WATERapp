@@ -19,9 +19,15 @@ Klucze ``st.session_state`` kontrolek parametrów i zakresów buduje wyłącznie
 Okna wyboru plików (``tkinter.filedialog``: Eksplorator Windows, okno Tk na Linuksie) powstają
 na ukrytym oknie ``tkinter.Tk`` z atrybutem ``-topmost`` w wątku skryptu Streamlit i są
 niszczone po wyborze; serwer działa wyłącznie na ``localhost``, więc okno otwiera się na
-komputerze użytkownika. ``tkinter`` jest importowany dopiero przy pierwszym oknie: na Ubuntu
-bez pakietu ``python3-tk`` GUI raz na proces serwera instaluje go przez ``apt-get`` (``sudo -n``
-albo okno hasła ``pkexec``), a gdy to niemożliwe, pokazuje polecenie instalacji.
+komputerze użytkownika. ``tkinter`` jest importowany dopiero przy pierwszym oknie. Gdy go brak
+(Ubuntu bez pakietu ``python3-tk``), widok pokazuje polecenie instalacji do wykonania przez
+użytkownika: GUI nie instaluje pakietów systemowych i nie podnosi uprawnień. Każde kliknięcie
+ponawia import, więc moduł doinstalowany w trakcie pracy serwera działa bez restartu GUI.
+
+Długie operacje silnika (osadzanie, atak sesji, ekstrakcja z oceną, analizy ``Lab``) przechodzą
+przez ``begin_operation`` (funkcja zwrotna przycisku akcji) i ``blocking_operation``: stan operacji
+w ``st.session_state`` ukrywa nawigację w ``gui/app.py``, a przerwanie rozpoznaje
+``settle_interrupted_operation`` na starcie następnego przebiegu.
 """
 
 import functools
@@ -31,9 +37,9 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -99,7 +105,7 @@ BROWSER_FONT_PX: int = 16
 FONT_SIZE_STANDARD: str = "Standardowa"
 FONT_SIZE_MEDIUM: str = "Powiększona"
 FONT_SIZE_LARGE: str = "Duża"
-DEFAULT_FONT_SIZE: str = FONT_SIZE_LARGE
+DEFAULT_FONT_SIZE: str = FONT_SIZE_STANDARD
 IMAGE_SIZE_KEY: str = "view-image-size"
 IMAGE_SIZE_SMALL: str = "Małe"
 IMAGE_SIZE_MEDIUM: str = "Średnie"
@@ -125,6 +131,25 @@ TILE_PAGE_SIZE: int = 10
 """Najwięcej kafelków z obrazami na stronie siatki (macierz etapów ``Lab``, łańcuchy ataków ``Atak``)."""
 PAGE_TOP_SUFFIX: str = "-top"
 PAGE_BOTTOM_SUFFIX: str = "-bottom"
+OPERATION_KEY: str = "operation"
+"""Stan długiej operacji silnika (``Operation``) w ``st.session_state``; jego obecność ukrywa nawigację w ``gui/app.py``."""
+OPERATION_OUTCOME_KEY: str = "operation-outcome"
+OPERATION_STATE_KEY: str = "operation-state"
+"""Klucz kontenera ``gui/app.py`` na czas operacji; po nim ``gui/theme.css`` blokuje kliknięcia nieaktualnych elementów."""
+OPERATION_TILE_ID: str = "operation"
+OPERATION_INTERRUPT_KEY: str = "operation-interrupt"
+OPERATION_REQUESTED: str = "requested"
+OPERATION_RUNNING: str = "running"
+OUTCOME_SUCCESS: str = "success"
+OUTCOME_ERROR: str = "error"
+OUTCOME_INTERRUPTED: str = "interrupted"
+OPERATION_RELEASE_TIMEOUT_S: float = 120.0
+"""Najdłuższe oczekiwanie przerwania na koniec bieżącej kombinacji starego wątku (zwolnienie ``workspace_lock``)."""
+OPERATION_RELEASE_POLL_S: float = 0.2
+OPERATION_INTERRUPT_NOTE: str = (
+    "Operacja zatrzyma się po bieżącej kombinacji: wykonane kombinacje pozostaną w sesji, "
+    "a przerwany etap trzeba będzie powtórzyć."
+)
 # st.error interpretuje Markdown: w ścieżce Windows "\_" staje się "_", a "_…_" kursywą.
 MARKDOWN_SPECIAL_CHARACTERS: re.Pattern[str] = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$:])")
 
@@ -143,8 +168,7 @@ EXPLORER_IMAGE_FILETYPES: tuple[tuple[str, str], ...] = (
 TKINTER_APT_PACKAGE: str = "python3-tk"
 """Pakiet Debian/Ubuntu z ``tkinter`` dla domyślnego ``python3`` systemu (inny Python z ``/usr``: ``python3.X-tk``)."""
 SYSTEM_PYTHON: Path = Path("/usr/bin/python3")
-GRAPHICAL_SESSION_VARIABLES: tuple[str, ...] = ("DISPLAY", "WAYLAND_DISPLAY")
-TKINTER_INSTALL_TIMEOUT_S: int = 600
+APT_COMMAND: str = "apt"
 PDF_FILETYPES: tuple[tuple[str, str], ...] = (("Raport PDF", "*.pdf"),)
 EXPLORER_PLUGIN_FILETYPES: tuple[tuple[str, str], ...] = (("Wtyczka Python", "*.py"),)
 
@@ -244,10 +268,6 @@ RANGE_ENABLED: str = "enabled"
 RANGE_TARGET: str = "target"
 KEY_SEPARATOR: str = "-"
 PROFILE_PREFIX: str = "Profile_"
-VISIBLE_WATERMARK_PATTERN: re.Pattern[str] = re.compile(
-    r"\b(?:widoczn\w*\s+znakowani\w*|znakowani\w*\s+widoczn\w*|visible\s+watermark\w*)",
-    re.IGNORECASE,
-)
 STATEFUL_PLUGIN_PATTERN: re.Pattern[str] = re.compile(
     r"\b(?:klucz\w*\s+u_w|u_w\s*,\s*v_w|extraction\s+keys?|stanow\w*\s+ekstrakcj\w*)",
     re.IGNORECASE,
@@ -713,7 +733,8 @@ def panel(label: str, key: str, expanded: bool) -> DeltaGenerator:
     jeszcze w ``st.session_state``). Do ``st.expander`` trafia stałe ``expanded=False``, aby zmiana
     warunku początkowego (np. jednorazowe ``?plan=1``) nie zmieniała tożsamości widżetu i nie
     zwijała otwartego panelu przy interakcjach wewnątrz. Przycisk akcji zwija panel funkcją zwrotną
-    ``collapse_panel``, więc wyniki zajmują całą szerokość.
+    ``collapse_panel`` (operacja krótka) albo ``begin_operation`` (długa operacja silnika), więc wyniki
+    zajmują całą szerokość.
     """
     if key not in st.session_state:
         st.session_state[key] = expanded
@@ -772,7 +793,7 @@ def _store_page(widget_key: str, key: str) -> None:
 
 def source_control(key: str) -> str:
     """Wybór źródła: „Bieżąca sesja” (domyślnie) albo „Plik własny” – funkcja bez zmiany sesji."""
-    return st.segmented_control("Źródło", SOURCES, default=SOURCE_SESSION, required=True, key=key)
+    return st.segmented_control("Źródło", SOURCES, default=SOURCE_SESSION, required=True, key=key, width="stretch")
 
 
 def badge_row(badges: Sequence[Badge]) -> None:
@@ -967,16 +988,17 @@ def image_max_width_rem() -> float:
     return IMAGE_MAX_WIDTHS_REM.get(size, IMAGE_MAX_WIDTHS_REM[DEFAULT_IMAGE_SIZE])
 
 
-def apply_style_settings() -> None:
-    """Rozmiar bazowy czcionki aplikacji i limit szerokości obrazów z okna „Styl”.
+def style_settings_css() -> str:
+    """Reguła CSS korzenia dokumentu z rozmiarem czcionki i limitem szerokości obrazów z okna „Styl”.
 
     ``theme.baseFontSize`` działa wyłącznie z ``config.toml``, a rozmiary tekstu i odstępów Streamlit są w ``rem``,
     więc zmiana ``font-size`` korzenia dokumentu skaluje całą aplikację w trakcie działania. Limit obrazów w ``rem``
     (zmienna ``--image-max-width`` z ``gui/theme.css``) rośnie razem z czcionką, także przy powiększeniu Ctrl ±.
     """
-    st.html(
-        f"<style>html:root {{ font-size: {font_scale().root_px}px !important; "
-        f"--image-max-width: {image_max_width_rem():g}rem; }}</style>"
+    return (
+        f"html:root {{ font-size: {font_scale().root_px}px !important; "
+        f"--image-max-width: {image_max_width_rem():g}rem; "
+        "font-variant-numeric: tabular-nums; }}"
     )
 
 
@@ -1034,8 +1056,9 @@ def _render_chart_settings() -> None:
         width="stretch",
         alt=f"Pasek gradientu skali barw {resolved} od 0 do {metrics.RANDOM_GUESS_BER} BER",
     )
-    
-
+    st.caption(
+        f"`0 … {metrics.RANDOM_GUESS_BER} (BER)` · Skala dotyczy macierzy BER i `TPR@0.1%FPR` w Analizie oraz raporcie PDF."
+    )
 
 def export_pdf_report(session: Path, initial_name: str, compare_session: Path | None = None) -> None:
     """Okno „Zapisz jako”, a po wyborze pliku zapis bajtów ``report_mgr.export_pdf`` sesji (jak CLI ``report --pdf``).
@@ -1285,6 +1308,13 @@ def role_caption(role: str, path: Path | str) -> None:
     st.caption(role, help=display_path(path))
 
 
+def preview_image(image: np.ndarray | Path | str, alt: str, key: str) -> None:
+    """Podgląd obrazu ograniczony do ``--image-max-width`` i wyśrodkowany w kolumnie konfiguracji."""
+    slug = TILE_KEY_INVALID_CHARACTERS.sub("-", key.lower()).strip("-") or "image"
+    with st.container(key=f"preview-media-{slug}"):
+        st.image(str(image) if isinstance(image, Path) else image, width="stretch", alt=alt)
+
+
 def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Path | None:
     """Krok „Obraz własny” funkcji na pliku własnym (Atak, Ekstrakcja).
 
@@ -1304,7 +1334,7 @@ def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Pa
         st.caption(hint)
         return None
     with input_errors():
-        st.image(source_image(source), width="stretch", alt=f"{ROLE_OWN_IMAGE}: {source.name}")
+        preview_image(source_image(source), f"{ROLE_OWN_IMAGE}: {source.name}", f"own-{image_key}")
         role_caption(ROLE_OWN_IMAGE, source)
         details([f"{ROLE_OWN_IMAGE} → `{display_path(source)}`"])
     return source
@@ -1313,7 +1343,7 @@ def own_image_step(title: str, import_key: str, image_key: str, hint: str) -> Pa
 def cover_preview(path: Path) -> None:
     """Podgląd pojedynczego nośnika (Osadzanie, Lab): obraz po regule 512x512, podpis roli i opis reguły w „Szczegółach”."""
     with input_errors():
-        st.image(source_image(path), width="stretch", alt=f"{ROLE_ORIGINAL}: {path.name}")
+        preview_image(source_image(path), f"{ROLE_ORIGINAL}: {path.name}", f"cover-{path.stem}")
         role_caption(ROLE_ORIGINAL, path)
         details(
             [
@@ -1570,11 +1600,8 @@ def supported_profile_names(info: engine.PluginInfo) -> tuple[str, ...]:
 
 
 def is_visible_watermark_plugin(info: engine.PluginInfo) -> bool:
-    """Czy wtyczka należy do klasy znakowania widocznego (np. COCOA, poza zakresem kalibracji ~40 dB)."""
-    if info.config.get("is_visible") is True or str(info.config.get("visibility", "")).lower() == "visible":
-        return True
-    title = str(info.config.get("source", {}).get("title", ""))
-    return bool(VISIBLE_WATERMARK_PATTERN.search(info.description) or VISIBLE_WATERMARK_PATTERN.search(title))
+    """Czy wtyczka deklaruje znakowanie widoczne flagą ``PLUGIN_CONFIG["visible"]`` (np. COCOA, poza kalibracją ~40 dB)."""
+    return info.is_visible
 
 
 def is_stateful_plugin(info: engine.PluginInfo) -> bool:
@@ -1616,7 +1643,13 @@ def payload_mode_control(key: str, default_mode: str = engine.PAYLOAD_LOGO) -> s
     """Wybór trybu ładunku ``logo`` / ``random`` / „Podpis tekstowy (SHA3)” z opisem w dymku."""
     _seed(key, default_mode)
     return st.segmented_control(
-        "Tryb ładunku", PAYLOAD_MODES, format_func=PAYLOAD_MODE_LABELS.get, required=True, help=PAYLOAD_MODE_HELP, key=key
+        "Tryb ładunku",
+        PAYLOAD_MODES,
+        format_func=PAYLOAD_MODE_LABELS.get,
+        required=True,
+        help=PAYLOAD_MODE_HELP,
+        key=key,
+        width="stretch",
     )
 
 
@@ -1871,7 +1904,12 @@ def image_source_step(view: str, kinds: Sequence[str]) -> Path | None:
     if len(kinds) > 1:
         _seed(CONFIG_SOURCE_KIND_KEY, kinds[0])
         kind = st.segmented_control(
-            "Źródło obrazów", kinds, required=True, help=SOURCE_KIND_HELP, key=CONFIG_SOURCE_KIND_KEY
+            "Źródło obrazów",
+            kinds,
+            required=True,
+            help=SOURCE_KIND_HELP,
+            key=CONFIG_SOURCE_KIND_KEY,
+            width="stretch",
         )
     if kind == SOURCE_KIND_FOLDER:
         imported_folder = folder_import_control(f"{view}-folder-import")
@@ -2845,19 +2883,16 @@ def plugin_queue_editor(plugins: Mapping[str, engine.PluginInfo], key_prefix: st
         st.session_state.pop(choice_key, None)
     if plugins:
         _seed(choice_key, next(iter(plugins)))
-    choice_column, add_column = st.columns([2, 1], vertical_alignment="bottom")
-    with choice_column:
-        choice = st.selectbox("Algorytm", list(plugins), format_func=plugin_label, key=choice_key)
-    with add_column:
-        st.button(
-            "Dodaj do analizy",
-            key=f"{key_prefix}-queue-add",
-            type="secondary",
-            width="stretch",
-            disabled=choice is None,
-            on_click=_add_queue_entry,
-            args=(key_prefix,),
-        )
+    choice = st.selectbox("Algorytm", list(plugins), format_func=plugin_label, key=choice_key)
+    st.button(
+        "Dodaj do analizy",
+        key=f"{key_prefix}-queue-add",
+        type="secondary",
+        width="stretch",
+        disabled=choice is None,
+        on_click=_add_queue_entry,
+        args=(key_prefix,),
+    )
     entries = [entry for entry in queue_entries(key_prefix) if entry.plugin in plugins]
     if not entries:
         st.caption("Brak algorytmów w analizie: wybierz algorytm i kliknij „Dodaj do analizy”.")
@@ -2893,22 +2928,19 @@ def plugin_queue_tiles(
             with column, tile(TILE_INPUT, f"{key_prefix}-entry-{entry.entry_id}", fill_row=True):
                 range_params = plugin_range_params(info) if allow_ranges else ()
                 enabled = False
-                if range_params:
-                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-                        st.markdown(f"**#{number} · {plugin_title(info)}**")
-                        enabled_key = _entry_range_enabled_key(entry.entry_id)
-                        _seed(enabled_key, False)
-                        enabled = st.checkbox(
-                            "Zakres parametru",
-                            key=enabled_key,
-                            help=(
-                                "Jeden parametr tego wpisu zastąpiony zakresem start..stop..step; silnik tworzy gałąź "
-                                "na każdą wartość. Możesz włączyć zakresy niezależnie na kilku kafelkach."
-                            ),
-                        )
-                else:
-                    st.markdown(f"**#{number} · {plugin_title(info)}**")
+                st.markdown(f"**#{number} · {plugin_title(info)}**")
                 st.caption(plugin_footer(info))
+                if range_params:
+                    enabled_key = _entry_range_enabled_key(entry.entry_id)
+                    _seed(enabled_key, False)
+                    enabled = st.checkbox(
+                        "Zakres parametru",
+                        key=enabled_key,
+                        help=(
+                            "Jeden parametr tego wpisu zastąpiony zakresem start..stop..step; silnik tworzy gałąź "
+                            "na każdą wartość. Możesz włączyć zakresy niezależnie na kilku kafelkach."
+                        ),
+                    )
                 ranged: dict[str, str] = {}
                 if enabled:
                     ranged, active = _entry_range_fields(
@@ -3162,8 +3194,13 @@ def input_errors() -> Iterator[None]:
     try:
         yield
     except USER_INPUT_ERRORS as error:
-        message = error.args[0] if isinstance(error, KeyError) and error.args else error
-        st.error(f"{type(error).__name__}: {plain_text(str(message))}")
+        st.error(input_error_text(error))
+
+
+def input_error_text(error: Exception) -> str:
+    """Komunikat błędu danych wejściowych: typ wyjątku i treść wyświetlana dosłownie (``plain_text``)."""
+    message = error.args[0] if isinstance(error, KeyError) and error.args else error
+    return f"{type(error).__name__}: {plain_text(str(message))}"
 
 
 def action_ready(missing: Sequence[str]) -> bool:
@@ -3228,8 +3265,7 @@ def progress_bar() -> Iterator[engine.ProgressCallback]:
     bar = st.progress(0.0, text="Przygotowanie etapu")
 
     def on_progress(done: int, total: int) -> None:
-        fraction = min(done / total, 1.0) if total else 1.0
-        bar.progress(fraction, text=f"Wykonano {done} / {total}")
+        bar.progress(_progress_fraction(done, total), text=f"Wykonano {done} / {total}")
 
     try:
         yield on_progress
@@ -3237,21 +3273,148 @@ def progress_bar() -> Iterator[engine.ProgressCallback]:
         bar.empty()
 
 
+def _progress_fraction(done: int, total: int) -> float:
+    return min(done / total, 1.0) if total else 1.0
+
+
+@dataclass(frozen=True)
+class OperationSpec:
+    """Długa operacja silnika z blokadą nawigacji: tytuł i zdanie, który etap powtórzyć po przerwaniu."""
+
+    title: str
+    retry: str
+
+
+@dataclass(frozen=True)
+class OperationOutcome:
+    """Wynik operacji pokazywany jednorazowo: ``success``, ``error`` albo ``interrupted``, tekst, zakładka i błędy kombinacji."""
+
+    kind: str
+    text: str
+    page: str | None = None
+    errors: tuple[str, ...] = ()
+
+
+@dataclass
+class Operation:
+    """Stan operacji w ``st.session_state``: ``requested`` po kliknięciu przycisku akcji, ``running`` od startu silnika.
+
+    ``page`` – tytuł zakładki, w której kliknięto przycisk (wpisuje ``operation_notice``); ``done`` / ``total`` – ostatni
+    postęp silnika, ``metrics`` – postęp obliczania metryk (``evaluate``) zamiast kombinacji; ``outcome`` – wynik
+    silnika zakończonego tuż przed przerwaniem przebiegu, zanim przebieg zdążył go zatwierdzić.
+    """
+
+    spec: OperationSpec
+    status: str = OPERATION_REQUESTED
+    page: str | None = None
+    done: int = 0
+    total: int = 0
+    metrics: bool = False
+    outcome: OperationOutcome | None = None
+
+
+@dataclass
+class OperationProgress:
+    """Funkcje zwrotne postępu dla silnika i komunikat sukcesu, który widok zgłasza przez ``succeed``."""
+
+    on_progress: engine.ProgressCallback
+    on_evaluate_progress: engine.ProgressCallback
+    text: str = ""
+    errors: tuple[str, ...] = ()
+
+    def succeed(self, text: str, errors: Sequence[str] = ()) -> None:
+        """Komunikat ``st.success`` i błędy kombinacji (``StageReport.errors``) pokazywane po zakończeniu operacji."""
+        self.text = text
+        self.errors = tuple(errors)
+
+
+def begin_operation(panel_key: str, spec: OperationSpec) -> None:
+    """Funkcja zwrotna przycisku akcji długiej operacji silnika: zwija panel ``panel_key`` i zgłasza operację.
+
+    Status ``requested`` ukrywa nawigację już w przebiegu kliknięcia (``gui/app.py``). Przycisk akcji pozostaje
+    aktywny: przycisk wyłączony w przebiegu kliknięcia traci kliknięcie (Streamlit 1.67).
+    """
+    collapse_panel(panel_key)
+    st.session_state.pop(OPERATION_OUTCOME_KEY, None)
+    st.session_state[OPERATION_KEY] = Operation(spec)
+
+
+def active_operation() -> Operation | None:
+    """Operacja zgłoszona (``requested``) albo w toku (``running``); ``None`` – nawigacja dostępna."""
+    return st.session_state.get(OPERATION_KEY)
+
+
+def operation_notice(operation: Operation, page: str) -> None:
+    """Kontener stanu operacji (``OPERATION_STATE_KEY``) rysowany w ``gui/app.py`` zamiast okien „Styl” i „Pomoc”.
+
+    Zgłoszenie bez zakładki dostaje ``page``. Klucz kontenera włącza regułę ``gui/theme.css`` blokującą kliknięcia
+    nieaktualnych elementów poprzedniego przebiegu: kliknięcie byłoby nowym przebiegiem, który przerwałby operację.
+    """
+    if operation.page is None:
+        operation.page = page
+    with st.container(key=OPERATION_STATE_KEY):
+        st.caption(
+            f"Operacja w toku: {operation.spec.title}. Zakładki oraz okna „Styl” i „Pomoc” wrócą po jej zakończeniu."
+        )
+
+
 @contextmanager
-def pipeline_progress() -> Iterator[tuple[engine.ProgressCallback, engine.ProgressCallback]]:
-    """Pasek postępu operacji oraz status z postępem obliczania metryk (``evaluate``), usuwane po zakończeniu."""
-    bar = st.progress(0.0, text="Przygotowanie etapu")
-    metrics_slot = st.empty()
+def blocking_operation(spec: OperationSpec) -> Iterator[OperationProgress]:
+    """Operacja silnika z blokadą nawigacji: kafelek z paskiem postępu (i statusem metryk) oraz oknem „Przerwij”.
+
+    Funkcje zwrotne zapisują ``done`` / ``total`` w stanie przed aktualizacją paska. Przerwanie (nowy przebieg, np.
+    „Przerwij operację”) zgłasza ``StopException`` przy tej aktualizacji, czyli po bieżącej kombinacji, i nie zmienia
+    stanu: rozpoznaje je ``settle_interrupted_operation`` następnego przebiegu. Wyjście normalne i błąd danych
+    wejściowych zapisują wynik (``operation_outcome``), usuwają stan i wywołują ``st.rerun()``, więc nawigacja wraca;
+    inny wyjątek usuwa stan i przechodzi dalej.
+    """
+    operation = active_operation()
+    if operation is None or operation.spec != spec:
+        operation = Operation(spec)
+        st.session_state[OPERATION_KEY] = operation
+    operation.status = OPERATION_RUNNING
+    slot = st.empty()
+    with slot.container():
+        progress = _operation_progress(operation)
+    try:
+        yield progress
+    except USER_INPUT_ERRORS as error:
+        operation.outcome = OperationOutcome(OUTCOME_ERROR, input_error_text(error), operation.page)
+    except Exception:
+        st.session_state.pop(OPERATION_KEY, None)
+        raise
+    else:
+        text = progress.text or f"Operacja „{spec.title}” zakończona."
+        operation.outcome = OperationOutcome(OUTCOME_SUCCESS, text, operation.page, progress.errors)
+    # Każde wywołanie st.* sprawdza żądanie przerwania: przerwanie w tym miejscu nie zmienia stanu, a wynik silnika
+    # zapisany wyżej w operation.outcome przejmuje settle_interrupted_operation.
+    slot.empty()
+    st.session_state[OPERATION_OUTCOME_KEY] = operation.outcome
+    st.session_state.pop(OPERATION_KEY, None)
+    st.rerun()
+
+
+def _operation_progress(operation: Operation) -> OperationProgress:
+    """Kafelek operacji: tytuł z oknem „Przerwij”, pasek postępu i status metryk tworzony przy pierwszym wierszu."""
+    with tile(TILE_NEUTRAL, OPERATION_TILE_ID):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f"**{operation.spec.title}**")
+            with st.popover("Przerwij"):
+                st.markdown(OPERATION_INTERRUPT_NOTE)
+                st.button("Przerwij operację", key=danger_key(OPERATION_INTERRUPT_KEY), type="primary", width="stretch")
+        bar = st.progress(0.0, text="Przygotowanie etapu")
+        metrics_slot = st.empty()
     metrics_status: Any = None
     metrics_bar: DeltaGenerator | None = None
 
     def on_progress(done: int, total: int) -> None:
-        fraction = min(done / total, 1.0) if total else 1.0
-        bar.progress(fraction, text=f"Wykonano {done} / {total}")
+        operation.done, operation.total, operation.metrics = done, total, False
+        bar.progress(_progress_fraction(done, total), text=f"Wykonano {done} / {total}")
 
     def on_evaluate_progress(done: int, total: int) -> None:
         nonlocal metrics_status, metrics_bar
-        fraction = min(done / total, 1.0) if total else 1.0
+        operation.done, operation.total, operation.metrics = done, total, True
+        fraction = _progress_fraction(done, total)
         text = f"Obliczanie metryk (PSNR, SSIM, BER, NCC): {done} / {total}"
         if metrics_status is None:
             metrics_status = metrics_slot.status("Obliczanie metryk (PSNR, SSIM, BER, NCC)…", expanded=True)
@@ -3261,11 +3424,96 @@ def pipeline_progress() -> Iterator[tuple[engine.ProgressCallback, engine.Progre
         if total == 0 or done >= total:
             metrics_status.update(label=f"Obliczono metryki ({done} / {total})", state="complete", expanded=False)
 
-    try:
-        yield on_progress, on_evaluate_progress
-    finally:
-        bar.empty()
-        metrics_slot.empty()
+    return OperationProgress(on_progress, on_evaluate_progress)
+
+
+def settle_interrupted_operation(
+    workspace: Path = storage_mgr.WORKSPACE_DIR, timeout_s: float = OPERATION_RELEASE_TIMEOUT_S
+) -> None:
+    """Start przebiegu, który zastał operację ``running``: poprzedni przebieg przerwano, wynik ``interrupted``.
+
+    Przy ``runner.fastReruns`` stary wątek skryptu kończy bieżącą kombinację równolegle z tym przebiegiem, więc wynik
+    powstaje po zwolnieniu ``storage_mgr.workspace_lock`` (sondowanie pod ``st.spinner``, najwyżej ``timeout_s``
+    sekund) i jego ``done`` / ``total`` obejmuje tę kombinację. Silnik zakończony tuż przed przerwaniem zachowuje
+    swój wynik (``Operation.outcome``).
+    """
+    operation = active_operation()
+    if operation is None or operation.status != OPERATION_RUNNING:
+        return
+    with st.spinner("Przerywanie operacji: oczekiwanie na zakończenie bieżącej kombinacji…", show_time=True):
+        released = _await_workspace_release(workspace, timeout_s)
+    st.session_state[OPERATION_OUTCOME_KEY] = operation.outcome or OperationOutcome(
+        OUTCOME_INTERRUPTED, interrupted_operation_text(operation, released, timeout_s), operation.page
+    )
+    st.session_state.pop(OPERATION_KEY, None)
+
+
+def _await_workspace_release(workspace: Path, timeout_s: float) -> bool:
+    """Sondowanie ``storage_mgr.workspace_lock`` do zwolnienia przez inny wątek; ``False`` po ``timeout_s`` sekundach."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            with storage_mgr.workspace_lock(workspace):
+                return True
+        except storage_mgr.WorkspaceBusyError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(OPERATION_RELEASE_POLL_S)
+
+
+def interrupted_operation_text(
+    operation: Operation, released: bool, timeout_s: float = OPERATION_RELEASE_TIMEOUT_S
+) -> str:
+    """Komunikat przerwania: postęp ``done`` / ``total``, etap do powtórzenia i skutek blokady zajętej po ``timeout_s``."""
+    if operation.total == 0:
+        progress = "przed zakończeniem pierwszej kombinacji"
+    elif operation.metrics:
+        progress = (
+            f"w trakcie obliczania metryk, po {operation.done} / {operation.total} wierszach {storage_mgr.RESULTS_NAME}"
+        )
+    else:
+        progress = f"po {operation.done} / {operation.total} kombinacjach"
+    text = f"Operacja „{operation.spec.title}” przerwana {progress}. {operation.spec.retry}"
+    if released:
+        return text
+    return (
+        f"{text} Bieżąca kombinacja trwa w tle dłużej niż {timeout_s:.0f} s; do jej zakończenia nowa operacja "
+        "zgłosi zajętą sesję."
+    )
+
+
+def operation_outcome() -> None:
+    """Jednorazowy komunikat wyniku operacji w widoku (w miejscu dawnego ``st.success``) z błędami kombinacji."""
+    outcome: OperationOutcome | None = st.session_state.pop(OPERATION_OUTCOME_KEY, None)
+    if outcome is None:
+        return
+    if outcome.kind == OUTCOME_SUCCESS:
+        st.success(outcome.text)
+    elif outcome.kind == OUTCOME_ERROR:
+        st.error(outcome.text)
+    else:
+        st.warning(outcome.text)
+    stage_errors(outcome.errors)
+
+
+def foreign_operation_outcome(page: str) -> None:
+    """Wynik operacji innej zakładki nad treścią strony ``page`` (np. przycisk „Wstecz” przeglądarki w trakcie operacji)."""
+    outcome: OperationOutcome | None = st.session_state.get(OPERATION_OUTCOME_KEY)
+    if outcome is not None and outcome.page not in (None, page):
+        operation_outcome()
+
+
+def close_operation_run() -> None:
+    """Koniec przebiegu strony w ``gui/app.py``: nieodebrany wynik przepada, a operacja nieuruchomiona – też.
+
+    Status nadal ``requested`` oznacza kliknięcie, po którym widok nie wywołał silnika (np. niepełny wybór):
+    stan jest usuwany, a ``st.rerun()`` przywraca nawigację.
+    """
+    st.session_state.pop(OPERATION_OUTCOME_KEY, None)
+    operation = active_operation()
+    if operation is not None and operation.status == OPERATION_REQUESTED:
+        st.session_state.pop(OPERATION_KEY, None)
+        st.rerun()
 
 
 def stage_errors(errors: Sequence[str]) -> None:
@@ -3379,13 +3627,13 @@ def _explorer_window() -> Iterator[_ExplorerWindow | None]:
 
 
 def _load_tkinter() -> ModuleType | None:
-    """Moduł ``tkinter`` z załadowanym ``tkinter.filedialog``; ``None``, gdy brak go także po próbie instalacji."""
+    """Moduł ``tkinter`` z załadowanym ``tkinter.filedialog``; ``None``, gdy brak go w interpreterze serwera."""
     try:
         return _import_tkinter()
     except ImportError:
-        _install_tkinter()
-    # Moduł doinstalowany po starcie serwera (automatycznie albo ręcznie) jest widoczny bez restartu GUI.
-    importlib.invalidate_caches()
+        # Wyszukiwarki importu buforują listy plików katalogów sys.path: bez unieważnienia moduł
+        # doinstalowany ręcznie po starcie serwera byłby widoczny dopiero po restarcie GUI.
+        importlib.invalidate_caches()
     try:
         return _import_tkinter()
     except ImportError:
@@ -3397,54 +3645,35 @@ def _import_tkinter() -> ModuleType:
     return importlib.import_module("tkinter")
 
 
+def _apt_system_python() -> bool:
+    """Serwer działa na systemowym Pythonie (``/usr``) Linuksa z menedżerem pakietów ``apt`` (Debian, Ubuntu)."""
+    return (
+        sys.platform.startswith("linux")
+        and Path(sys.base_prefix) == Path("/usr")
+        and shutil.which(APT_COMMAND) is not None
+    )
+
+
 def _tkinter_apt_package() -> str | None:
-    """Pakiet apt z ``tkinter`` dla interpretera serwera; ``None`` poza Linuksem i dla Pythona spoza ``/usr`` (pyenv, conda)."""
-    if not sys.platform.startswith("linux") or Path(sys.base_prefix) != Path("/usr"):
+    """Pakiet apt z ``tkinter`` dla interpretera serwera; ``None`` poza systemowym Pythonem Debiana i Ubuntu (pyenv, conda)."""
+    if not _apt_system_python():
         return None
     version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     return TKINTER_APT_PACKAGE if SYSTEM_PYTHON.resolve().name == version else f"{version}-tk"
 
 
-@functools.cache
-def _install_tkinter() -> None:
-    """Jedna próba na proces serwera: ``apt-get install`` pakietu z ``tkinter`` jako root, ``sudo -n`` albo ``pkexec``.
-
-    ``pkexec`` pokazuje okno hasła środowiska graficznego, więc działa tylko w sesji graficznej;
-    bez uprawnień instalacja jest pomijana, a widok podaje polecenie (``_tkinter_missing_message``).
-    """
-    package = _tkinter_apt_package()
-    apt_get = shutil.which("apt-get")
-    if package is None or apt_get is None:
-        return
-    command = [apt_get, "install", "-y", package]
-    sudo = shutil.which("sudo")
-    pkexec = shutil.which("pkexec")
-    if os.geteuid() == 0:
-        elevated = command
-    elif sudo is not None and subprocess.run([sudo, "-n", "true"], capture_output=True, check=False).returncode == 0:
-        elevated = [sudo, "-n", *command]
-    elif pkexec is not None and any(os.environ.get(name) for name in GRAPHICAL_SESSION_VARIABLES):
-        elevated = [pkexec, *command]
-    else:
-        return
-    with st.spinner(f"Instalacja modułu tkinter (pakiet {package}) dla okien wyboru plików…"):
-        try:
-            subprocess.run(elevated, capture_output=True, check=False, timeout=TKINTER_INSTALL_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            return
-
-
 def _tkinter_missing_message() -> str:
+    """Komunikat o braku ``tkinter`` z instalacją do wykonania przez użytkownika (GUI nie instaluje pakietów)."""
     package = _tkinter_apt_package()
-    if package is None:
-        return (
-            f"Okna wyboru plików wymagają modułu `tkinter`, którego brak w interpreterze "
-            f"{plain_text(sys.executable)}. Zainstaluj Pythona z komponentem Tcl/Tk "
-            "(Windows: instalator python.org, opcja „tcl/tk and IDLE”) i uruchom GUI ponownie."
-        )
+    installation = (
+        f"Dodaj komponent Tcl/Tk do instalacji Pythona {plain_text(sys.base_prefix)} "
+        "(Windows: instalator python.org, opcja „tcl/tk and IDLE”)"
+        if package is None
+        else f"Zainstaluj go poleceniem `sudo apt install {package}`"
+    )
     return (
-        "Okna wyboru plików wymagają modułu `tkinter`, którego nie udało się zainstalować automatycznie. "
-        f"Zainstaluj go poleceniem `sudo apt install {package}` i kliknij przycisk ponownie (bez restartu GUI)."
+        f"Okna wyboru plików wymagają modułu `tkinter`, którego brak w interpreterze {plain_text(sys.executable)}. "
+        f"{installation} i kliknij przycisk ponownie: GUI ponawia import bez restartu."
     )
 
 
@@ -3597,7 +3826,6 @@ def _render_image_cell(cell: ImageCell) -> None:
         difference_scale(cell.scale_max)
 
 
-@functools.cache
 @functools.cache
 def colorscale_palette(colorscale: str) -> np.ndarray:
     """Tablica 256 barw RGB ``uint8`` percepcyjnej skali ``colorscale`` (Plotly)."""

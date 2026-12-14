@@ -33,10 +33,15 @@ Ograniczenia i pojemność:
 - Wagi własne: 16 kafli 128x128 × 64 bity; kafle bez bitów ładunku pozostają nietknięte.
 - Kafle kodowane są niezależnie: atak lokalny niszczy bity obejmowanych kafli, a ataki
   geometryczne (``rotation``) przesuwają siatkę kafli względem dekodera.
-- Wagi z ``checkpoints/<checkpoint>`` ładowane raz w ``__init__()``; brak pliku →
-  ``FileNotFoundError``, parametry checkpointu niezgodne z architekturą → ``ValueError``.
-  ``hidden_replicate.pth`` (licencja CC-BY-NC 4.0) pochodzi z
-  https://dl.fbaipublicfiles.com/ssl_watermarking/hidden_replicate.pth.
+- Wagi z ``checkpoints/<checkpoint>`` wczytywane raz w ``__init__()``: zawartość pliku jest
+  porównywana z pełną sumą SHA-256 z ``CHECKPOINT_SHA256`` przed ``torch.load`` (który deserializuje
+  te same bajty z pamięci). Brak pliku → ``FileNotFoundError``; inna suma lub parametry checkpointu
+  niezgodne z architekturą → ``ValueError``. ``hidden_replicate.pth`` (licencja CC-BY-NC 4.0)
+  pochodzi z ``META_CHECKPOINT_URL``.
+- ``torch`` importowany wyłącznie w funkcjach i metodach: klasy sieci (``Encoder``, ``Decoder``,
+  ``MetaConvBlock``, ``MetaEncoder``, ``MetaDecoder``) tworzą buforowane fabryki przy pierwszym
+  odwołaniu do atrybutu modułu (``__getattr__``, PEP 562), więc import wtyczki i wykrywanie
+  rejestru wtyczek nie ładują ``torch``.
 - Hiperparametry domyślne: checkpoint="hidden_replicate.pth", device="cpu", strength=1.0
   (PSNR ok. 40 dB).
 
@@ -54,16 +59,23 @@ Odstępstwa od artykułu:
 - Obliczenia w ``float32`` (precyzja wag sieci) zamiast ``float64`` wtyczek klasycznych.
 """
 
+from __future__ import annotations
+
 import argparse
+import functools
+import hashlib
+import io
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
-import torch
-import torch.nn.functional as F
-from torch import nn
 
 from plugins.base_plugin import BasePlugin
+
+if TYPE_CHECKING:
+    import torch
+    from torch import nn
 
 COVER_SIZE: int = 512
 COLOR_CHANNELS: int = 3
@@ -71,9 +83,18 @@ CAPACITY_BITS: int = 1024
 CONV_CHANNELS: int = 64
 MIN_STRENGTH: float = 0.1
 MAX_STRENGTH: float = 3.0
-CHECKPOINT_CHOICES: tuple[str, ...] = ("hidden_replicate.pth", "hidden64.pt")
-DEVICE_CHOICES: tuple[str, ...] = ("cpu", "cuda")
+META_CHECKPOINT: str = "hidden_replicate.pth"
+CHECKPOINT_CHOICES: tuple[str, ...] = (META_CHECKPOINT, "hidden64.pt")
+CUDA_DEVICE: str = "cuda"
+DEVICE_CHOICES: tuple[str, ...] = ("cpu", CUDA_DEVICE)
 PIXEL_MAX: float = 255.0
+CHECKPOINTS_DIR: Path = Path(__file__).parent / "checkpoints"
+META_CHECKPOINT_URL: str = "https://dl.fbaipublicfiles.com/ssl_watermarking/hidden_replicate.pth"
+CHECKPOINT_SHA256: dict[str, str] = {
+    META_CHECKPOINT: "5a83d4d5c85f6d58abef7d1083d559dae1eb9171bf63ca0e0c13016fd4741443",
+}
+"""Pełne sumy SHA-256 plików wag o stałej zawartości; ``hidden64.pt`` nie ma stałej sumy, bo
+``training/train_hidden.py`` zapisuje go od nowa po każdej epoce treningu."""
 
 TILE_SIZE: int = 128
 MESSAGE_LENGTH: int = 64
@@ -144,9 +165,13 @@ PLUGIN_CONFIG: dict[str, Any] = {
     },
 }
 
+NetworkT = TypeVar("NetworkT", bound="nn.Module")
+
 
 def conv_bn_relu(in_channels: int, out_channels: int) -> nn.Sequential:
     """Blok Conv-BN-ReLU z dodatku A: splot 3x3, krok 1, dopełnienie 1."""
+    from torch import nn
+
     return nn.Sequential(
         nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=1, padding=1),
         nn.BatchNorm2d(out_channels),
@@ -154,99 +179,173 @@ def conv_bn_relu(in_channels: int, out_channels: int) -> nn.Sequential:
     )
 
 
-class Encoder(nn.Module):
-    """Koder HiDDeN (wagi własne): obraz ``(B, 3, H, W)`` i wiadomość ``(B, L)`` → obraz zakodowany."""
-
-    def __init__(self, message_length: int = MESSAGE_LENGTH) -> None:
-        """Buduje warstwy kodera z dodatku A dla wiadomości o długości ``message_length``."""
-        super().__init__()
-        self.image_features = nn.Sequential(
-            conv_bn_relu(COLOR_CHANNELS, CONV_CHANNELS),
-            *[conv_bn_relu(CONV_CHANNELS, CONV_CHANNELS) for _ in range(ENCODER_BLOCKS - 1)],
-        )
-        self.fusion = conv_bn_relu(CONV_CHANNELS + message_length + COLOR_CHANNELS, CONV_CHANNELS)
-        self.output = nn.Conv2d(CONV_CHANNELS, COLOR_CHANNELS, kernel_size=1)
-
-    def forward(self, image: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
-        """Łączy cechy obrazu, bryłę wiadomości powieloną przestrzennie i sam obraz."""
-        features = self.image_features(image)
-        message_volume = message[:, :, None, None].expand(-1, -1, image.shape[2], image.shape[3])
-        return self.output(self.fusion(torch.cat([features, message_volume, image], dim=1)))
+def _module_attribute_class(network_class: type[NetworkT]) -> type[NetworkT]:
+    """Nadaje klasie z fabryki nazwę kwalifikowaną atrybutu modułu (``repr``, ``pickle`` przez ``__getattr__``)."""
+    network_class.__qualname__ = network_class.__name__
+    return network_class
 
 
-class Decoder(nn.Module):
-    """Dekoder HiDDeN (wagi własne): obraz ``(B, 3, H, W)`` → przewidziana wiadomość ``(B, L)``."""
+@functools.cache
+def _encoder_class() -> type[nn.Module]:
+    """Klasa ``Encoder`` (wagi własne) tworzona przy pierwszym użyciu."""
+    import torch
+    from torch import nn
 
-    def __init__(self, message_length: int = MESSAGE_LENGTH) -> None:
-        """Buduje warstwy dekodera z dodatku A dla wiadomości o długości ``message_length``."""
-        super().__init__()
-        self.features = nn.Sequential(
-            conv_bn_relu(COLOR_CHANNELS, CONV_CHANNELS),
-            *[conv_bn_relu(CONV_CHANNELS, CONV_CHANNELS) for _ in range(DECODER_BLOCKS - 1)],
-            conv_bn_relu(CONV_CHANNELS, message_length),
-            nn.AdaptiveAvgPool2d(1),
-        )
-        self.linear = nn.Linear(message_length, message_length)
+    @_module_attribute_class
+    class Encoder(nn.Module):
+        """Koder HiDDeN (wagi własne): obraz ``(B, 3, H, W)`` i wiadomość ``(B, L)`` → obraz zakodowany."""
 
-    def forward(self, image: torch.Tensor) -> torch.Tensor:
-        """Średnia przestrzenna czyni dekoder niezależnym od rozmiaru wejścia (warstwa Crop)."""
-        return self.linear(self.features(image).flatten(1))
+        def __init__(self, message_length: int = MESSAGE_LENGTH) -> None:
+            """Buduje warstwy kodera z dodatku A dla wiadomości o długości ``message_length``."""
+            super().__init__()
+            self.image_features = nn.Sequential(
+                conv_bn_relu(COLOR_CHANNELS, CONV_CHANNELS),
+                *[conv_bn_relu(CONV_CHANNELS, CONV_CHANNELS) for _ in range(ENCODER_BLOCKS - 1)],
+            )
+            self.fusion = conv_bn_relu(CONV_CHANNELS + message_length + COLOR_CHANNELS, CONV_CHANNELS)
+            self.output = nn.Conv2d(CONV_CHANNELS, COLOR_CHANNELS, kernel_size=1)
 
+        def forward(self, image: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
+            """Łączy cechy obrazu, bryłę wiadomości powieloną przestrzennie i sam obraz."""
+            features = self.image_features(image)
+            message_volume = message[:, :, None, None].expand(-1, -1, image.shape[2], image.shape[3])
+            return self.output(self.fusion(torch.cat([features, message_volume, image], dim=1)))
 
-class MetaConvBlock(nn.Module):
-    """Blok Conv-BN-GELU replikacji Meta; atrybut ``layers`` odpowiada kluczom ich ``state_dict``."""
-
-    def __init__(self, in_channels: int, out_channels: int) -> None:
-        """Splot 3x3 (krok 1, dopełnienie 1), BatchNorm z eps = 1e-3 i GELU."""
-        super().__init__()
-        self.layers = nn.Sequential(
-            nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=1, padding=1),
-            nn.BatchNorm2d(out_channels, eps=META_BATCHNORM_EPS),
-            nn.GELU(),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Przejście przez blok."""
-        return self.layers(x)
+    return Encoder
 
 
-class MetaEncoder(nn.Module):
-    """Koder replikacji Meta: obraz znormalizowany i wiadomość ±1 → zmiana obrazu Δ ∈ (−1, 1)."""
+@functools.cache
+def _decoder_class() -> type[nn.Module]:
+    """Klasa ``Decoder`` (wagi własne) tworzona przy pierwszym użyciu."""
+    from torch import nn
 
-    def __init__(self) -> None:
-        """Cztery bloki na obrazie, blok po złączeniu z wiadomością i obrazem, splot 1x1 i tanh."""
-        super().__init__()
-        self.conv_bns = nn.Sequential(
-            MetaConvBlock(COLOR_CHANNELS, CONV_CHANNELS),
-            *[MetaConvBlock(CONV_CHANNELS, CONV_CHANNELS) for _ in range(META_ENCODER_BLOCKS - 1)],
-        )
-        self.after_concat_layer = MetaConvBlock(CONV_CHANNELS + COLOR_CHANNELS + META_MESSAGE_LENGTH, CONV_CHANNELS)
-        self.final_layer = nn.Conv2d(CONV_CHANNELS, COLOR_CHANNELS, kernel_size=1)
+    @_module_attribute_class
+    class Decoder(nn.Module):
+        """Dekoder HiDDeN (wagi własne): obraz ``(B, 3, H, W)`` → przewidziana wiadomość ``(B, L)``."""
 
-    def forward(self, image: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
-        """Kolejność złączenia kanałów (wiadomość, cechy, obraz) jak w ``hidden/models.py``."""
-        message_volume = message[:, :, None, None].expand(-1, -1, image.shape[2], image.shape[3])
-        joined = torch.cat([message_volume, self.conv_bns(image), image], dim=1)
-        return torch.tanh(self.final_layer(self.after_concat_layer(joined)))
+        def __init__(self, message_length: int = MESSAGE_LENGTH) -> None:
+            """Buduje warstwy dekodera z dodatku A dla wiadomości o długości ``message_length``."""
+            super().__init__()
+            self.features = nn.Sequential(
+                conv_bn_relu(COLOR_CHANNELS, CONV_CHANNELS),
+                *[conv_bn_relu(CONV_CHANNELS, CONV_CHANNELS) for _ in range(DECODER_BLOCKS - 1)],
+                conv_bn_relu(CONV_CHANNELS, message_length),
+                nn.AdaptiveAvgPool2d(1),
+            )
+            self.linear = nn.Linear(message_length, message_length)
+
+        def forward(self, image: torch.Tensor) -> torch.Tensor:
+            """Średnia przestrzenna czyni dekoder niezależnym od rozmiaru wejścia (warstwa Crop)."""
+            return self.linear(self.features(image).flatten(1))
+
+    return Decoder
 
 
-class MetaDecoder(nn.Module):
-    """Dekoder replikacji Meta: obraz znormalizowany → logity 48 bitów (znak = bit)."""
+@functools.cache
+def _meta_conv_block_class() -> type[nn.Module]:
+    """Klasa ``MetaConvBlock`` (wagi Meta) tworzona przy pierwszym użyciu."""
+    from torch import nn
 
-    def __init__(self) -> None:
-        """Osiem bloków (64), blok do 48 kanałów, średnia przestrzenna i warstwa liniowa 48 × 48."""
-        super().__init__()
-        self.layers = nn.Sequential(
-            MetaConvBlock(COLOR_CHANNELS, CONV_CHANNELS),
-            *[MetaConvBlock(CONV_CHANNELS, CONV_CHANNELS) for _ in range(META_DECODER_BLOCKS - 1)],
-            MetaConvBlock(CONV_CHANNELS, META_MESSAGE_LENGTH),
-            nn.AdaptiveAvgPool2d(1),
-        )
-        self.linear = nn.Linear(META_MESSAGE_LENGTH, META_MESSAGE_LENGTH)
+    @_module_attribute_class
+    class MetaConvBlock(nn.Module):
+        """Blok Conv-BN-GELU replikacji Meta; atrybut ``layers`` odpowiada kluczom ich ``state_dict``."""
 
-    def forward(self, image: torch.Tensor) -> torch.Tensor:
-        """Logity ``(B, 48)``."""
-        return self.linear(self.layers(image).flatten(1))
+        def __init__(self, in_channels: int, out_channels: int) -> None:
+            """Splot 3x3 (krok 1, dopełnienie 1), BatchNorm z eps = 1e-3 i GELU."""
+            super().__init__()
+            self.layers = nn.Sequential(
+                nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=1, padding=1),
+                nn.BatchNorm2d(out_channels, eps=META_BATCHNORM_EPS),
+                nn.GELU(),
+            )
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            """Przejście przez blok."""
+            return self.layers(x)
+
+    return MetaConvBlock
+
+
+@functools.cache
+def _meta_encoder_class() -> type[nn.Module]:
+    """Klasa ``MetaEncoder`` (wagi Meta) tworzona przy pierwszym użyciu."""
+    import torch
+    from torch import nn
+
+    conv_block = _meta_conv_block_class()
+
+    @_module_attribute_class
+    class MetaEncoder(nn.Module):
+        """Koder replikacji Meta: obraz znormalizowany i wiadomość ±1 → zmiana obrazu Δ ∈ (−1, 1)."""
+
+        def __init__(self) -> None:
+            """Cztery bloki na obrazie, blok po złączeniu z wiadomością i obrazem, splot 1x1 i tanh."""
+            super().__init__()
+            self.conv_bns = nn.Sequential(
+                conv_block(COLOR_CHANNELS, CONV_CHANNELS),
+                *[conv_block(CONV_CHANNELS, CONV_CHANNELS) for _ in range(META_ENCODER_BLOCKS - 1)],
+            )
+            self.after_concat_layer = conv_block(CONV_CHANNELS + COLOR_CHANNELS + META_MESSAGE_LENGTH, CONV_CHANNELS)
+            self.final_layer = nn.Conv2d(CONV_CHANNELS, COLOR_CHANNELS, kernel_size=1)
+
+        def forward(self, image: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
+            """Kolejność złączenia kanałów (wiadomość, cechy, obraz) jak w ``hidden/models.py``."""
+            message_volume = message[:, :, None, None].expand(-1, -1, image.shape[2], image.shape[3])
+            joined = torch.cat([message_volume, self.conv_bns(image), image], dim=1)
+            return torch.tanh(self.final_layer(self.after_concat_layer(joined)))
+
+    return MetaEncoder
+
+
+@functools.cache
+def _meta_decoder_class() -> type[nn.Module]:
+    """Klasa ``MetaDecoder`` (wagi Meta) tworzona przy pierwszym użyciu."""
+    from torch import nn
+
+    conv_block = _meta_conv_block_class()
+
+    @_module_attribute_class
+    class MetaDecoder(nn.Module):
+        """Dekoder replikacji Meta: obraz znormalizowany → logity 48 bitów (znak = bit)."""
+
+        def __init__(self) -> None:
+            """Osiem bloków (64), blok do 48 kanałów, średnia przestrzenna i warstwa liniowa 48 × 48."""
+            super().__init__()
+            self.layers = nn.Sequential(
+                conv_block(COLOR_CHANNELS, CONV_CHANNELS),
+                *[conv_block(CONV_CHANNELS, CONV_CHANNELS) for _ in range(META_DECODER_BLOCKS - 1)],
+                conv_block(CONV_CHANNELS, META_MESSAGE_LENGTH),
+                nn.AdaptiveAvgPool2d(1),
+            )
+            self.linear = nn.Linear(META_MESSAGE_LENGTH, META_MESSAGE_LENGTH)
+
+        def forward(self, image: torch.Tensor) -> torch.Tensor:
+            """Logity ``(B, 48)``."""
+            return self.linear(self.layers(image).flatten(1))
+
+    return MetaDecoder
+
+
+NETWORK_CLASS_FACTORIES: dict[str, Callable[[], type[nn.Module]]] = {
+    "Encoder": _encoder_class,
+    "Decoder": _decoder_class,
+    "MetaConvBlock": _meta_conv_block_class,
+    "MetaEncoder": _meta_encoder_class,
+    "MetaDecoder": _meta_decoder_class,
+}
+"""Klasy sieci dostępne jako atrybuty modułu (``from plugins.deep_learning.hidden_plugin import Encoder``)."""
+
+
+def __getattr__(name: str) -> type[nn.Module]:
+    """Klasa sieci z ``NETWORK_CLASS_FACTORIES`` tworzona przy pierwszym odwołaniu (PEP 562).
+
+    Raises:
+        AttributeError: ``name`` nie jest nazwą klasy sieci.
+    """
+    factory = NETWORK_CLASS_FACTORIES.get(name)
+    if factory is None:
+        raise AttributeError(f"Moduł {__name__!r} nie ma atrybutu {name!r}.")
+    return factory()
 
 
 def jnd_heatmap(image: torch.Tensor) -> torch.Tensor:
@@ -256,6 +355,9 @@ def jnd_heatmap(image: torch.Tensor) -> torch.Tensor:
     luminancją ``la`` (średnia ważona 5x5 jasności) i kontrastem ``cm`` (moduł gradientu Sobela),
     łączone wzorem ``la + cm − 0,3 · min(la, cm)``.
     """
+    import torch
+    import torch.nn.functional as F
+
     luma = PIXEL_MAX * sum(weight * image[:, channel : channel + 1] for channel, weight in enumerate(LUMA_WEIGHTS))
     kernel_lum = torch.tensor(
         [[1, 1, 1, 1, 1], [1, 2, 2, 2, 1], [1, 2, 0, 2, 1], [1, 2, 2, 2, 1], [1, 1, 1, 1, 1]],
@@ -306,11 +408,13 @@ class Hidden64Codec:
             raise ValueError(f"Checkpoint niezgodny z architekturą {CHECKPOINT_META}: {mismatched}.")
         self.device = device
         self.strength = strength
-        self.encoder = freeze(Encoder(), state["state_dict"]["encoder"], device)
-        self.decoder = freeze(Decoder(), state["state_dict"]["decoder"], device)
+        self.encoder = freeze(_encoder_class()(), state["state_dict"]["encoder"], device)
+        self.decoder = freeze(_decoder_class()(), state["state_dict"]["decoder"], device)
 
     def embed(self, image: np.ndarray, bits: np.ndarray) -> np.ndarray:
         """Piksele ``float64`` obrazu z ``bits`` (≤ 1024) w kolejnych kaflach; reszta kafli bez zmian."""
+        import torch
+
         tiles = split_tiles(self._to_tensor(image), TILE_SIZE)
         carrier_count = -(-bits.size // MESSAGE_LENGTH)
         padded = np.zeros(carrier_count * MESSAGE_LENGTH, dtype=np.float32)
@@ -324,11 +428,15 @@ class Hidden64Codec:
 
     def decode(self, image: np.ndarray) -> np.ndarray:
         """1024 bity: dodatek A, „round each entry to 0 or 1” (próg 0,5)."""
+        import torch
+
         with torch.no_grad():
             decoded = self.decoder(split_tiles(self._to_tensor(image), TILE_SIZE))
         return (decoded.cpu().numpy().ravel() > BIT_THRESHOLD).astype(np.uint8)
 
     def _to_tensor(self, image: np.ndarray) -> torch.Tensor:
+        import torch
+
         normalized = image.astype(np.float32) / PIXEL_SCALE - 1.0
         return torch.from_numpy(normalized).permute(2, 0, 1).to(self.device)
 
@@ -342,6 +450,8 @@ class MetaHidden48Codec:
         Raises:
             ValueError: Parametry treningu niezgodne z ``META_EXPECTED_PARAMS``.
         """
+        import torch
+
         params = vars(state["params"])
         mismatched = {key: params.get(key) for key, value in META_EXPECTED_PARAMS.items() if params.get(key) != value}
         if mismatched:
@@ -349,13 +459,15 @@ class MetaHidden48Codec:
         weights = {key.removeprefix("module."): value for key, value in state["encoder_decoder"].items()}
         self.device = device
         self.strength = strength
-        self.encoder = freeze(MetaEncoder(), select_prefix(weights, "encoder."), device)
-        self.decoder = freeze(MetaDecoder(), select_prefix(weights, "decoder."), device)
+        self.encoder = freeze(_meta_encoder_class()(), select_prefix(weights, "encoder."), device)
+        self.decoder = freeze(_meta_decoder_class()(), select_prefix(weights, "decoder."), device)
         self.mean = torch.tensor(IMAGENET_MEAN, device=device).view(1, COLOR_CHANNELS, 1, 1)
         self.std = torch.tensor(IMAGENET_STD, device=device).view(1, COLOR_CHANNELS, 1, 1)
 
     def embed(self, image: np.ndarray, bits: np.ndarray) -> np.ndarray:
         """Piksele ``float64``: I_w = I + strength · JND(I) · Δ w przestrzeni znormalizowanej."""
+        import torch
+
         unit = self._to_unit(image)
         padded = np.zeros(CAPACITY_BITS, dtype=np.float32)
         padded[: bits.size] = bits
@@ -372,6 +484,8 @@ class MetaHidden48Codec:
 
     def decode(self, image: np.ndarray) -> np.ndarray:
         """1024 bity: znak sumy logitów trzech kopii (``redundancy`` w ``hidden/models.py``)."""
+        import torch
+
         normalized = self._normalize(split_tiles(self._to_unit(image), META_TILE_SIZE))
         with torch.no_grad():
             logits = self.decoder(normalized)
@@ -379,6 +493,8 @@ class MetaHidden48Codec:
         return (copies.sum(axis=0) > 0).astype(np.uint8)
 
     def _to_unit(self, image: np.ndarray) -> torch.Tensor:
+        import torch
+
         return torch.from_numpy(image.astype(np.float32) / PIXEL_MAX).permute(2, 0, 1).to(self.device)
 
     def _normalize(self, unit_tiles: torch.Tensor) -> torch.Tensor:
@@ -390,7 +506,7 @@ def select_prefix(weights: dict[str, torch.Tensor], prefix: str) -> dict[str, to
     return {key.removeprefix(prefix): value for key, value in weights.items() if key.startswith(prefix)}
 
 
-def freeze(model: nn.Module, weights: dict[str, torch.Tensor], device: torch.device) -> nn.Module:
+def freeze(model: NetworkT, weights: dict[str, torch.Tensor], device: torch.device) -> NetworkT:
     """Ładuje wagi ściśle, przenosi na urządzenie i zamraża (``eval``: BatchNorm ze statystyk treningu)."""
     model.load_state_dict(weights)
     model.to(device)
@@ -406,16 +522,21 @@ class WatermarkPlugin(BasePlugin):
         """Ładuje jednorazowo wagi z ``checkpoints/<checkpoint>`` i wybiera wariant po ich zawartości.
 
         Raises:
-            ValueError: Parametr poza zakresem, niedostępne CUDA lub checkpoint niezgodny z architekturą.
+            ValueError: Parametr spoza ``choices`` lub zakresu (także ``bool`` i liczba nieskończona),
+                niedostępne CUDA, suma SHA-256 pliku wag różna od ``CHECKPOINT_SHA256`` albo checkpoint
+                niezgodny z architekturą.
             FileNotFoundError: Brak pliku checkpointu.
         """
-        self._require_checkpoint_name(checkpoint)
-        self._require_device(device)
+        import torch
+
+        self._require_choice("checkpoint", checkpoint, CHECKPOINT_CHOICES)
+        self._require_choice("device", device, DEVICE_CHOICES)
+        self._require_device_available(device)
         self._require_in_range("strength", strength, MIN_STRENGTH, MAX_STRENGTH)
         self.checkpoint = checkpoint
         self.device = torch.device(device)
         self.strength = strength
-        state = self._load_checkpoint(Path(__file__).parent / "checkpoints" / checkpoint)
+        state = self._load_checkpoint(CHECKPOINTS_DIR / checkpoint)
         self._codec = self._build_codec(state)
 
     def embed(self, image: np.ndarray, payload_bits: np.ndarray) -> np.ndarray:
@@ -449,7 +570,7 @@ class WatermarkPlugin(BasePlugin):
         Returns:
             Wektor ``(expected_length,)`` o wartościach ``{0, 1}``, ``uint8``.
         """
-        self._validate_image(watermarked_image)
+        self._validate_image(watermarked_image, "watermarked_image")
         if expected_length < 0:
             raise ValueError(f"expected_length musi być nieujemne, otrzymano: {expected_length}.")
         bits = self._codec.decode(watermarked_image)
@@ -458,16 +579,55 @@ class WatermarkPlugin(BasePlugin):
         extracted[:readable] = bits[:readable]
         return extracted
 
+    @staticmethod
+    def _require_device_available(device: str) -> None:
+        """Sprawdza dostępność GPU dla ``device="cuda"``; wartość spoza ``choices`` odrzuca ``_require_choice``.
+
+        Raises:
+            ValueError: ``device="cuda"`` bez ``torch`` z obsługą CUDA lub bez karty GPU.
+        """
+        import torch
+
+        if device == CUDA_DEVICE and not torch.cuda.is_available():
+            raise ValueError("device='cuda' wymaga torch z obsługą CUDA i dostępnej karty GPU.")
+
     def _load_checkpoint(self, path: Path) -> dict[str, Any]:
+        """Zawartość checkpointu: jeden odczyt pliku, kontrola sumy SHA-256 i ``torch.load`` tych samych bajtów.
+
+        Raises:
+            FileNotFoundError: Brak pliku ``path``.
+            ValueError: Suma SHA-256 pliku różna od ``CHECKPOINT_SHA256``.
+        """
+        import torch
+
         if not path.is_file():
             raise FileNotFoundError(
-                f"Brak checkpointu {path}; hidden_replicate.pth pobierz z https://dl.fbaipublicfiles.com/ssl_watermarking/hidden_replicate.pth, "
+                f"Brak checkpointu {path}; hidden_replicate.pth pobierz z {META_CHECKPOINT_URL}, "
                 "hidden64.pt tworzy training/train_hidden.py."
             )
+        content = path.read_bytes()
+        self._require_checkpoint_digest(path, content)
         # Checkpoint Meta zawiera argparse.Namespace z parametrami treningu; dopuszczenie tej jednej
         # klasy zachowuje bezpieczne wczytywanie weights_only=True (bez wykonywania dowolnego kodu).
         with torch.serialization.safe_globals([argparse.Namespace]):
-            return torch.load(path, map_location=self.device, weights_only=True)
+            return torch.load(io.BytesIO(content), map_location=self.device, weights_only=True)
+
+    @staticmethod
+    def _require_checkpoint_digest(path: Path, content: bytes) -> None:
+        """Porównuje pełną sumę SHA-256 zawartości pliku wag z ``CHECKPOINT_SHA256`` (plik bez stałej sumy pomija).
+
+        Raises:
+            ValueError: Suma różna od oczekiwanej (plik niepełny, uszkodzony albo podmieniony).
+        """
+        expected = CHECKPOINT_SHA256.get(path.name)
+        if expected is None:
+            return
+        actual = hashlib.sha256(content).hexdigest()
+        if actual != expected:
+            raise ValueError(
+                f"Suma SHA-256 checkpointu {path} to {actual}, oczekiwano {expected}; "
+                f"pobierz plik ponownie z {META_CHECKPOINT_URL}."
+            )
 
     def _build_codec(self, state: dict[str, Any]) -> Hidden64Codec | MetaHidden48Codec:
         if "meta" in state:
@@ -475,38 +635,3 @@ class WatermarkPlugin(BasePlugin):
         if "encoder_decoder" in state and "params" in state:
             return MetaHidden48Codec(state, self.device, self.strength)
         raise ValueError(f"Nieznany format checkpointu {self.checkpoint!r}: klucze {sorted(state)}.")
-
-    @staticmethod
-    def _validate_image(image: np.ndarray) -> None:
-        if not isinstance(image, np.ndarray):
-            raise TypeError("Obraz wejściowy musi być obiektem numpy.ndarray.")
-        if image.dtype != np.uint8:
-            raise ValueError(f"Wymagany typ obrazu to uint8, otrzymano: {image.dtype}.")
-        if image.shape != (COVER_SIZE, COVER_SIZE, COLOR_CHANNELS):
-            raise ValueError(
-                f"Oczekiwano kształtu ({COVER_SIZE}, {COVER_SIZE}, {COLOR_CHANNELS}), otrzymano: {image.shape}."
-            )
-
-    @staticmethod
-    def _validate_payload(payload_bits: np.ndarray) -> np.ndarray:
-        bits = np.asarray(payload_bits).ravel()
-        if not np.isin(bits, (0, 1)).all():
-            raise ValueError("Ładunek może zawierać wyłącznie bity 0 i 1.")
-        return bits.astype(np.uint8)
-
-    @staticmethod
-    def _require_checkpoint_name(checkpoint: str) -> None:
-        if checkpoint not in CHECKPOINT_CHOICES:
-            raise ValueError(f"Parametr checkpoint={checkpoint!r} spoza {list(CHECKPOINT_CHOICES)}.")
-
-    @staticmethod
-    def _require_device(device: str) -> None:
-        if device not in DEVICE_CHOICES:
-            raise ValueError(f"Parametr device={device!r} spoza {list(DEVICE_CHOICES)}.")
-        if device == "cuda" and not torch.cuda.is_available():
-            raise ValueError("device='cuda' wymaga torch z obsługą CUDA i dostępnej karty GPU.")
-
-    @staticmethod
-    def _require_in_range(name: str, value: float, low: float, high: float) -> None:
-        if not low <= value <= high:
-            raise ValueError(f"Parametr {name}={value} poza zakresem [{low}, {high}].")

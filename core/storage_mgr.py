@@ -101,6 +101,7 @@ PRESET_REQUIRED_KEYS: tuple[str, ...] = (
 ARCHIVE_SUFFIX: str = ".zip"
 SWAP_DIR_PREFIX: str = ".swap-"
 RESTORE_STAGING_PREFIX: str = ".restore-"
+SAVE_STAGING_PREFIX: str = ".save-"
 LOCK_NAME: str = ".lock"
 IMPORT_STAGING_PREFIX: str = ".import-"
 IMPORT_REPLACED_PREFIX: str = ".replaced-"
@@ -475,7 +476,7 @@ def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
     if slot == PREVIOUS_DIR_NAME:
         _swap_current_and_previous(workspace)
     else:
-        staging = _copy_to_staging(source, workspace)
+        staging = _copy_to_staging(source, workspace, RESTORE_STAGING_PREFIX)
         move_current_to_previous(workspace)
         clear_current(workspace)
         _move_contents(staging, current_dir(workspace))
@@ -1062,6 +1063,11 @@ def saved_session_dir(name: str, workspace: Path = WORKSPACE_DIR) -> Path:
 def save_session(name: str, workspace: Path = WORKSPACE_DIR, overwrite: bool = False) -> Path:
     """Kopiuje ``current/`` do ``saved/<name>/`` (sesja samodzielna dzięki ``0_cover/``).
 
+    Kopia powstaje najpierw w katalogu tymczasowym ``saved/.save-*`` i dopiero po udanym kopiowaniu
+    zastępuje katalog ``saved/<name>/`` (``_replace_directory``; przy ``overwrite`` poprzednia wersja
+    jest usuwana po zamianie). Błąd kopiowania lub zamiany usuwa katalog tymczasowy i nie zmienia
+    zapisanej wcześniej sesji o tej nazwie, a ``saved/<name>/`` nigdy nie zawiera kopii częściowej.
+
     Raises:
         FileNotFoundError: Bieżąca sesja nie ma manifestu.
         FileExistsError: Sesja o tej nazwie istnieje, a ``overwrite`` jest fałszywe.
@@ -1073,20 +1079,32 @@ def save_session(name: str, workspace: Path = WORKSPACE_DIR, overwrite: bool = F
     if not manifest_path(source).is_file():
         raise FileNotFoundError("Bieżąca sesja jest pusta (brak manifest.json); nie ma czego zapisać.")
     target = saved_session_dir(name, workspace)
-    if target.exists():
-        if not overwrite:
-            raise FileExistsError(f"Zapisana sesja {name!r} już istnieje.")
-        shutil.rmtree(target)
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns(PLACEHOLDER_NAME))
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"Zapisana sesja {name!r} już istnieje.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = _copy_to_staging(source, target.parent, SAVE_STAGING_PREFIX)
+    try:
+        _replace_directory(staging, target)
+    finally:
+        _remove_path(staging)
     return target
 
 
 def list_saved_sessions(workspace: Path = WORKSPACE_DIR) -> list[str]:
-    """Posortowane nazwy zapisanych sesji."""
+    """Posortowane nazwy zapisanych sesji.
+
+    Pomija katalogi o nazwach niedozwolonych dla sesji (``saved_session_dir``), w tym katalogi
+    tymczasowe zapisu z kropką na początku (``.save-*``, ``.replaced-*``).
+    """
     saved_root = Path(workspace) / SAVED_DIR_NAME
     if not saved_root.is_dir():
         return []
-    return sorted(entry.name for entry in saved_root.iterdir() if entry.is_dir())
+    return sorted(entry.name for entry in saved_root.iterdir() if entry.is_dir() and _is_session_name(entry.name))
+
+
+def _is_session_name(name: str) -> bool:
+    """Czy ``name`` jest dozwoloną nazwą sesji zapisanej lub presetu (wzorzec nazwy, bez nazw zastrzeżonych)."""
+    return _SESSION_NAME_PATTERN.fullmatch(name) is not None and name not in RESERVED_SESSION_NAMES
 
 
 @holds_workspace_lock
@@ -1135,7 +1153,7 @@ def validate_preset(payload: Mapping[str, Any], *, expected_name: str | None = N
     if missing:
         raise ValueError(f"Preset nie zawiera wymaganych pól: {missing}.")
     name = payload["name"]
-    if not isinstance(name, str) or not _SESSION_NAME_PATTERN.fullmatch(name) or name in RESERVED_SESSION_NAMES:
+    if not isinstance(name, str) or not _is_session_name(name):
         raise ValueError(f"Niepoprawna nazwa presetu w polu 'name': {name!r}.")
     if expected_name is not None and name != expected_name:
         raise ValueError(f"Pole 'name' presetu ({name!r}) różni się od nazwy pliku ({expected_name!r}).")
@@ -1178,10 +1196,7 @@ def list_presets(workspace: Path = WORKSPACE_DIR) -> list[str]:
     return sorted(
         entry.stem
         for entry in root.iterdir()
-        if entry.is_file()
-        and entry.suffix == PRESET_SUFFIX
-        and _SESSION_NAME_PATTERN.fullmatch(entry.stem) is not None
-        and entry.stem not in RESERVED_SESSION_NAMES
+        if entry.is_file() and entry.suffix == PRESET_SUFFIX and _is_session_name(entry.stem)
     )
 
 
@@ -1407,8 +1422,9 @@ def _swap_current_and_previous(workspace: Path) -> None:
     holding.rmdir()
 
 
-def _copy_to_staging(source: Path, workspace: Path) -> Path:
-    staging = Path(tempfile.mkdtemp(prefix=RESTORE_STAGING_PREFIX, dir=workspace))
+def _copy_to_staging(source: Path, parent: Path, prefix: str) -> Path:
+    """Kopia ``source`` (bez ``.gitkeep``) w nowym katalogu tymczasowym ``parent/<prefix>*``; przy błędzie bez śladu."""
+    staging = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     try:
         shutil.copytree(source, staging, dirs_exist_ok=True, ignore=shutil.ignore_patterns(PLACEHOLDER_NAME))
     except BaseException:
