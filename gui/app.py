@@ -220,6 +220,8 @@ def main() -> None:
     current_page = st.navigation(list(pages.values()), position="top" if operation is None else "hidden")
     current_tab = next(tab for tab in TABS if tab.title == current_page.title)
 
+    # Streamlit 1.67 zachowuje do końca przebiegu dzieci kontenera z tej samej ścieżki: stan operacji na miejscu
+    # okien pokazywałby nieaktualne okno „Pomoc” przez całą operację, więc każde ma własne miejsce (st.empty).
     if operation is None:
         # Streamlit nie przyjmuje widżetów do górnej nawigacji: klucz pozwala theme.css przypiąć kontener do nagłówka.
         with st.container(key=HEADER_TOOLS_KEY, horizontal=True, horizontal_alignment="right", width="content"):
@@ -227,7 +229,9 @@ def main() -> None:
                 ui.render_style_settings()
             with st.popover("Pomoc", icon=":material/help:"):
                 render_help(current_tab)
+        st.empty()
     else:
+        st.empty()
         ui.operation_notice(operation, current_tab.title)
 
     marker_slot = st.container()
