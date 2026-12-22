@@ -4,16 +4,18 @@ import ast
 import ctypes
 import functools
 import hashlib
+import inspect
 import io
 import json
 import math
 import os
+import stat
 import subprocess
 import sys
 import threading
 import warnings
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
@@ -36,6 +38,10 @@ from plugins.deep_learning import hidden_plugin
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_IMAGE = PROJECT_ROOT / "src" / "example.png"
 EXAMPLE_LOGO = PROJECT_ROOT / "src" / "logo.png"
+HIDDEN_DEFAULT_CHECKPOINT = hidden_plugin.CHECKPOINTS_DIR / hidden_plugin.META_CHECKPOINT
+requires_hidden_weights = pytest.mark.skipif(
+    not HIDDEN_DEFAULT_CHECKPOINT.is_file(), reason=f"Brak wag HiDDeN: {HIDDEN_DEFAULT_CHECKPOINT}"
+)
 
 
 def _random_image(shape: tuple[int, ...], seed: int = 0) -> np.ndarray:
@@ -49,6 +55,32 @@ def _session_files(session: Path) -> dict[str, bytes]:
         for path in sorted(session.rglob("*"))
         if path.is_file() and path.name != storage_mgr.PLACEHOLDER_NAME
     }
+
+
+def _with_default_workspace(function: Callable[..., Any], workspace: Path) -> Callable[..., Any]:
+    """``function`` z domyślnym ``workspace`` testu; wywołania z jawnym katalogiem działają bez zmian."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind(*args, **kwargs)
+        bound.arguments.setdefault("workspace", workspace)
+        return function(*bound.args, **bound.kwargs)
+
+    return call
+
+
+@pytest.fixture
+def cli_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Pusty ``workspace/`` testu, na którym działa CLI: każda funkcja silnika i sesji ma go jako domyślny."""
+    workspace = tmp_path / "workspace"
+    for module in (engine, storage_mgr):
+        for name, function in inspect.getmembers(module, inspect.isfunction):
+            if function.__module__ == module.__name__ and "workspace" in inspect.signature(function).parameters:
+                monkeypatch.setattr(module, name, _with_default_workspace(function, workspace))
+    monkeypatch.setattr(cli_app, "console", Console(width=400))
+    assert storage_mgr.current_dir() == workspace / storage_mgr.CURRENT_DIR_NAME
+    return workspace
 
 
 def _manifest_plugin_keys(session: Path) -> list[str]:
@@ -1227,7 +1259,9 @@ def test_plugin_description_is_config_summary(plugin_key: str) -> None:
     assert info.description == info.config["summary"]
 
 
-@pytest.mark.parametrize("plugin_key", list(TUNABLE_PARAMS))
+@pytest.mark.parametrize(
+    "plugin_key", [pytest.param(key, marks=requires_hidden_weights) if key == "hidden" else key for key in TUNABLE_PARAMS]
+)
 def test_default_effective_capacity_equals_declared_capacity(plugin_key: str) -> None:
     info = engine.get_plugin(plugin_key)
 
@@ -1825,6 +1859,319 @@ def test_cli_report_warns_about_interrupted_evaluation(tmp_path: Path, monkeypat
     assert storage_mgr.EVALUATION_INCOMPLETE_MESSAGE not in complete.output
     assert incomplete.exit_code == 0, incomplete.output
     assert storage_mgr.EVALUATION_INCOMPLETE_MESSAGE in incomplete.output
+
+
+ANALYSIS_STARTS: dict[str, Callable[..., Any]] = {
+    "embed": lambda source, **options: engine.embed(source, ["lsb"], **options),
+    "run": lambda source, **options: engine.run(source, ["lsb"], ["jpeg"], **options),
+    "benchmark": lambda source, **options: engine.benchmark(source, ["lsb"], ["jpeg"], **options),
+    "fpr": lambda source, **options: engine.evaluate_fpr(source, ["lsb"], **options),
+}
+"""Operacje rozpoczynające nową analizę, czyli przenoszące ``current/`` do ``previous/``."""
+
+
+def _text_file(path: Path) -> Path:
+    """Plik tekstowy pod nazwą obrazu albo logo."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("to nie jest obraz", encoding="utf-8")
+    return path
+
+
+def _workspace_with_two_sessions(workspace: Path) -> Path:
+    """``workspace/`` z sesjami w ``current/`` (ziarno ładunku 2) i ``previous/`` (ziarno 1)."""
+    for seed in (1, 2):
+        engine.embed(EXAMPLE_IMAGE, ["lsb"], payload_mode=engine.PAYLOAD_RANDOM, seed=seed, workspace=workspace)
+    return workspace
+
+
+def _slot_files(workspace: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """Pliki slotów ``current`` i ``previous``."""
+    return _session_files(storage_mgr.current_dir(workspace)), _session_files(storage_mgr.previous_dir(workspace))
+
+
+@pytest.mark.parametrize("start", ANALYSIS_STARTS.values(), ids=list(ANALYSIS_STARTS))
+def test_unreadable_input_is_rejected_before_session_slots_change(tmp_path: Path, start: Callable[..., Any]) -> None:
+    workspace = _workspace_with_two_sessions(tmp_path / "workspace")
+    slots = _slot_files(workspace)
+    damaged = _text_file(tmp_path / "uszkodzone" / "zepsuty.png").parent
+    readable = _image_folder(tmp_path / "dobre", {"a.png": _random_image((512, 512, 3))})
+    logo = _text_file(tmp_path / "zepsute_logo.png")
+
+    with pytest.raises(ValueError, match="zepsuty.png"):
+        start(damaged, payload_mode=engine.PAYLOAD_RANDOM, workspace=workspace)
+    with pytest.raises(ValueError, match="zepsute_logo.png"):
+        start(readable, payload_mode=engine.PAYLOAD_LOGO, logo=logo, workspace=workspace)
+
+    assert _slot_files(workspace) == slots
+
+
+@pytest.mark.parametrize("slot", [storage_mgr.CURRENT_DIR_NAME, storage_mgr.PREVIOUS_DIR_NAME])
+def test_input_from_replaced_session_slot_is_rejected(tmp_path: Path, slot: str) -> None:
+    workspace = _workspace_with_two_sessions(tmp_path / "workspace")
+    slots = _slot_files(workspace)
+    covers = storage_mgr.session_slot_dir(slot, workspace) / storage_mgr.COVER_STAGE
+
+    for start in ANALYSIS_STARTS.values():
+        with pytest.raises(ValueError, match=f"w slocie sesji {slot}"):
+            start(covers, payload_mode=engine.PAYLOAD_RANDOM, workspace=workspace)
+    with pytest.raises(ValueError, match=f"w slocie sesji {slot}"):
+        engine.embed(EXAMPLE_IMAGE, ["lsb"], logo=covers / "example.png", workspace=workspace)
+
+    assert _slot_files(workspace) == slots
+
+
+def test_folder_without_readable_image_names_first_error(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    for name in ("a.png", "b.png"):
+        _text_file(tmp_path / "uszkodzone" / name)
+
+    with pytest.raises(ValueError, match="Żadnego z 2 obrazów nie da się wczytać; pierwszy błąd: .*a.png"):
+        engine.embed(tmp_path / "uszkodzone", ["lsb"], workspace=workspace)
+
+    assert _slot_files(workspace) == ({}, {})
+
+
+def test_damaged_image_among_readable_ones_stays_combination_error(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    folder = _image_folder(tmp_path / "mieszane", {"b.png": _random_image((512, 512, 3))})
+    _text_file(folder / "a.png")
+
+    embedded = engine.embed(folder, ["lsb"], payload_mode=engine.PAYLOAD_RANDOM, workspace=workspace)
+    fpr = engine.evaluate_fpr(folder, ["lsb"], workspace=workspace)
+
+    assert len(embedded.errors) == 1 and "a.png" in embedded.errors[0]
+    assert [path.name.startswith("b") for path in embedded.outputs] == [True]
+    assert len(fpr.errors) == 1 and "a.png" in fpr.errors[0]
+    assert list(storage_mgr.read_fpr_results(storage_mgr.current_dir(workspace))["image"]) == ["b.png"]
+
+
+def test_attack_and_extract_without_input_images_leave_fpr_session_unchanged(tmp_path: Path) -> None:
+    engine.evaluate_fpr(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+    session = _session_files(storage_mgr.current_dir(tmp_path))
+
+    attacked = engine.attack(["jpeg"], tmp_path)
+    extracted = engine.extract(tmp_path)
+
+    assert len(attacked.errors) == 1 and storage_mgr.EMBEDDED_STAGE in attacked.errors[0]
+    assert len(extracted.errors) == 1 and storage_mgr.ATTACKED_STAGE in extracted.errors[0]
+    assert extracted.results is not None and extracted.results.empty
+    assert _stages_done(tmp_path) == [engine.STAGE_FPR]
+    assert _session_files(storage_mgr.current_dir(tmp_path)) == session
+
+
+def test_interrupted_manifest_write_keeps_previous_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage_mgr.write_manifest({"mode": "single"}, tmp_path)
+    session = _session_files(storage_mgr.current_dir(tmp_path))
+
+    def write_half(path: Path, data: str, *args: Any, **kwargs: Any) -> NoReturn:
+        with path.open("w", encoding="utf-8") as handle:
+            handle.write(data[: len(data) // 2])
+        raise StageInterrupted
+
+    monkeypatch.setattr(Path, "write_text", write_half)
+    with pytest.raises(StageInterrupted):
+        storage_mgr.write_manifest({"mode": "benchmark"}, tmp_path)
+
+    assert _session_files(storage_mgr.current_dir(tmp_path)) == session
+
+
+@pytest.mark.parametrize(("refusals", "replaced"), [(3, True), (storage_mgr.REPLACE_ATTEMPTS, False)])
+def test_manifest_replacement_is_retried_while_file_is_open_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusals: int, replaced: bool
+) -> None:
+    storage_mgr.write_manifest({"mode": "single"}, tmp_path)
+    replace = os.replace
+    attempts: list[int] = []
+
+    def refuse_then_replace(source: Path, target: Path) -> None:
+        attempts.append(len(attempts))
+        if len(attempts) <= refusals:
+            raise PermissionError(13, "Odmowa dostępu", str(target))
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", refuse_then_replace)
+    monkeypatch.setattr(storage_mgr, "REPLACE_RETRY_SECONDS", 0.0)
+    if replaced:
+        storage_mgr.write_manifest({"mode": "benchmark"}, tmp_path)
+    else:
+        with pytest.raises(PermissionError):
+            storage_mgr.write_manifest({"mode": "benchmark"}, tmp_path)
+
+    session = storage_mgr.current_dir(tmp_path)
+    assert storage_mgr.read_manifest(session) == {"mode": "benchmark" if replaced else "single"}
+    assert list(_session_files(session)) == [storage_mgr.MANIFEST_NAME]
+
+
+SESSION_READERS: dict[str, Callable[[Path], Any]] = {
+    storage_mgr.MANIFEST_NAME: storage_mgr.read_manifest,
+    storage_mgr.RESULTS_NAME: storage_mgr.read_results,
+    storage_mgr.FPR_RESULTS_NAME: storage_mgr.read_fpr_results,
+    storage_mgr.SIGNATURE_RESULTS_NAME: storage_mgr.read_signature_results,
+}
+DAMAGED_CONTENTS: dict[str, bytes] = {
+    "pusty": b"",
+    "zera": bytes(64),
+    "uciety": b'{"mode": "sin',
+    "obcy": b"[1, 2]\n",
+    "nie-utf8": b"\xff\xfe\x00\x81",
+}
+
+
+@pytest.mark.parametrize("content", DAMAGED_CONTENTS.values(), ids=list(DAMAGED_CONTENTS))
+@pytest.mark.parametrize("name", SESSION_READERS)
+def test_damaged_session_file_is_named_with_way_out(tmp_path: Path, name: str, content: bytes) -> None:
+    session = storage_mgr.current_dir(tmp_path)
+    session.mkdir()
+    (session / name).write_bytes(content)
+
+    with pytest.raises(ValueError) as error:
+        SESSION_READERS[name](session)
+
+    message = str(error.value)
+    assert name in message and "jest pusty albo uszkodzony" in message
+    assert "„Wyczyść bieżącą sesję”" in message and "session clear" in message
+    assert storage_mgr.damaged_session_files(session) == {name: message}
+
+
+def test_damaged_file_message_names_way_out_of_each_slot(tmp_path: Path) -> None:
+    hints = {
+        (storage_mgr.CURRENT_DIR_NAME, storage_mgr.RESULTS_NAME): "Powtórz etap extract",
+        (storage_mgr.PREVIOUS_DIR_NAME, storage_mgr.MANIFEST_NAME): "zastąpi następna analiza",
+        ("zapisana", storage_mgr.MANIFEST_NAME): "session delete",
+        ("zapisana", storage_mgr.RESULTS_NAME): "Przywróć sesję zapisana do current",
+        ("zapisana", storage_mgr.FPR_RESULTS_NAME): "pozostałe pliki sesji są bez zmian",
+    }
+    for (slot, name), hint in hints.items():
+        session = storage_mgr.session_slot_dir(slot, tmp_path)
+        session.mkdir(parents=True, exist_ok=True)
+        (session / name).write_bytes(b"")
+        with pytest.raises(ValueError, match=hint):
+            SESSION_READERS[name](session)
+
+
+def test_damaged_current_session_does_not_replace_previous(tmp_path: Path) -> None:
+    workspace = _workspace_with_two_sessions(tmp_path)
+    current, previous = storage_mgr.current_dir(workspace), storage_mgr.previous_dir(workspace)
+    last_good = _session_files(previous)
+
+    storage_mgr.manifest_path(current).write_bytes(b"")
+    assert storage_mgr.clear_session(workspace) is False
+    assert _session_files(current) == {} and _session_files(previous) == last_good
+
+    storage_mgr.write_manifest({"mode": "single"}, workspace)
+    storage_mgr.manifest_path(current).write_bytes(bytes(64))
+    engine.embed(EXAMPLE_IMAGE, ["lsb"], workspace=workspace)
+    assert _stages_done(workspace) == [engine.STAGE_EMBED]
+    assert _session_files(previous) == last_good
+
+
+def test_damaged_saved_session_is_listed_and_cannot_be_restored(tmp_path: Path) -> None:
+    workspace = _workspace_with_two_sessions(tmp_path)
+    for name in ("dobra", "zepsuta"):
+        storage_mgr.save_session(name, workspace=workspace)
+    storage_mgr.manifest_path(storage_mgr.session_slot_dir("zepsuta", workspace)).write_bytes(b"")
+    slots = _slot_files(workspace)
+
+    listed = {slot["slot"]: slot for slot in storage_mgr.session_slots(workspace)}
+    with pytest.raises(ValueError, match="Sesji nie da się przywrócić"):
+        storage_mgr.restore_session("zepsuta", workspace)
+
+    assert set(listed) >= {storage_mgr.PREVIOUS_DIR_NAME, "dobra", "zepsuta"}
+    assert listed["zepsuta"]["manifest"] is None and storage_mgr.MANIFEST_NAME in listed["zepsuta"]["error"]
+    assert listed["dobra"]["manifest"]["stages_done"] == [engine.STAGE_EMBED] and listed["dobra"]["error"] is None
+    assert _slot_files(workspace) == slots
+
+
+def test_extract_rebuilds_damaged_results_file(tmp_path: Path) -> None:
+    expected = engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg"], workspace=tmp_path).results
+    results_file = storage_mgr.results_path(storage_mgr.current_dir(tmp_path))
+    results_file.write_bytes(b"")
+
+    report = engine.extract(tmp_path)
+
+    assert report.errors == []
+    pd.testing.assert_frame_equal(
+        _comparable_metrics(storage_mgr.read_results(storage_mgr.current_dir(tmp_path))), _comparable_metrics(expected)
+    )
+
+
+def test_cli_shows_user_text_with_square_brackets_literally(cli_workspace: Path, tmp_path: Path) -> None:
+    folder = _image_folder(tmp_path / "obrazy", {"dobry.png": _random_image((512, 512, 3))})
+    _text_file(folder / "zly[abc].png")
+    runner = CliRunner()
+
+    missing = runner.invoke(cli_app.app, ["embed", str(tmp_path / "plik[abc].png"), "-p", "lsb"])
+    markup = runner.invoke(cli_app.app, ["run", str(EXAMPLE_IMAGE), "-p", "lsb", "-a", "jpeg[/]:quality=5"])
+    combination = runner.invoke(cli_app.app, ["embed", str(folder), "-p", "lsb"])
+
+    for result, text in ((missing, "plik[abc].png"), (markup, "jpeg[/]"), (combination, "zly[abc].png")):
+        assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.output
+        assert text in result.output
+    assert "[yellow]" not in combination.output and "[/yellow]" not in combination.output
+
+
+def test_cli_rejects_text_file_as_image_or_logo_without_changing_slots(cli_workspace: Path, tmp_path: Path) -> None:
+    _workspace_with_two_sessions(cli_workspace)
+    slots = _slot_files(cli_workspace)
+    text_file = _text_file(tmp_path / "LICENSE")
+    runner = CliRunner()
+
+    image = runner.invoke(cli_app.app, ["run", str(text_file), "-p", "lsb", "-a", "jpeg"])
+    logo = runner.invoke(cli_app.app, ["run", str(EXAMPLE_IMAGE), "-p", "lsb", "--logo", str(text_file)])
+
+    for result in (image, logo):
+        assert result.exit_code == 1 and "Błąd (ValueError)" in result.output and "LICENSE" in result.output, result.output
+    assert _slot_files(cli_workspace) == slots
+
+
+def test_cli_report_pdf_to_read_only_file_is_user_error(cli_workspace: Path, tmp_path: Path) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], workspace=cli_workspace)
+    pdf = tmp_path / "raport.pdf"
+    pdf.write_bytes(b"")
+    pdf.chmod(stat.S_IREAD)
+    try:
+        result = CliRunner().invoke(cli_app.app, ["report", "--pdf", str(pdf)])
+    finally:
+        pdf.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.output
+    assert "Błąd (PermissionError)" in result.output and "raport.pdf" in result.output
+    assert pdf.read_bytes() == b""
+
+
+def test_cli_stages_without_input_images_show_no_results_path(cli_workspace: Path) -> None:
+    engine.evaluate_fpr(EXAMPLE_IMAGE, ["lsb"], workspace=cli_workspace)
+    runner = CliRunner()
+
+    attacked = runner.invoke(cli_app.app, ["attack", "-a", "jpeg"])
+    extracted = runner.invoke(cli_app.app, ["extract"])
+
+    assert attacked.exit_code == 1 and extracted.exit_code == 1
+    assert "brak obrazów do ataku" in attacked.output and "brak obrazów do ekstrakcji" in extracted.output
+    assert storage_mgr.RESULTS_NAME not in extracted.output
+    assert _stages_done(cli_workspace) == [engine.STAGE_FPR]
+
+
+@pytest.mark.parametrize("name", [storage_mgr.MANIFEST_NAME, storage_mgr.RESULTS_NAME])
+def test_cli_session_status_reports_damaged_file_and_clear_removes_it(cli_workspace: Path, name: str) -> None:
+    engine.run(EXAMPLE_IMAGE, ["lsb"], workspace=cli_workspace)
+    engine.run(EXAMPLE_IMAGE, ["lsb"], ["jpeg"], workspace=cli_workspace)
+    previous = _session_files(storage_mgr.previous_dir(cli_workspace))
+    (storage_mgr.current_dir(cli_workspace) / name).write_bytes(b"")
+    runner = CliRunner()
+
+    status = runner.invoke(cli_app.app, ["session", "status"])
+    cleared = runner.invoke(cli_app.app, ["session", "clear"])
+    healthy = runner.invoke(cli_app.app, ["session", "status"])
+
+    assert status.exit_code == 1 and isinstance(status.exception, SystemExit), status.output
+    assert name in status.output and "jest pusty albo uszkodzony" in status.output
+    assert storage_mgr.PREVIOUS_DIR_NAME in status.output
+    assert cleared.exit_code == 0 and healthy.exit_code == 0, cleared.output + healthy.output
+    assert _session_files(storage_mgr.current_dir(cli_workspace)) == {}
+    manifest_damaged = name == storage_mgr.MANIFEST_NAME
+    assert ("nie miała czytelnego manifest.json" in cleared.output) is manifest_damaged
+    assert (_session_files(storage_mgr.previous_dir(cli_workspace)) == previous) is manifest_damaged
 
 
 def test_reserved_slot_names_cannot_be_saved_sessions(run_workspace: Path) -> None:
@@ -3510,6 +3857,26 @@ def test_cli_preset_list_save_run_and_delete(tmp_path: Path, monkeypatch: pytest
     assert storage_mgr.list_presets() == ["cli_fpr"]
 
 
+def _bundled_preset_or_skip(name: str) -> dict[str, Any]:
+    """Preset z repozytorium; test jest pomijany bez zbioru obrazów lub wtyczki użytkownika, które nie są w Gicie."""
+    preset = storage_mgr.load_preset(name)
+    missing = [] if storage_mgr.project_path(preset["source"]).is_dir() else [preset["source"]]
+    missing += [entry["plugin"] for entry in preset["plugins"] if entry["plugin"] not in engine.plugin_keys()]
+    if missing:
+        pytest.skip(f"Brak zasobów presetu {name}: {', '.join(missing)}.")
+    return preset
+
+
+@pytest.fixture
+def gui_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Zbiór ``classic/`` z jednym obrazem jako jedyny zbiór list GUI; zwraca jego ścieżkę jako źródło presetu."""
+    from gui import views as ui
+
+    folder = _image_folder(tmp_path / "datasets" / "classic", {"a.png": cv2.imread(str(EXAMPLE_IMAGE))})
+    monkeypatch.setattr(ui, "DATASETS_DIR", folder.parent)
+    return storage_mgr.display_path(folder)
+
+
 def test_gui_preset_apply_validates_missing_resources_and_plan_guardrails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3554,7 +3921,16 @@ def test_gui_preset_apply_validates_missing_resources_and_plan_guardrails(
     assert not engine.is_range(config.plugins[0][1]["quant_scale"])
     assert not engine.is_range(config.attacks[0][0][1]["quality"])
 
-    sweep_preset = storage_mgr.load_preset("classic_A_plugin_sweep")
+
+def test_gui_plugin_sweep_preset_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    sweep_preset = _bundled_preset_or_skip("classic_A_plugin_sweep")
+    plugins = engine.discover_plugins()
+    monkeypatch.setattr(st, "session_state", {})
+
     sweep_warnings = ui.apply_preset_to_state(
         sweep_preset,
         plugins,
@@ -3590,11 +3966,12 @@ def test_gui_preset_attack_sweep_and_fpr_roundtrip(
 
     from gui import views as ui
 
+    attack_preset = _bundled_preset_or_skip("classic_A_attack_sweep")
+    fpr_preset = _bundled_preset_or_skip("bows100_A_fpr_all7_rand42")
     plugins = engine.discover_plugins()
     fake_state: dict[str, Any] = {}
     monkeypatch.setattr(st, "session_state", fake_state)
 
-    attack_preset = storage_mgr.load_preset("classic_A_attack_sweep")
     warnings = ui.apply_preset_to_state(
         attack_preset,
         plugins,
@@ -3616,7 +3993,6 @@ def test_gui_preset_attack_sweep_and_fpr_roundtrip(
         for name, params in cascade
     )
 
-    fpr_preset = storage_mgr.load_preset("bows100_A_fpr_all7_rand42")
     fpr_warnings = ui.apply_preset_to_state(
         fpr_preset,
         plugins,
@@ -3638,6 +4014,83 @@ def test_gui_preset_attack_sweep_and_fpr_roundtrip(
     storage_mgr.save_preset("saved_fpr", fpr_payload, workspace=tmp_path)
     loaded_fpr = storage_mgr.load_preset("saved_fpr", workspace=tmp_path)
     assert loaded_fpr["plan"] == "fpr" and loaded_fpr["with_attacks"] is False and loaded_fpr["attacks"] == []
+
+
+def _apply_plugin_sweep_preset(
+    source: str, plugins: list[dict[str, Any]], attacks: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[str], Any]:
+    """Wczytuje preset do pustego stanu ``Lab``; zwraca ostrzeżenia i konfigurację odczytaną z kontrolek."""
+    import streamlit as st
+
+    from gui import views as ui
+
+    monkeypatch.setattr(st, "session_state", {})
+    registry = engine.discover_plugins()
+    ranges = {"allow_plugin_ranges": True, "allow_attack_ranges": True}
+    preset = {**_sample_preset(), "source": source, "plugins": plugins, "attacks": attacks}
+    warnings_shown = ui.apply_preset_to_state(preset, registry, plan_label="Dowolny", uses_folder=True, **ranges)
+    return warnings_shown, ui.shared_configuration(registry, **ranges)
+
+
+@pytest.mark.parametrize(
+    ("plugin", "param", "stored", "accepted"),
+    [
+        ("dwt_dct", "alpha", 0.2075, 0.207),
+        ("dwt_dct", "alpha", 5.0, 0.9),
+        ("dwt_svd", "delta", 52.6, 53.0),
+        ("dwt_dct", "alpha", "0.2..0.21..0.0025", "0.200..0.210..0.002"),
+        ("dwt_svd", "delta", "100..101..0.25", "100..101..1"),
+        ("lsb", "step", "0..9..2", "1..9..2"),
+        ("dwt_dct", "wavelet", "db2", "haar"),
+    ],
+)
+def test_gui_preset_value_outside_control_steps_is_snapped_with_warning(
+    monkeypatch: pytest.MonkeyPatch, gui_dataset: str, plugin: str, param: str, stored: Any, accepted: Any
+) -> None:
+    entry = {"plugin": plugin, "params": {param: stored}}
+
+    warnings_shown, config = _apply_plugin_sweep_preset(gui_dataset, [entry], [], monkeypatch)
+
+    name = engine.get_plugin(plugin).display_name
+    assert len(warnings_shown) == 1
+    assert f"`{name}.{param}`" in warnings_shown[0]
+    assert f"`{stored}` z presetu" in warnings_shown[0] and f"przyjęto `{accepted}`" in warnings_shown[0]
+    ((_, params),) = config.plugins
+    assert {**engine.get_plugin(plugin).default_params(), **params}[param] == accepted
+
+
+def test_gui_preset_values_on_control_steps_load_unchanged(monkeypatch: pytest.MonkeyPatch, gui_dataset: str) -> None:
+    plugins = [
+        {"plugin": "dwt_dct", "params": {"alpha": 0.207}},
+        {"plugin": "dwt_dct", "params": {"alpha": "0.15..0.3..0.05"}},
+        {"plugin": "dct", "params": {"quant_scale": "0.1..0.7..0.1", "num_sets": 3}},
+    ]
+    attacks = [[{"name": "jpeg", "params": {"quality": "10..90..20"}}], [{"name": "median", "params": {"kernel": "3..9..2"}}]]
+
+    warnings_shown, config = _apply_plugin_sweep_preset(gui_dataset, plugins, attacks, monkeypatch)
+
+    profile = payload_mgr.get_profile("A")
+    requests = [(entry["plugin"], entry["params"]) for entry in plugins]
+    assert warnings_shown == []
+    assert [(entry.info.key, entry.params) for entry in engine.resolve_plugins(config.plugins, profile)] == [
+        (entry.info.key, entry.params) for entry in engine.resolve_plugins(requests, profile)
+    ]
+    assert [cascade[0] for cascade in config.attacks] == [
+        ("jpeg", {"quality": "10..90..20"}),
+        ("median", {"kernel": "3..9..2"}),
+    ]
+
+
+def test_gui_preset_attack_range_outside_control_steps_is_snapped_with_warning(
+    monkeypatch: pytest.MonkeyPatch, gui_dataset: str
+) -> None:
+    attacks = [[{"name": "median", "params": {"kernel": "4..9..3"}}], [{"name": "jpeg", "params": {"quality": "30..90..20"}}]]
+
+    warnings_shown, config = _apply_plugin_sweep_preset(gui_dataset, [{"plugin": "lsb", "params": {}}], attacks, monkeypatch)
+
+    assert len(warnings_shown) == 1
+    assert "`median.kernel`: `4..9..3` z presetu → przyjęto `3..9..2`" in warnings_shown[0]
+    assert [params for ((_, params),) in config.attacks] == [{"kernel": "3..9..2"}, {"quality": "30..90..20"}]
 
 
 def _signature_preset(text: Any = f"  {SIGNATURE_TEXT} ", signature_bits: Any = 32) -> dict[str, Any]:
@@ -3729,7 +4182,9 @@ def test_gui_signature_helpers_preview_panel_and_readiness() -> None:
     assert labels == ["HD/L 1/64", "τ_L 19", "podpis potwierdzony: tak", "odczyt dokładny: nie", "BER kanału 0.0200", "remisy 1"]
 
 
-def test_gui_signature_preset_roundtrip_and_trimmed_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gui_signature_preset_roundtrip_and_trimmed_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gui_dataset: str
+) -> None:
     import streamlit as st
 
     from gui import views as ui
@@ -3738,7 +4193,7 @@ def test_gui_signature_preset_roundtrip_and_trimmed_state(tmp_path: Path, monkey
     fake_state: dict[str, Any] = {}
     monkeypatch.setattr(st, "session_state", fake_state)
     preset = storage_mgr.validate_preset(
-        {**_signature_preset(signature_bits=128), "source": "workspace/datasets/classic", "plugins": [{"plugin": "dwt", "params": {}}]}
+        {**_signature_preset(signature_bits=128), "source": gui_dataset, "plugins": [{"plugin": "dwt", "params": {}}]}
     )
 
     warnings = ui.apply_preset_to_state(
@@ -3764,12 +4219,6 @@ def test_gui_signature_preset_roundtrip_and_trimmed_state(tmp_path: Path, monkey
     manifest = {"payload": engine.make_payload(engine.PAYLOAD_SIGNATURE, text=SIGNATURE_TEXT, signature_bits=64).manifest_entry()}
     from_manifest = ui.build_preset_from_manifest("z_sesji", "", {**manifest, "mode": "fpr", "images": ["src/example.png"], "profile": "A", "plugins": []})
     assert from_manifest["payload"]["text"] == SIGNATURE_TEXT and from_manifest["payload"]["signature_bits"] == 64
-
-
-HIDDEN_DEFAULT_CHECKPOINT = hidden_plugin.CHECKPOINTS_DIR / hidden_plugin.META_CHECKPOINT
-requires_hidden_weights = pytest.mark.skipif(
-    not HIDDEN_DEFAULT_CHECKPOINT.is_file(), reason=f"Brak wag HiDDeN: {HIDDEN_DEFAULT_CHECKPOINT}"
-)
 
 
 def test_hidden_plugin_import_and_discovery_do_not_import_torch(tmp_path: Path) -> None:

@@ -54,7 +54,6 @@ NO_LOGO_LABEL: str = "(brak – bez BER i NCC)"
 ANALYSIS_PAGE: str = "views/analysis.py"
 SESSION_QUERY: str = "session"
 PDF_NAME: str = f"raport_{storage_mgr.CURRENT_DIR_NAME}.pdf"
-ROW_COLUMNS: int = 3
 EXTRACT_OPERATION: ui.OperationSpec = ui.OperationSpec(
     "Ekstrakcja z oceną (etapy extract i evaluate)",
     "Znaki odzyskane lub wyniki oceny są niepełne; powtórz etap extract przyciskiem „Wyodrębnij i oceń”.",

@@ -33,7 +33,7 @@ Ograniczenia i pojemność:
 - 4096 bloków × 1 bit = 4096 bitów (profile A i B).
 - Przesunięcie bloku mieści się w ``[−Δ/2, Δ/2]`` (poza kompensacją obcinania), więc
   ``MSE ≈ Δ² / 12`` na blok nośny; kalibracja na ``src/example.png`` dla profilu A:
-  ``Δ = 15`` daje PSNR (RGB) 40,39 dB i SSIM 0,958 (``Δ = 14``: 40,49 dB; ``Δ = 16``: 39,59 dB).
+  ``Δ = 15`` daje PSNR (RGB) 40,42 dB i SSIM 0,9595 (``Δ = 14``: 40,98 dB; ``Δ = 16``: 39,77 dB).
 - Hiperparametry domyślne: delta=15.0, seed=42.
 
 Odstępstwa od artykułu:

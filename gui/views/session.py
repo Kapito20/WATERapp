@@ -32,6 +32,7 @@ PRESET_SOURCE_CURRENT: str = "Bieżąca sesja (current)"
 PRESET_SOURCES: tuple[str, ...] = (PRESET_SOURCE_LAB, PRESET_SOURCE_CURRENT)
 EXPORT_FORMATS: tuple[str, ...] = ("Folder", "ZIP")
 EMPTY_SLOT: str = "(pusty)"
+DAMAGED_SLOT: str = "(uszkodzony manifest)"
 STAGE_ARROW: str = " → "
 
 
@@ -112,7 +113,7 @@ def _render_preset_save() -> None:
             f"obrazy: `{len(manifest.get('images', []))}` · algorytmy: `{len(manifest.get('plugins', []))}`"
         )
     else:
-        st.caption("Bieżąca sesja jest pusta (brak manifest.json).")
+        st.caption("Bieżąca sesja jest pusta (brak czytelnego manifest.json).")
     with st.form("session-preset-save-form", border=False, height="stretch"):
         name = st.text_input(
             "Nazwa presetu",
@@ -285,7 +286,7 @@ def _render_clear() -> None:
 def _clear_notice(moved: bool) -> str:
     cleared = f"Wyczyszczono `{ui.display_path(storage_mgr.current_dir())}` i przywrócono ustawienia domyślne zakładek"
     if not moved:
-        return f"{cleared}; bieżąca sesja nie miała manifestu, więc previous/ bez zmian."
+        return f"{cleared}; bieżąca sesja nie miała czytelnego manifestu, więc previous/ bez zmian."
     return f"{cleared}; sesja jest w `{ui.display_path(storage_mgr.previous_dir())}` (przywrócenie previous cofa czyszczenie)."
 
 
@@ -308,6 +309,12 @@ def _show_notice(notice_key: str) -> None:
 def _render_current_session(current: Mapping[str, Any]) -> None:
     st.markdown("**Bieżąca sesja**")
     manifest = current["manifest"]
+    if current["error"] is not None:
+        st.warning(
+            "Manifestu bieżącej sesji nie da się odczytać. „Wyczyść bieżącą sesję” usuwa jej pliki (slot previous "
+            "pozostaje bez zmian), a „Zapisz sesję” zachowuje je w folderze workspace/saved/."
+        )
+        return
     if manifest is None:
         st.info("Brak aktywnej sesji – zacznij od zakładki Osadzanie, Lab albo Analiza.")
         return
@@ -358,7 +365,8 @@ def _slot_row(slot: Mapping[str, Any]) -> dict[str, Any]:
     manifest = slot["manifest"]
     label = ui.session_slot_label(slot["slot"])
     if manifest is None:
-        return {"slot": label, "created": EMPTY_SLOT, "mode": "", "profile": "", "obrazy": 0, "wiersze results.csv": 0}
+        state = EMPTY_SLOT if slot["error"] is None else DAMAGED_SLOT
+        return {"slot": label, "created": state, "mode": "", "profile": "", "obrazy": 0, "wiersze results.csv": slot["result_rows"]}
     return {
         "slot": label,
         "created": str(manifest.get("created", "")),

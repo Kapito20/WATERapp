@@ -25,6 +25,7 @@ CLI_PREFIX: str = ui.CLI_PREFIX
 STAGE_ARROW: str = " → "
 STATUS_SEPARATOR: str = " · "
 NO_SESSION: str = "Brak aktywnej sesji"
+DAMAGED_SESSION: str = f"Sesja: uszkodzony {storage_mgr.MANIFEST_NAME}"
 HEADER_TOOLS_KEY: str = "header-tools"
 
 ATTACK_SYNTAX: tuple[str, ...] = (
@@ -110,6 +111,8 @@ TABS: tuple[Tab, ...] = (
             'benchmark <folder> --plugin <klucz> --attack <atak> --profile A --payload signature --text "<tekst>" '
             "--signature-bits 64 [--fpr]",
             'fpr <folder> --plugin <klucz> --profile A --payload signature --text "<tekst>" --signature-bits 64',
+            "preset list",
+            "preset run <nazwa>",
         ),
         shows_attack_syntax=True,
         shows_plugin_syntax=True,
@@ -134,6 +137,9 @@ TABS: tuple[Tab, ...] = (
             "session delete <nazwa>",
             "session clear",
             "session list",
+            "preset save <nazwa> --plan <single|compare|attack_sweep|plugin_sweep|fpr> --source <obraz|folder> "
+            "--plugin <klucz>[:param=wartość,...] [--attack <atak>[:param=wartość,...]] [--overwrite]",
+            "preset delete <nazwa>",
         ),
     ),
 )
@@ -142,7 +148,10 @@ SESSION_TAB_TITLE: str = "Sesja"
 
 def session_marker() -> str:
     """Krótki znacznik bieżącej sesji z ``storage_mgr.current_status()``."""
-    manifest = storage_mgr.current_status()["manifest"]
+    status = storage_mgr.current_status()
+    if status["error"] is not None:
+        return DAMAGED_SESSION
+    manifest = status["manifest"]
     if manifest is None:
         return NO_SESSION
     stages = STAGE_ARROW.join(manifest.get("stages_done", [])) or "brak etapów"
@@ -175,7 +184,8 @@ def render_help(tab: Tab) -> None:
             f"- **Profil {name}**: `{profile.n_bits}` bitów, logo `{profile.side}x{profile.side}` px"
             for name, profile in payload_mgr.PROFILES.items()
         )
-        + "\n- Kalibracja siły: domyślne `params` wtyczek dają PSNR `40 ± 1 dB` dla profilu A."
+        + "\n- Kalibracja siły: domyślne `params` wtyczek dają PSNR `40 ± 1 dB` dla profilu A; wyjątki to LSB "
+        + "(stała siła, ok. 58 dB) i COCOA (znak widoczny, ok. 31 dB)."
         + f"\n- {ui.SIGNATURE_MODE_LABEL}: pierwsze `L` ∈ "
         + f"`{{{', '.join(map(str, payload_mgr.SIGNATURE_LENGTHS))}}}` bitów SHA3-256 tekstu (białe znaki na brzegach "
         + "obcinane, normalizacja NFC), powtórzone `r = N / L` razy na nośniku profilu; odczyt głosuje kopiami "
@@ -209,8 +219,9 @@ def _load_stylesheet(_mtime_ns: int) -> str:
 def main() -> None:
     """Arkusz ról kafelków, wielkość czcionki i obrazów, nawigacja z oknami „Styl” i „Pomoc” przy prawej krawędzi, znacznik sesji.
 
-    Znacznik sesji jest wypełniany po wykonaniu widoku, więc pokazuje stan po jego akcjach. Operacja silnika
-    zgłoszona albo w toku ukrywa nawigację i okna; wynik operacji innej zakładki stoi nad treścią strony.
+    Znacznik sesji i komunikaty o uszkodzonych plikach bieżącej sesji są wypełniane po wykonaniu widoku, więc
+    pokazują stan po jego akcjach. Operacja silnika zgłoszona albo w toku ukrywa nawigację i okna; wynik
+    operacji innej zakładki stoi nad treścią strony.
     """
     st.set_page_config(page_title="WATERapp", layout="wide", initial_sidebar_state="collapsed")
     st.html(f"<style>{_load_stylesheet(THEME_STYLESHEET.stat().st_mtime_ns)}\n{ui.style_settings_css()}</style>")
@@ -241,6 +252,7 @@ def main() -> None:
     ui.close_operation_run()
     with marker_slot:
         st.page_link(pages[SESSION_TAB_TITLE], label=session_marker())
+        ui.session_damage_notices(storage_mgr.current_dir())
 
 
 main()

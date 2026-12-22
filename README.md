@@ -33,11 +33,12 @@ Ten sam silnik (`core/engine.py`) obsługują GUI (Streamlit, 7 zakładek) i CLI
 | `dwt_svd` | CCQ-SVD | DWT-SVD | tak | A, B | Lai, Tsai, IEEE TIM 2010 |
 | `dct_stdm` | DCT-STDM (wtyczka użytkownika) | DCT | tak | A, B | Chen, Wornell, IEEE Trans. Inf. Theory 2001 |
 | `nblind_dwt_svd` | nBLIND-DWT-SVD (wtyczka użytkownika, wariant najbliższy artykułowi) | DWT-SVD | nie | A, B | Jane, Elbaşı, İlk, JART 2014 |
+| `cocoa` | COCOA (wtyczka użytkownika, znak widoczny) | DWT | nie | A, B | Tsai, J. Vis. Commun. Image Represent. 2009 |
 | `hidden` | HiDDeN (sieć neuronowa) | DL | tak | A | Zhu i in., ECCV 2018 |
 
-Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu. Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
+Wtyczki bazowe leżą w `plugins/classic/` i `plugins/deep_learning/`, wtyczki użytkownika (DCT-STDM, nBLIND-DWT-SVD, COCOA) w `workspace/plugins/` (katalog spoza Gita; DCT-STDM opracował zewnętrzny autor wyłącznie na podstawie kontraktu wtyczki i jest dołączana do wydania WMBench). COCOA osadza znak widoczny i pokazuje modularność aplikacji: tabele i wykresy oznaczają ją dopiskiem „(znak widoczny)”, a frontiera Pareto jej nie obejmuje. Docstring każdej wtyczki opisuje mapowanie równań artykułu na metody, kalibrację siły i odstępstwa od artykułu. Wtyczki nieślepe (`is_blind=False`) odczytują znak z udziałem oryginalnego nośnika.
 
-Domyślna siła każdej wtyczki (poza LSB o stałej sile) daje PSNR 40 ± 1 dB na `src/example.png`, więc odporność porównuje się przy zbliżonej niewidoczności. Lista wtyczek z parametrami i źródłem (`bazowa` / `użytkownika`): `python -m cli.cli_app plugins`.
+Domyślna siła wtyczek daje PSNR 40 ± 1 dB na `src/example.png`, więc odporność porównuje się przy zbliżonej niewidoczności. Wyjątki to LSB (stała siła, ok. 58 dB) i COCOA (znak widoczny, ok. 31 dB). Lista wtyczek z parametrami i źródłem (`bazowa` / `użytkownika`): `python -m cli.cli_app plugins`.
 
 ## Instalacja
 
@@ -64,7 +65,7 @@ Jeśli konsola Windows zgłasza `UnicodeEncodeError` (np. Git Bash ze stroną ko
 
 **Reguła 512×512.** Każdy obraz nośny jest sprowadzany do `512 x 512` bez zmiany proporcji treści: obraz o obu bokach ≥ 512 – środkowy kadr bez skalowania; krótszy bok < 512 – powiększenie (`cv2.INTER_LINEAR`) do krótszego boku 512 i kadr środkowy; obraz 512×512 bez zmian. Tę samą regułę stosuje import plików z dysku (opcjonalnie dla obszaru `x,y,width,height` obrazu pierwotnego) i atak `cropping` z obszarem.
 
-**Pomost YCbCr.** Wtyczki w skali szarości (LSB, DCT-RDH, DWT, DWT-DCT, CCQ-SVD, DCT-STDM) dostają kanał luminancji `Y` (BT.601, 8 bitów) o kształcie `(512, 512)`. Obraz ze znakiem powstaje addytywnie: `RGB + δY`, `δY = Y' − Y` (bez ponownej kwantyzacji `Cb`, `Cr`), z korektą pikseli poza gamą RGB, więc scalony obraz ma dokładnie `Y = Y'`. HiDDeN pracuje na RGB. Obrazy etapów są zapisywane wyłącznie jako PNG.
+**Pomost YCbCr.** Wtyczki w skali szarości (wszystkie poza HiDDeN) dostają kanał luminancji `Y` (BT.601, 8 bitów) o kształcie `(512, 512)`. Obraz ze znakiem powstaje addytywnie: `RGB + δY`, `δY = Y' − Y` (bez ponownej kwantyzacji `Cb`, `Cr`), z korektą pikseli poza gamą RGB, więc scalony obraz ma dokładnie `Y = Y'`. HiDDeN pracuje na RGB. Obrazy etapów są zapisywane wyłącznie jako PNG.
 
 **Profile ładunku.**
 
@@ -398,7 +399,7 @@ Każda nowa analiza przenosi `current/` do `previous/`, więc wcześniejszą ses
 Wtyczka `hidden` (`plugins/deep_learning/hidden_plugin.py`) to sieć HiDDeN (Zhu i in., ECCV 2018) z wagami replikacji Meta (`hidden_replicate.pth`), tylko dla Profilu A. Model niesie 48 bitów, więc obraz dzielony jest na 64 kafle 64×64, a każdy bit zapisywany jest 3 razy z głosowaniem większościowym. Domyślne `strength=1.0` daje PSNR ok. 40 dB przy niezerowym BER bez ataku (na `bows2_100` z logo: 40,3 dB, BER 0,086), więc wiersze z atakiem nie przechodzą warunku spójności bazowej – HiDDeN porównuje się metrykami ciągłymi i raportuje osobno od metod klasycznych. `strength=2.0` daje BER ≤ 0,01 przy ok. 34 dB. Wagi własne `hidden64.pt` (wynik negatywny, BER ok. 0,29) wybiera `-p hidden:checkpoint=hidden64.pt`.
 
 ```bash
-python test.py --plugin plugins/deep_learning/hidden_plugin.py --profile A --psnr-range 39 41
+python test.py --plugin plugins/deep_learning/hidden_plugin.py --profile A --max-ber 0.05   # BER bez ataku 0,037 przy 40,1 dB
 python -m training.train_hidden --data workspace/datasets/coco9k            # wagi własne: checkpoint i stan po każdej epoce
 python -m training.train_hidden --data workspace/datasets/coco9k --resume   # kontynuacja po przerwaniu
 ```
@@ -406,7 +407,7 @@ python -m training.train_hidden --data workspace/datasets/coco9k --resume   # ko
 ## Testy i narzędzia deweloperskie
 
 ```bash
-pytest tests/
+pytest tests/                                                                  # bez zbiorów, wag i wtyczek spoza Gita część testów jest pomijana
 python test.py --plugin plugins/classic/dwt_svd_plugin.py --psnr-range 39 41   # szybka kontrola kontraktu jednej wtyczki
 python test_plugin.py --plugin plugins/classic/dwt_svd_plugin.py               # pełny zestaw kontroli jak przy wczytaniu
 pre-commit run --all-files                                                     # zakaz I/O, print i importów GUI we wtyczkach

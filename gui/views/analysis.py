@@ -15,7 +15,7 @@ GUI nie liczy statystyk.
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 import math
 from pathlib import Path
@@ -173,7 +173,6 @@ MARK_GRID_SIZE: int = 128
 MARK_DIALOG_SIZE: int = 384
 ZERO_WIDTH_SPACE: str = "​"
 
-VARIANT_SYMBOLS: tuple[str, ...] = report_mgr.PLOTLY_SERIES_MARKERS
 ATTACK_SYMBOLS: tuple[str, ...] = (
     "circle",
     "square",
@@ -328,6 +327,7 @@ class ChartContext:
     filtered_results: pd.DataFrame | None = None
     fpr_tables: report_mgr.FprTables | None = None
     heatmap_colorscale: str = report_mgr.DEFAULT_HEATMAP_COLORSCALE
+    labels: Mapping[report_mgr.SeriesKey, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -355,10 +355,16 @@ def render() -> None:
     if second is not None:
         _render_session_comparison(session, second)
 
-    results = ui.session_results(session)
-    if storage_mgr.evaluation_incomplete(session):
+    damages = ui.session_damages(session)
+    if session != storage_mgr.current_dir():
+        # Komunikaty bieżącej sesji stoją już pod znacznikiem sesji (gui/app.py).
+        ui.session_damage_notices(session)
+    manifest_readable = storage_mgr.MANIFEST_NAME not in damages
+    results = ui.session_results(session) if manifest_readable else None
+    if manifest_readable and storage_mgr.evaluation_incomplete(session):
         st.warning(storage_mgr.EVALUATION_INCOMPLETE_MESSAGE)
-    has_fpr = storage_mgr.fpr_results_path(session).is_file()
+    fpr_path = storage_mgr.fpr_results_path(session)
+    has_fpr = manifest_readable and fpr_path.is_file() and fpr_path.name not in damages
     signature_results = ui.session_signature_results(session)
     if results is None and has_fpr:
         _render_fpr(session, None)
@@ -381,7 +387,7 @@ def render() -> None:
         export_clicked = st.button(
             "Eksport PDF",
             type="secondary",
-            disabled=not storage_mgr.manifest_path(session).is_file(),
+            disabled=ui.session_manifest(session) is None,
             help=(
                 "Raport PDF wybranej sesji, jak CLI report --pdf; przy włączonym zestawieniu "
                 "z drugą sesją – raport zestawienia, jak CLI report --pdf --compare."
@@ -912,6 +918,7 @@ def _render_scenarios(session: Path, results: pd.DataFrame, has_fpr: bool, signa
                 filtered_results=filtered_results,
                 fpr_tables=fpr_tables,
                 heatmap_colorscale=colorscale,
+                labels=labels,
             ),
         )
         for index, (scenario, table) in enumerate(scenarios)
@@ -973,9 +980,14 @@ def _session_scenarios(session: Path, selection: ChartSelection) -> list[tuple[r
 def _scenario_tables(
     session: str, mtime_ns: int, series: tuple[report_mgr.SeriesKey, ...], attacks: tuple[str, ...]
 ) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
-    """Scenariusze ``detect_scenarios`` wyników ``select_results`` z tabelami ``scenario_table``."""
-    results = report_mgr.select_results(storage_mgr.read_results(Path(session)), series, attacks)
-    return [(scenario, report_mgr.scenario_table(results, scenario)) for scenario in report_mgr.detect_scenarios(results)]
+    """Scenariusze ``detect_scenarios`` wyników ``select_results`` z tabelami ``scenario_table`` i etykietami pełnej sesji."""
+    session_rows = storage_mgr.read_results(Path(session))
+    labels = report_mgr.series_labels(session_rows)
+    results = report_mgr.select_results(session_rows, series, attacks)
+    return [
+        (scenario, report_mgr.with_series_labels(report_mgr.scenario_table(results, scenario), labels))
+        for scenario in report_mgr.detect_scenarios(results)
+    ]
 
 
 @st.fragment
@@ -1733,17 +1745,6 @@ def _robustness_raw_rows(frame: pd.DataFrame, scenario: report_mgr.Scenario, con
     return raw if show_distribution else None
 
 
-def _robustness_sweep_line(
-    frame: pd.DataFrame,
-    metric: str,
-    sweep: report_mgr.DegradationNumericSweep,
-    uncertainty: str = report_mgr.DEFAULT_UNCERTAINTY_MODE,
-) -> go.Figure:
-    """Przebieg jednego parametru liczbowego jednej wtyczki dla 1 wariantu ataku: dokładna łamana punkt-do-punktu."""
-    figure, _, _ = _single_metric_comparison_figure(frame, metric, include_attack=True, uncertainty=uncertainty)
-    return figure
-
-
 def _robustness_multi_attack_figure(
     frame: pd.DataFrame,
     metric: str,
@@ -2091,7 +2092,9 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
         if not selected_subfamilies:
             st.info("Zaznacz co najmniej jedną podrodzinę ataków, aby wyświetlić wykres kompromisu.")
             return
-        subfamily_table = report_mgr.tradeoff_subfamily_table(context.filtered_results, selected_subfamilies)
+        subfamily_table = report_mgr.with_series_labels(
+            report_mgr.tradeoff_subfamily_table(context.filtered_results, selected_subfamilies), context.labels
+        )
         subfamily_table = subfamily_table.assign(
             **{
                 SERIES_COLUMN: subfamily_table[report_mgr.PLUGIN_LABEL_COLUMN],
@@ -2499,11 +2502,7 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
         if context.filtered_results is not None
         else pd.DataFrame()
     )
-    ref_frame = (
-        _chart_frame(ref_table, report_mgr.series_labels(context.filtered_results))
-        if not ref_table.empty and context.filtered_results is not None
-        else pd.DataFrame()
-    )
+    ref_frame = _chart_frame(ref_table, context.labels) if not ref_table.empty else pd.DataFrame()
 
     x_bounds: tuple[float, float] | None = None
     if numeric_values and not frame.empty:
@@ -3910,8 +3909,7 @@ def _tpr_attack_chart(tpr: pd.DataFrame) -> None:
 
 
 def _session_fpr_tables(session: Path, series: tuple[report_mgr.SeriesKey, ...] | None) -> report_mgr.FprTables:
-    results_path = storage_mgr.results_path(session)
-    results_mtime_ns = results_path.stat().st_mtime_ns if results_path.is_file() else 0
+    results_mtime_ns = storage_mgr.results_path(session).stat().st_mtime_ns if ui.session_results(session) is not None else 0
     fpr_mtime_ns = storage_mgr.fpr_results_path(session).stat().st_mtime_ns
     return _fpr_tables(str(session), fpr_mtime_ns, results_mtime_ns, series)
 
@@ -3920,13 +3918,17 @@ def _session_fpr_tables(session: Path, series: tuple[report_mgr.SeriesKey, ...] 
 def _fpr_tables(
     session: str, fpr_mtime_ns: int, results_mtime_ns: int, series: tuple[report_mgr.SeriesKey, ...] | None
 ) -> report_mgr.FprTables:
-    """``report_mgr.fpr_tables`` wybranych wariantów, buforowane po czasach modyfikacji obu plików wyników."""
+    """``report_mgr.fpr_tables`` wybranych wariantów z etykietami pełnej sesji, buforowane po czasach modyfikacji obu plików."""
     fpr_results = storage_mgr.read_fpr_results(Path(session))
     results = storage_mgr.read_results(Path(session)) if results_mtime_ns else None
+    labels = report_mgr.series_labels(fpr_results)
     if series is not None:
         fpr_results = report_mgr.select_results(fpr_results, series)
         results = report_mgr.select_results(results, series) if results is not None else None
-    return report_mgr.fpr_tables(fpr_results, results)
+    tables = report_mgr.fpr_tables(fpr_results, results)
+    return report_mgr.FprTables(
+        *(report_mgr.with_series_labels(table, labels) for table in (tables.rows, tables.summary, tables.curve, tables.tpr))
+    )
 
 
 def _fpr_badges(tables: report_mgr.FprTables) -> list[ui.Badge]:
@@ -4056,10 +4058,13 @@ def _signature_scenario_tables(
     series: tuple[report_mgr.SeriesKey, ...] | None,
     attacks: tuple[str, ...] | None,
 ) -> list[tuple[report_mgr.Scenario, pd.DataFrame]]:
-    """Scenariusze ``detect_signature_scenarios`` wierszy ``select_results`` z tabelami ``signature_scenario_table``."""
-    rows = report_mgr.select_results(storage_mgr.read_signature_results(Path(session)), series, attacks)
+    """Scenariusze ``detect_signature_scenarios`` wierszy ``select_results`` z tabelami ``signature_scenario_table`` jak ``_scenario_tables``."""
+    session_rows = storage_mgr.read_signature_results(Path(session))
+    labels = report_mgr.series_labels(session_rows)
+    rows = report_mgr.select_results(session_rows, series, attacks)
     return [
-        (scenario, report_mgr.signature_scenario_table(rows, scenario)) for scenario in report_mgr.detect_signature_scenarios(rows)
+        (scenario, report_mgr.with_series_labels(report_mgr.signature_scenario_table(rows, scenario), labels))
+        for scenario in report_mgr.detect_signature_scenarios(rows)
     ]
 
 

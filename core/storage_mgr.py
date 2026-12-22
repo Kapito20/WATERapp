@@ -15,12 +15,14 @@ import functools
 import hashlib
 import inspect
 import json
+import os
 import platform
 import re
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import zipfile
 from collections import Counter
@@ -103,6 +105,9 @@ SWAP_DIR_PREFIX: str = ".swap-"
 RESTORE_STAGING_PREFIX: str = ".restore-"
 SAVE_STAGING_PREFIX: str = ".save-"
 LOCK_NAME: str = ".lock"
+TEMPORARY_FILE_SUFFIX: str = ".tmp"
+REPLACE_ATTEMPTS: int = 20
+REPLACE_RETRY_SECONDS: float = 0.05
 IMPORT_STAGING_PREFIX: str = ".import-"
 IMPORT_REPLACED_PREFIX: str = ".replaced-"
 OPERATION_LABELS: Mapping[str, str] = {
@@ -189,6 +194,9 @@ SIGNATURE_RESULT_COLUMNS: tuple[str, ...] = (
 po głosowaniu większościowym, ``marked = False`` – obraz nieznakowany z planu FPR; ``raw_ber`` – BER kanału
 przed głosowaniem, ``copies`` – pełne kopie podpisu w ``capacity_bits``."""
 SIGNATURE_BOOL_COLUMNS: tuple[str, ...] = ("marked", "verified", "exact")
+RESULT_KEY_COLUMNS: tuple[str, ...] = ("image", "plugin", "params", "attack", "attack_params")
+"""Kolumny identyfikujące wiersz ``results.csv``; plik bez nich jest uszkodzony (nowsze kolumny metryk mogą nie istnieć)."""
+FPR_KEY_COLUMNS: tuple[str, ...] = ("image", "plugin", "params", "reference_image")
 
 ANALYSIS_MODES: tuple[str, ...] = ("single", "benchmark", "fpr")
 
@@ -421,10 +429,11 @@ def clear_current(workspace: Path = WORKSPACE_DIR) -> None:
 def clear_session(workspace: Path = WORKSPACE_DIR) -> bool:
     """Czyści bieżącą sesję: przenosi ``current/`` do ``previous/`` (jak nowa analiza) i zostawia pusty ``current/``.
 
-    Przywrócenie ``previous`` cofa czyszczenie; ``saved/`` pozostaje bez zmian.
+    Przywrócenie ``previous`` cofa czyszczenie; ``saved/`` pozostaje bez zmian. Sesja z uszkodzonym
+    manifestem jest usuwana, a ``previous/`` pozostaje bez zmian (``move_current_to_previous``).
 
     Returns:
-        ``True``, gdy sesja trafiła do ``previous/``; ``False``, gdy ``current/`` nie miał ``manifest.json``.
+        ``True``, gdy sesja trafiła do ``previous/``; ``False``, gdy ``current/`` nie miał czytelnego ``manifest.json``.
     """
     moved = move_current_to_previous(workspace)
     clear_current(workspace)
@@ -435,14 +444,14 @@ def clear_session(workspace: Path = WORKSPACE_DIR) -> bool:
 def move_current_to_previous(workspace: Path = WORKSPACE_DIR) -> bool:
     """Przenosi bieżącą sesję do ``previous/`` przed nową analizą (wcześniejsza ``previous/`` jest usuwana).
 
-    Przeniesienie następuje tylko wtedy, gdy ``current/`` zawiera ``manifest.json``; pusty
-    ``current/`` nie nadpisuje ``previous/``.
+    Przeniesienie następuje tylko wtedy, gdy ``current/`` zawiera czytelny ``manifest.json``: ani pusty
+    ``current/``, ani sesja z uszkodzonym manifestem nie nadpisuje poprzedniej sesji w ``previous/``.
 
     Returns:
         ``True``, gdy sesja została przeniesiona.
     """
     source = current_dir(workspace)
-    if not manifest_path(source).is_file():
+    if not _has_readable_manifest(source):
         return False
     target = previous_dir(workspace)
     _clear_directory(target)
@@ -464,7 +473,7 @@ def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
         Katalog ``current/``.
 
     Raises:
-        ValueError: Slot ``current`` lub niedozwolona nazwa sesji.
+        ValueError: Slot ``current``, niedozwolona nazwa sesji albo uszkodzony ``manifest.json`` slotu.
         FileNotFoundError: Slot nie zawiera sesji (brak ``manifest.json``).
         WorkspaceBusyError: Inna operacja na slotach sesji jest w toku.
     """
@@ -473,6 +482,7 @@ def restore_session(slot: str, workspace: Path = WORKSPACE_DIR) -> Path:
     source = session_slot_dir(slot, workspace)
     if not manifest_path(source).is_file():
         raise FileNotFoundError(f"Slot {slot!r} nie zawiera sesji (brak {MANIFEST_NAME}).")
+    read_manifest(source)
     if slot == PREVIOUS_DIR_NAME:
         _swap_current_and_previous(workspace)
     else:
@@ -812,12 +822,21 @@ def new_manifest(
 def write_manifest(manifest: Mapping[str, Any], workspace: Path = WORKSPACE_DIR) -> Path:
     """Zapisuje ``manifest.json`` bieżącej sesji (UTF-8, wcięcia 2).
 
+    Treść powstaje w pliku tymczasowym w ``current/``, a manifest zastępuje jedna zamiana pliku, więc
+    zapis przerwany w dowolnym miejscu zostawia poprzednią wersję zamiast uciętego pliku.
+
     Returns:
         Ścieżka zapisanego pliku.
     """
     path = manifest_path(current_dir(workspace))
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary = path.with_name(f".{path.name}{TEMPORARY_FILE_SUFFIX}")
+    try:
+        temporary.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _replace_file(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -826,11 +845,72 @@ def read_manifest(session: Path | None = None) -> dict[str, Any]:
 
     Raises:
         FileNotFoundError: Sesja nie ma manifestu (brak wykonanego etapu ``embed``).
+        ValueError: Plik jest pusty, ucięty albo nie jest obiektem JSON (nazwa pliku i wskazówka w komunikacie).
     """
     path = manifest_path(current_dir() if session is None else Path(session))
     if not path.is_file():
         raise FileNotFoundError(f"Brak pliku {path}; najpierw wykonaj etap embed.")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(_damaged_file_message(path)) from error
+    if not isinstance(manifest, dict):
+        raise ValueError(_damaged_file_message(path))
+    return manifest
+
+
+def _has_readable_manifest(session: Path) -> bool:
+    """Czy sesja ma manifest, który daje się odczytać; bez niego katalog nie jest sesją.
+
+    Brak dostępu do pliku (``PermissionError``) nie oznacza uszkodzenia, dlatego przerywa operację wyjątkiem.
+    """
+    if not manifest_path(session).is_file():
+        return False
+    try:
+        read_manifest(session)
+    except ValueError:
+        return False
+    return True
+
+
+def _damaged_file_message(path: Path) -> str:
+    """Komunikat o pliku sesji, którego nie da się odczytać: nazwa pliku i wyjście właściwe dla pliku i slotu.
+
+    ``results.csv`` odtwarza etap ``extract`` z obrazów sesji, pozostałe tabele – dopiero ponowna analiza,
+    a bez manifestu sesja jest nieczytelna w całości.
+    """
+    slot = path.parent.name
+    if slot == CURRENT_DIR_NAME:
+        repair = {MANIFEST_NAME: "Wyczyść", RESULTS_NAME: "Powtórz etap extract albo wyczyść"}
+        action = repair.get(path.name, "Powtórz analizę albo wyczyść")
+        hint = f"{action} bieżącą sesję (zakładka Sesja, „Wyczyść bieżącą sesję”, albo CLI session clear)."
+    elif path.name == RESULTS_NAME:
+        hint = f"Przywróć sesję {slot} do current i powtórz etap extract."
+    elif slot == PREVIOUS_DIR_NAME:
+        hint = f"Slot {PREVIOUS_DIR_NAME} zastąpi następna analiza."
+    elif path.name == MANIFEST_NAME:
+        hint = (
+            "Sesji nie da się przywrócić; jej obrazy i pliki CSV pozostają w folderze, a usuwa ją zakładka Sesja "
+            "(„Usuń sesję”) albo CLI session delete."
+        )
+    else:
+        hint = "Plik odtworzy ponowna analiza; pozostałe pliki sesji są bez zmian."
+    return f"Plik sesji {display_path(path)} jest pusty albo uszkodzony. {hint}"
+
+
+def _read_session_table(path: Path, key_columns: Sequence[str], text_columns: Sequence[str]) -> pd.DataFrame:
+    """Tabela CSV sesji z kolumnami ``text_columns`` wczytanymi jako tekst.
+
+    Raises:
+        ValueError: Plik jest pusty, nieczytelny albo nie ma kolumn ``key_columns`` (np. zera po awarii zasilania).
+    """
+    try:
+        table = pd.read_csv(path, dtype=dict.fromkeys(text_columns, str))
+    except ValueError as error:
+        raise ValueError(_damaged_file_message(path)) from error
+    if not set(key_columns) <= set(table.columns):
+        raise ValueError(_damaged_file_message(path))
+    return table
 
 
 def manifest_path(session: Path) -> Path:
@@ -849,6 +929,9 @@ def evaluation_incomplete(session: Path) -> bool:
     Etap zapisuje manifest bez siebie na starcie i dopisuje się dopiero na końcu, a ``evaluate``
     dopisuje wiersze ``results.csv`` pojedynczo, więc taki stan zostawia wyłącznie przerwana ocena
     (Ctrl+C w CLI, przerwanie operacji w GUI, zakończenie procesu).
+
+    Raises:
+        ValueError: Uszkodzony ``manifest.json`` sesji (``read_manifest``).
     """
     session = Path(session)
     if not results_path(session).is_file() or not manifest_path(session).is_file():
@@ -898,11 +981,12 @@ def read_results(session: Path | None = None) -> pd.DataFrame:
 
     Raises:
         FileNotFoundError: Sesja nie ma pliku wyników.
+        ValueError: Plik jest pusty albo uszkodzony (nazwa pliku i wskazówka w komunikacie).
     """
     path = results_path(current_dir() if session is None else Path(session))
     if not path.is_file():
         raise FileNotFoundError(f"Brak pliku {path}; najpierw wykonaj etap extract.")
-    results = pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str})
+    results = _read_session_table(path, RESULT_KEY_COLUMNS, ("params", "attack_params", "profile"))
     extra = [column for column in results.columns if column not in RESULT_COLUMNS]
     return results.reindex(columns=[*RESULT_COLUMNS, *extra])
 
@@ -939,11 +1023,12 @@ def read_fpr_results(session: Path | None = None) -> pd.DataFrame:
 
     Raises:
         FileNotFoundError: Sesja nie ma pliku planu FPR (sesje bez planu FPR, także w starszym formacie).
+        ValueError: Plik jest pusty albo uszkodzony (nazwa pliku i wskazówka w komunikacie).
     """
     path = fpr_results_path(current_dir() if session is None else Path(session))
     if not path.is_file():
         raise FileNotFoundError(f"Brak pliku {path}; uruchom plan analizy FPR (CLI fpr albo benchmark --fpr).")
-    results = pd.read_csv(path, dtype={"params": str, "profile": str, "reference_image": str})
+    results = _read_session_table(path, FPR_KEY_COLUMNS, ("params", "profile", "reference_image"))
     results["reference_image"] = results["reference_image"].fillna("")
     extra = [column for column in results.columns if column not in FPR_RESULT_COLUMNS]
     return results.reindex(columns=[*FPR_RESULT_COLUMNS, *extra])
@@ -991,11 +1076,16 @@ def read_signature_results(session: Path | None = None) -> pd.DataFrame:
 
     Sesja bez pliku (tryby ``logo`` i ``random``, starsze sesje) daje pustą ramkę z tymi kolumnami, bez błędu.
     Kolumny ``marked``, ``verified`` i ``exact`` są typu ``bool``.
+
+    Raises:
+        ValueError: Plik jest pusty albo uszkodzony (nazwa pliku i wskazówka w komunikacie).
     """
     path = signature_results_path(current_dir() if session is None else Path(session))
     if not path.is_file():
         return pd.DataFrame(columns=list(SIGNATURE_RESULT_COLUMNS))
-    results = pd.read_csv(path, dtype={"params": str, "attack_params": str, "profile": str, "payload": str})
+    results = _read_session_table(
+        path, (*RESULT_KEY_COLUMNS, *SIGNATURE_BOOL_COLUMNS), ("params", "attack_params", "profile", "payload")
+    )
     for column in SIGNATURE_BOOL_COLUMNS:
         results[column] = results[column].map(as_bool).astype(bool)
     extra = [column for column in results.columns if column not in SIGNATURE_RESULT_COLUMNS]
@@ -1005,24 +1095,67 @@ def read_signature_results(session: Path | None = None) -> pd.DataFrame:
 def _signature_rows_with_marked(path: Path, marked: bool) -> list[dict[str, str]]:
     if not path.is_file():
         return []
-    with path.open(encoding="utf-8", newline="") as signature_file:
-        return [row for row in csv.DictReader(signature_file) if as_bool(row.get("marked")) == marked]
+    try:
+        with path.open(encoding="utf-8", newline="") as signature_file:
+            return [row for row in csv.DictReader(signature_file) if as_bool(row.get("marked")) == marked]
+    except (ValueError, csv.Error) as error:
+        raise ValueError(_damaged_file_message(path)) from error
 
 
 def session_status(session: Path) -> dict[str, Any]:
-    """Stan sesji w katalogu ``session``: manifest (lub ``None``), liczba obrazów w etapach, liczba wierszy wyników."""
+    """Stan sesji w katalogu ``session``: manifest, liczba obrazów w etapach, liczba wierszy wyników i błąd odczytu.
+
+    Nieczytelny manifest daje ``manifest = None`` i komunikat w polu ``error`` (``None`` bez błędu) zamiast
+    wyjątku, więc uszkodzony slot nie blokuje listy slotów.
+    """
     session = Path(session)
-    manifest = read_manifest(session) if manifest_path(session).is_file() else None
-    results_file = results_path(session)
-    result_rows = 0
-    if results_file.is_file():
-        with results_file.open(encoding="utf-8", newline="") as handle:
-            result_rows = max(sum(1 for _ in csv.reader(handle)) - 1, 0)
+    manifest: dict[str, Any] | None = None
+    error: str | None = None
+    if manifest_path(session).is_file():
+        try:
+            manifest = read_manifest(session)
+        except (OSError, ValueError) as damage:
+            error = str(damage)
     return {
         "manifest": manifest,
         "stages": {stage: _count_stage_images(session / stage) for stage in STAGE_DIRS},
-        "result_rows": result_rows,
+        "result_rows": _count_result_rows(results_path(session)),
+        "error": error,
     }
+
+
+def session_data_files(session: Path) -> dict[Path, Callable[[Path], Any]]:
+    """Pliki danych sesji (manifest i tabele CSV) z funkcjami, które je odczytują."""
+    return {
+        manifest_path(session): read_manifest,
+        results_path(session): read_results,
+        fpr_results_path(session): read_fpr_results,
+        signature_results_path(session): read_signature_results,
+    }
+
+
+def damaged_session_files(session: Path) -> dict[str, str]:
+    """Pliki sesji, których nie da się odczytać: nazwa pliku → komunikat odczytu; pusty słownik – brak uszkodzeń."""
+    damages: dict[str, str] = {}
+    for path, reader in session_data_files(Path(session)).items():
+        if not path.is_file():
+            continue
+        try:
+            reader(Path(session))
+        except ValueError as error:
+            damages[path.name] = str(error)
+    return damages
+
+
+def _count_result_rows(path: Path) -> int:
+    """Liczba wierszy ``results.csv`` bez nagłówka; 0 dla pliku nieobecnego, pustego albo nieczytelnego."""
+    if not path.is_file():
+        return 0
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return max(sum(1 for _ in csv.reader(handle)) - 1, 0)
+    except (OSError, ValueError, csv.Error):
+        return 0
 
 
 def current_status(workspace: Path = WORKSPACE_DIR) -> dict[str, Any]:
@@ -1406,6 +1539,22 @@ def _move_contents(source: Path, target: Path) -> None:
     for entry in source.iterdir():
         if entry.name != PLACEHOLDER_NAME:
             shutil.move(str(entry), str(target / entry.name))
+
+
+def _replace_file(source: Path, target: Path) -> None:
+    """Zastępuje plik ``target`` plikiem ``source`` jedną operacją systemu plików (``os.replace``).
+
+    Windows odmawia zamiany, gdy ``target`` jest w tej chwili otwarty (odczyt w drugiej karcie GUI, skaner
+    antywirusowy), dlatego zamiana jest ponawiana do ``REPLACE_ATTEMPTS`` razy.
+    """
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS:
+                raise
+            time.sleep(REPLACE_RETRY_SECONDS)
 
 
 def _swap_current_and_previous(workspace: Path) -> None:

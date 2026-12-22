@@ -786,6 +786,63 @@ def test_analysis_tradeoff_chart_marks_visible_plugin_and_excludes_it_from_paret
     assert any(report_mgr.VISIBLE_PARETO_NOTE in caption for caption in captions)
 
 
+SELECTED_VARIANT: report_mgr.SeriesKey = ("dct", storage_mgr.canonical_json({"quant_scale": 0.5, "seed": 42}))
+"""Jedyny wariant wybrany w filtrze ``Analizy``; sesja ma trzy warianty tej wtyczki."""
+
+
+def _variant_labels(tables: Sequence[pd.DataFrame]) -> set[str]:
+    return {label for table in tables for label in table[report_mgr.PLUGIN_LABEL_COLUMN]}
+
+
+def test_with_series_labels_restores_params_of_single_selected_variant(results: pd.DataFrame) -> None:
+    labels = report_mgr.series_labels(results)
+    selected = report_mgr.select_results(results, [SELECTED_VARIANT])
+    table = report_mgr.tradeoff_subfamily_table(selected, report_mgr.available_attack_subfamilies(selected))
+
+    relabelled = report_mgr.with_series_labels(table, labels)
+
+    assert labels[SELECTED_VARIANT] == "DCT-RDH (quant_scale=0.5)"
+    assert _variant_labels([table]) == {"DCT-RDH"} and _variant_labels([relabelled]) == {labels[SELECTED_VARIANT]}
+    assert _variant_labels([report_mgr.with_series_labels(table, {})]) == {"DCT-RDH"}
+    unchanged = [column for column in table.columns if column != report_mgr.PLUGIN_LABEL_COLUMN]
+    pd.testing.assert_frame_equal(relabelled[unchanged], table[unchanged])
+
+
+def test_analysis_tables_of_single_variant_keep_session_labels(results: pd.DataFrame, tmp_path: Path) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_series_labels")
+    results.to_csv(storage_mgr.results_path(tmp_path), index=False)
+    _synthetic_fpr_results().to_csv(storage_mgr.fpr_results_path(tmp_path), index=False)
+    attacks = tuple(report_mgr.attack_names(results))
+    expected = {report_mgr.series_labels(results)[SELECTED_VARIANT]}
+
+    scenarios = analysis._scenario_tables(str(tmp_path), 0, (SELECTED_VARIANT,), attacks)
+    fpr = analysis._fpr_tables(str(tmp_path), 0, 1, (SELECTED_VARIANT,))
+
+    assert report_mgr.SCENARIO_TRADEOFF in {scenario.kind for scenario, _ in scenarios}
+    assert _variant_labels([table for _, table in scenarios]) == expected
+    assert _variant_labels([fpr.rows, fpr.summary, fpr.curve, fpr.tpr]) == expected
+
+
+def test_analysis_tradeoff_of_single_variant_shows_session_label(results: pd.DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_single_tradeoff")
+    figures: list[Any] = []
+    monkeypatch.setattr(analysis, "_show_chart", lambda figure, *args, **kwargs: figures.append(figure))
+    labels = report_mgr.series_labels(results)
+    selected = report_mgr.select_results(results, [SELECTED_VARIANT])
+    scenario = _scenario(selected, report_mgr.SCENARIO_TRADEOFF)
+    frame = analysis._chart_frame(report_mgr.scenario_table(selected, scenario), labels)
+
+    analysis._tradeoff_chart(
+        frame,
+        scenario,
+        analysis.ChartContext(
+            session=Path("sesja"), metric="ber", image=None, key="single", filtered_results=selected, labels=labels
+        ),
+    )
+
+    assert labels[SELECTED_VARIANT] in figures[0].to_json()
+
+
 def test_export_pdf_of_session_with_dl_attacks_draws_family_series(
     results: pd.DataFrame, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1266,15 +1323,13 @@ def test_degradation_numeric_sweep_and_series_colors(results: pd.DataFrame) -> N
 
     assert sweep is not None
     assert (sweep.plugin_name, sweep.param_name, sweep.min_value, sweep.max_value) == ("DCT-RDH", "quant_scale", 0.5, 1.5)
-    assert "quant_scale" in report_mgr.degradation_sweep_note(sweep)
-    assert ".md" not in report_mgr.degradation_sweep_note(sweep) and "§" not in report_mgr.degradation_sweep_note(sweep)
 
     non_numeric = dct_table.assign(params=['{"extraction_levels": "all"}' if index % 2 == 0 else '{"extraction_levels": "coarsest"}' for index in range(len(dct_table))])
     assert report_mgr.degradation_numeric_sweep(non_numeric) is None
 
     full_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_DEGRADATION))
     assert report_mgr.degradation_numeric_sweep(full_table) is None
-    colors = report_mgr.degradation_series_colors(full_table)
+    colors = report_mgr.series_variant_colors(full_table)
     assert colors["LSB"] == report_mgr.plugin_color("lsb")
     dct_colors = [colors["DCT-RDH (quant_scale=0.5)"], colors["DCT-RDH (quant_scale=1.0)"], colors["DCT-RDH (quant_scale=1.5)"]]
     assert len(set(dct_colors)) == 3
@@ -1413,7 +1468,7 @@ def test_unified_charts_variant_colors_low_values_and_clean_hover(results: pd.Da
     sweep_frame = analysis._chart_frame(sweep_table, report_mgr.series_labels(dct_only))
     sweep_info = report_mgr.degradation_numeric_sweep(sweep_frame)
     assert sweep_info is not None
-    sweep_fig = analysis._robustness_sweep_line(sweep_frame, "ber", sweep_info)
+    sweep_fig = analysis._single_metric_comparison_figure(sweep_frame, "ber", include_attack=True)[0]
     analysis._apply_zero_floor(sweep_fig, "ber")
     assert sweep_fig.layout.yaxis.range[0] == pytest.approx(report_mgr.ZERO_FLOOR_MARGIN)
     line_marker_traces = [trace for trace in sweep_fig.data if getattr(trace, "mode", "") == "lines+markers"]
@@ -1468,22 +1523,12 @@ def _large_mixed_session_results() -> pd.DataFrame:
     return pd.DataFrame(rows, columns=list(storage_mgr.RESULT_COLUMNS))
 
 
-def test_approximation_curve_plugin_sweeps_and_large_session_readability(
+def test_plugin_sweeps_and_large_session_readability(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     from gui.views import analysis
 
-    # 1. Krzywa aproksymacji LOESS: bez ekstrapolacji, przycięta do dziedziny BER [0, 1], obsługa duplikatów X i małych n.
-    x = np.linspace(8.0, 253.0, 50)
-    y = np.clip(0.5 * np.exp(-0.03 * (x - 8.0)) - 0.02, 0.0, 1.0)
-    gx, gy = report_mgr.approximation_curve(x, y, metric="ber")
-    assert gx[0] == pytest.approx(8.0) and gx[-1] == pytest.approx(253.0)
-    assert (gy >= 0.0).all() and (gy <= 1.0).all()
-    assert np.mean(np.abs(np.interp(x, gx, gy) - y)) < 0.02
-    dup_x, dup_y = report_mgr.approximation_curve([10.0, 10.0, 20.0, 20.0], [0.2, 0.4, 0.1, 0.3], metric="ber")
-    assert len(dup_x) == 2 and list(dup_y) == pytest.approx([0.3, 0.2])
-
-    # 2. Duża sesja mieszana (1 odniesienie + 40 wartości przebiegu = 41 serii): wykrywanie przebiegu i próbka przekrojowa.
+    # 1. Duża sesja mieszana (1 odniesienie + 40 wartości przebiegu = 41 serii): wykrywanie przebiegu i próbka przekrojowa.
     large = _large_mixed_session_results()
     quality_table = report_mgr.scenario_table(large, _scenario(large, report_mgr.SCENARIO_QUALITY))
     sweeps = report_mgr.plugin_numeric_sweeps(quality_table)
@@ -1495,7 +1540,7 @@ def test_approximation_curve_plugin_sweeps_and_large_session_readability(
     assert "LSB" in sample
     assert "DCT-RDH (quant_scale=0.2)" in sample and "DCT-RDH (quant_scale=4.1)" in sample
 
-    # 3. Wykresy porównawcze GUI dla 41 serii: brak słupków, dokładne łamane punkt-do-punktu, linia odniesienia LSB
+    # 2. Wykresy porównawcze GUI dla 41 serii: brak słupków, dokładne łamane punkt-do-punktu, linia odniesienia LSB
     # oraz brak zniekształconego wykresu degradacji dla sesji z samym przebiegiem parametru wtyczki.
     labels = report_mgr.series_labels(large)
     quality_frame = analysis._chart_frame(quality_table, labels)
@@ -1505,7 +1550,7 @@ def test_approximation_curve_plugin_sweeps_and_large_session_readability(
     assert any("LSB (odniesienie:" in (trace.name or "") for trace in q_fig.data)
     assert report_mgr.SCENARIO_DEGRADATION not in {scenario.kind for scenario in report_mgr.detect_scenarios(large)}
 
-    # 4. Raport PDF dla 41 serii: wielostronicowa macierz BER (2 strony dla 41 > 24), brak ostrzeżeń o glifach.
+    # 3. Raport PDF dla 41 serii: wielostronicowa macierz BER (2 strony dla 41 > 24), brak ostrzeżeń o glifach.
     session = tmp_path / "duza_sesja"
     _write_manifest(session, list(IMAGES))
     large.to_csv(storage_mgr.results_path(session), index=False)
@@ -2020,7 +2065,6 @@ def _fake_plugin_info(
     title: str = "Test algorithm",
     profiles: Sequence[str] = ("Profile_A", "Profile_B"),
     is_blind: bool = True,
-    stateful_methods: bool = False,
     visible: bool = False,
 ) -> engine.PluginInfo:
     from plugins.base_plugin import BasePlugin
@@ -2036,10 +2080,6 @@ def _fake_plugin_info(
             reference_image: np.ndarray | None = None,
         ) -> np.ndarray:
             return np.zeros(expected_length, dtype=np.uint8)
-
-    if stateful_methods:
-        _DummyPlugin.get_extraction_keys = lambda self: None  # type: ignore[attr-defined]
-        _DummyPlugin.set_extraction_keys = lambda self, keys: None  # type: ignore[attr-defined]
 
     config: dict[str, Any] = {
         "name": name,
@@ -2325,7 +2365,7 @@ def test_plan_guardrails_readiness_profile_b_fpr_and_study_size(
     assert {ui.CONFIG_PAYLOAD_KEY, ui.CONFIG_SEED_KEY} <= state[ui.CONFIG_REGISTRY_KEY]
 
 
-def test_plan_warnings_density_visible_and_stateful_plugins() -> None:
+def test_plan_warnings_density_and_visible_plugins() -> None:
     from core import attack_mgr
     from gui import views as ui
 
@@ -2339,23 +2379,12 @@ def test_plan_warnings_density_visible_and_stateful_plugins() -> None:
         summary="widoczne znakowanie adaptacyjne w 5-poziomowej DWT 9/7",
         title="A visible watermarking algorithm based on COCOA",
     )
-    stateful_info = _fake_plugin_info(
-        "lai_demo",
-        "DWT-Haar-SVD",
-        summary="wierna 1:1 implementacja Lai & Tsai (2010) z kluczami U_W, V_W",
-        is_blind=False,
-        stateful_methods=True,
-    )
-    registry = {"lsb": lsb_info, "dct": dct_info, "cocoa_demo": visible_info, "lai_demo": stateful_info}
+    registry = {"lsb": lsb_info, "dct": dct_info, "cocoa_demo": visible_info}
 
     assert ui.is_visible_watermark_plugin(visible_info) is True
     assert ui.is_visible_watermark_plugin(described_visible_info) is False
     assert ui.is_visible_watermark_plugin(lsb_info) is False
     assert ui.is_visible_watermark_plugin(dct_info) is False
-    assert ui.is_visible_watermark_plugin(stateful_info) is False
-    assert ui.is_stateful_plugin(stateful_info) is True
-    assert ui.is_stateful_plugin(lsb_info) is False
-    assert ui.is_stateful_plugin(visible_info) is False
 
     base_config = ui.SharedConfiguration(
         source_kind=ui.SOURCE_KIND_IMAGE,
@@ -2379,12 +2408,6 @@ def test_plan_warnings_density_visible_and_stateful_plugins() -> None:
         registry,
     )
     assert len(mixed_visible) == 1 and "Mieszanie znakowania widocznego" in mixed_visible[0] and "COCOA" in mixed_visible[0]
-
-    # Wtyczka niezgodna z bezstanowością: ostrzeżenie informacyjne, brak blokady w _missing_choices.
-    stateful_choice = ui.PluginChoice([ui.QueueEntry(1, "lai_demo")])
-    stateful_warnings = lab._plan_warnings(lab.PLAN_SINGLE, stateful_choice, ui.AttackChoice([]), base_config, registry)
-    assert len(stateful_warnings) == 1 and "bezstanową ekstrakcją" in stateful_warnings[0] and "DWT-Haar-SVD" in stateful_warnings[0]
-    assert lab._missing_choices(lab.PLAN_SINGLE, EXAMPLE_IMAGE, stateful_choice, ui.AttackChoice([]), base_config, registry) == []
 
     # Ostrzeżenie gęstości zakresu (> 15 wartości) pojawia się wyłącznie w planie, który ten zakres dopuszcza.
     jpeg_entry = ui.AttackEntry(1, [("jpeg", attack_mgr.resolve_params("jpeg"))])
@@ -2446,7 +2469,10 @@ def test_g4_wcag_palettes_contrast_heatmap_colorscales_and_redundant_encodings()
     import matplotlib
     from matplotlib.colors import to_hex as mpl_to_hex
 
-    # 1. Paleta ciemnego GUI (0/10 naruszeń WCAG >= 3.0 na #1E293B) i PDF (0/10 naruszeń WCAG >= 3.0 na #FFFFFF).
+    # 1. Paleta ciemnego GUI (WCAG >= 3.0 na tle kafelka z gui/theme.css) i PDF (WCAG >= 3.0 na #FFFFFF).
+    css = (PROJECT_ROOT / "gui" / "theme.css").read_text(encoding="utf-8")
+    neutral_tile = css.split('[class*="st-key-tile-neutral-"] {')[1].split("}")[0]
+    assert f"background-color: {report_mgr.GUI_BACKGROUND_HEX};" in neutral_tile
     assert len(report_mgr.GUI_PLUGIN_PALETTE) == 10
     assert len(report_mgr.PDF_PLUGIN_PALETTE) == 10
     for color in report_mgr.GUI_PLUGIN_PALETTE:
@@ -2508,7 +2534,7 @@ def test_g4_pareto_frontier_subfamilies_uncertainty_and_waves_strength(results: 
     assert "BER: Sygnałowe" in summary_table.columns and "BER: Geometryczne" in summary_table.columns
     assert "BER: Kaskady" in summary_table.columns and "BER: Ataki DL" in summary_table.columns
 
-    # 3. Niepewność: 95% CI, IQR [Q1–Q3] i min–max; przy n = 1 wszystkie granice to NaN, wąsy = 0.
+    # 3. Niepewność: 95% CI, IQR [Q1–Q3] i min–max; przy n = 1 wszystkie granice to NaN.
     quality = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_QUALITY))
     for mode in report_mgr.UNCERTAINTY_MODES:
         lo, hi = report_mgr.uncertainty_bounds(quality, "psnr", mode)
@@ -2519,9 +2545,7 @@ def test_g4_pareto_frontier_subfamilies_uncertainty_and_waves_strength(results: 
     )
     for mode in report_mgr.UNCERTAINTY_MODES:
         lo, hi = report_mgr.uncertainty_bounds(single, "psnr", mode)
-        w_lo, w_hi = report_mgr.uncertainty_whiskers(single, "psnr", mode)
         assert lo.isna().all() and hi.isna().all()
-        assert (w_lo == 0.0).all() and (w_hi == 0.0).all()
 
     # 4. WAVES Degradation: wykrywanie parametru siły ataku, tabela PSNR@BER=0.15 / SSIM@BER=0.15 i złączenie TPR@0.1%FPR.
     deg_table = report_mgr.scenario_table(results, _scenario(results, report_mgr.SCENARIO_DEGRADATION))
@@ -2546,9 +2570,8 @@ def test_g4_pareto_frontier_subfamilies_uncertainty_and_waves_strength(results: 
 def test_g4_analysis_no_loess_ber_inversion_refs_and_timing_log(results: pd.DataFrame) -> None:
     from gui.views import analysis
 
-    # 1. Brak wywołań approximation_curve() (LOESS) w gui/views/analysis.py.
-    analysis_source = Path("gui/views/analysis.py").read_text(encoding="utf-8")
-    assert "approximation_curve" not in analysis_source
+    # 1. Brak wygładzania (LOESS, splajny, dopasowanie wielomianu) w kodzie wykresów GUI.
+    assert _smoothing_uses(PROJECT_ROOT / "gui" / "views" / "analysis.py") == []
 
     # 2. Wspólny wykres wieloalgorytmiczny SCENARIO_ATTACK_PARAM (plugin=None) zawiera oba algorytmy.
     overview = _scenario(results, report_mgr.SCENARIO_ATTACK_PARAM, plugin=None, attack="jpeg", param="quality")
@@ -2767,18 +2790,50 @@ def _all_page_texts(pages: Sequence[Figure]) -> list[str]:
     return texts
 
 
+SMOOTHING_MODULES: tuple[str, ...] = ("scipy.interpolate", "statsmodels")
+SMOOTHING_NAMES: frozenset[str] = frozenset(
+    {"lowess", "savgol_filter", "polyfit", "UnivariateSpline", "make_interp_spline", "CubicSpline", "interp1d", "gaussian_filter1d"}
+)
+
+
+def _smoothing_uses(path: Path) -> list[str]:
+    """Importy i nazwy wygładzania (LOESS, splajny, dopasowanie wielomianu, linia ``spline`` Plotly) w kodzie modułu."""
+    uses: list[str] = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(SMOOTHING_MODULES):
+            uses.append(str(node.module))
+        elif isinstance(node, ast.Import):
+            uses.extend(alias.name for alias in node.names if alias.name.startswith(SMOOTHING_MODULES))
+        elif isinstance(node, ast.Name) and node.id in SMOOTHING_NAMES:
+            uses.append(node.id)
+        elif isinstance(node, ast.Attribute) and node.attr in SMOOTHING_NAMES:
+            uses.append(node.attr)
+        elif isinstance(node, ast.Constant) and node.value == "spline":
+            uses.append("spline")
+        elif isinstance(node, ast.keyword) and node.arg == "trendline":
+            uses.append("trendline")
+    return uses
+
+
+def _longest_plotted_line(pages: Sequence[Figure]) -> int:
+    """Najwięcej wierzchołków jednej linii wykresu na stronach PDF; krzywa wygładzona miała ich co najmniej 32."""
+    return max((len(line.get_xdata()) for page in pages for axis in page.axes for line in axis.get_lines()), default=0)
+
+
+def _series_points_limit(table: pd.DataFrame) -> int:
+    """Najwięcej punktów jednej serii: seria zmienia wariant ataku albo wariant algorytmu, więc większa z tych liczb."""
+    return max(len(table.drop_duplicates(["plugin", "params"])), len(table.drop_duplicates(["attack", "attack_params"])))
+
+
 def test_g5_pdf_hygiene_no_loess_no_md_no_rdylgn_and_single_plugin_layout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     # 1. Zakaz czerwono-zielonej skali RdYlGn_r w kodzie generatora PDF.
     report_source = Path("core/report_mgr.py").read_text(encoding="utf-8")
     assert "RdYlGn_r" not in report_source
 
-    # 2. Żaden wykres PDF nie może wywoływać approximation_curve (LOESS).
-    def _forbid_loess(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("PDF nie może wywoływać approximation_curve (LOESS)")
-
-    monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
+    # 2. Brak wygładzania w kodzie generatora PDF: linie łączą wyłącznie punkty pomiarowe.
+    assert _smoothing_uses(PROJECT_ROOT / "core" / "report_mgr.py") == []
 
     # 3. Regresja z pkt 14.8: sesja z 1 wtyczką i 14 wariantami ataków bez ostrzeżeń constrained_layout ani glifów.
     single_session = tmp_path / "single_plugin_14"
@@ -2806,6 +2861,7 @@ def test_g5_pdf_hygiene_no_loess_no_md_no_rdylgn_and_single_plugin_layout(
     document = _export_without_glyph_warnings(single_session, caplog, workspace=tmp_path)
     assert document.startswith(b"%PDF")
     assert _page_count(document) == len(pages)
+    assert _longest_plotted_line(pages) <= len(attacks_14)
 
     # 4. Zero wycieków .md / § / LOESS na żadnej stronie PDF (w tym _thresholds_pages).
     all_texts = _all_page_texts(pages)
@@ -2836,13 +2892,8 @@ def test_g5_pdf_ber_matrix_colorscales_and_ber_inversion(
 
 
 def test_g5_pdf_all_five_plans_pareto_subfamilies_refs_marks_and_timing_log(
-    results: pd.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    results: pd.DataFrame, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def _forbid_loess(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("PDF nie może wywoływać approximation_curve (LOESS)")
-
-    monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
-
     # Plan 1 (n=1) + Plan 2/3/4 (wiele podrodzin, przebieg ataku, przebieg wtyczki + wtyczka referencyjna, szeroki Timing).
     geom = results[results["attack"] == "gaussian_noise"].assign(attack="rotation", attack_params='[{"angle": 5.0}]')
     rich = _with_dl_rows(pd.concat([results, geom], ignore_index=True))
@@ -2855,6 +2906,7 @@ def test_g5_pdf_all_five_plans_pareto_subfamilies_refs_marks_and_timing_log(
     pages_rich = report_mgr.report_pages(session_rich, workspace=tmp_path)
     doc_rich = _export_without_glyph_warnings(session_rich, caplog, workspace=tmp_path)
     assert doc_rich.startswith(b"%PDF") and _page_count(doc_rich) == len(pages_rich)
+    assert _longest_plotted_line(pages_rich) <= _series_points_limit(rich)
 
     # Tradeoff: 2 panele (kompromis + podrodziny ataków) i frontiera Pareto.
     tradeoff_page = next(page for page in pages_rich if _page_title(page).startswith(report_mgr.TITLE_TRADEOFF))
@@ -2891,6 +2943,7 @@ def test_g5_pdf_all_five_plans_pareto_subfamilies_refs_marks_and_timing_log(
     _write_manifest(session_n1, [IMAGES[0]])
     single_n.to_csv(storage_mgr.results_path(session_n1), index=False)
     pages_n1 = report_mgr.report_pages(session_n1, workspace=tmp_path)
+    assert _longest_plotted_line(pages_n1) <= _series_points_limit(single_n)
     quality_n1 = next(page for page in pages_n1 if _page_title(page).startswith(report_mgr.TITLE_QUALITY))
     assert any(report_mgr.SINGLE_IMAGE_NOTE in " ".join(text.get_text().split()) for text in quality_n1.texts)
     assert _export_without_glyph_warnings(session_n1, caplog, workspace=tmp_path).startswith(b"%PDF")
@@ -2901,6 +2954,7 @@ def test_g5_pdf_all_five_plans_pareto_subfamilies_refs_marks_and_timing_log(
     _write_manifest(session_large, list(IMAGES))
     large.to_csv(storage_mgr.results_path(session_large), index=False)
     pages_large = report_mgr.report_pages(session_large, workspace=tmp_path)
+    assert _longest_plotted_line(pages_large) <= _series_points_limit(large)
     marks_page = next(page for page in pages_large if _page_title(page).startswith(report_mgr.TITLE_MARKS))
     row_labels = [axis.get_ylabel().replace("\n", " ") for axis in marks_page.axes if axis.get_ylabel()]
     assert "LSB" in row_labels
@@ -2921,11 +2975,6 @@ def test_g5_pdf_all_five_plans_pareto_subfamilies_refs_marks_and_timing_log(
 def test_g5_pdf_session_comparison_colors_cli_and_hygiene(
     results: pd.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def _forbid_loess(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("PDF porównania nie może wywoływać approximation_curve (LOESS)")
-
-    monkeypatch.setattr(report_mgr, "approximation_curve", _forbid_loess)
-
     # 1. Porównanie dyskretne (Profil A vs Profil B) używa kontrastowej pary #0072B2 vs #D55E00.
     discrete_a = results[(results["plugin"] == "lsb") | (results["params"] == '{"quant_scale": 1.0, "seed": 42}')]
     discrete_b = _profile_b(discrete_a)
@@ -2940,6 +2989,7 @@ def test_g5_pdf_session_comparison_colors_cli_and_hygiene(
     doc = _export_without_glyph_warnings(s1, caplog, workspace=tmp_path, compare_session=s2)
     assert doc.startswith(b"%PDF") and _page_count(doc) == len(pages)
     assert not [text for text in _all_page_texts(pages) if ".md" in text or "§" in text or "LOESS" in text]
+    assert _longest_plotted_line(pages) <= _series_points_limit(discrete_a)
 
     chart_page = next(page for page in pages if page.axes and page.get_suptitle().startswith(report_mgr.TITLE_COMPARISON))
     scatter_colors = [
@@ -3149,6 +3199,34 @@ def test_gui_theme_css_uses_only_dom_hooks_present_in_installed_streamlit() -> N
     assert missing == [], f"Streamlit {streamlit.__version__}: brak znaczników {missing} używanych w gui/theme.css"
 
 
+def test_gui_style_settings_css_is_one_closed_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    import streamlit as st
+
+    from gui import views as ui
+
+    monkeypatch.setattr(st, "session_state", {})
+    css = ui.style_settings_css()
+
+    assert css.startswith("html:root {") and css.endswith("}")
+    assert css.count("{") == css.count("}") == 1
+
+
+def test_gui_polish_count_inflects_cascade_steps() -> None:
+    from gui import views as ui
+
+    counted = [ui.polish_count(count, *ui.CASCADE_STEP_FORMS) for count in (1, 2, 4, 5, 12, 22, 25)]
+
+    assert counted == [
+        "1 krok wykonywany",
+        "2 kroki wykonywane",
+        "4 kroki wykonywane",
+        "5 kroków wykonywanych",
+        "12 kroków wykonywanych",
+        "22 kroki wykonywane",
+        "25 kroków wykonywanych",
+    ]
+
+
 def test_analysis_chart_background_switches_theme_and_palette(monkeypatch: pytest.MonkeyPatch) -> None:
     import plotly.graph_objects as go
 
@@ -3298,7 +3376,7 @@ def signature_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
     folder = root / "obrazy"
     folder.mkdir()
     shutil.copy(EXAMPLE_IMAGE, folder / "a.png")
-    shutil.copy(PROJECT_ROOT / "workspace" / "datasets" / "classic" / "4.2.07_peppers.png", folder / "b.png")
+    shutil.copy(PROJECT_ROOT / "src" / "lena_color.png", folder / "b.png")
     workspace = root / "workspace"
     report = engine.benchmark(
         folder,
@@ -3398,6 +3476,20 @@ def test_signature_scenario_tables(signature_workspace: Path) -> None:
     assert false[report_mgr.P_FA_COLUMN].tolist() == pytest.approx([stats.binom.cdf(6, 32, 0.5)] * 2)
     with pytest.raises(ValueError):
         report_mgr.signature_scenario_table(signature_results, report_mgr.Scenario(report_mgr.SCENARIO_MARKS, "x"))
+
+
+def test_analysis_signature_tables_of_single_variant_keep_session_labels(signature_workspace: Path, tmp_path: Path) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_signature_labels")
+    rows = storage_mgr.read_signature_results(_signature_session(signature_workspace))
+    dct_rows = rows[rows["plugin"] == "dct"]
+    stronger = storage_mgr.canonical_json({**json.loads(dct_rows["params"].iloc[0]), "quant_scale": 1.5})
+    session_rows = pd.concat([rows, dct_rows.assign(params=stronger)], ignore_index=True)
+    session_rows.to_csv(storage_mgr.signature_results_path(tmp_path), index=False)
+
+    scenarios = analysis._signature_scenario_tables(str(tmp_path), 0, (("dct", stronger),), None)
+
+    assert len(scenarios) == len(report_mgr.SIGNATURE_SCENARIO_KINDS)
+    assert _variant_labels([table for _, table in scenarios]) == {"DCT-RDH (quant_scale=1.5)"}
 
 
 def test_payload_text_and_signature_readout_of_extracted_carrier(signature_workspace: Path) -> None:

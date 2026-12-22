@@ -877,7 +877,8 @@ def embed(
 
     Przenosi bieżącą sesję do ``previous/``, sprowadza
     każdy obraz do nośnika RGB 512x512 i osadza ładunek każdą wtyczką z listy algorytmów jako
-    niezależną gałąź tego samego nośnika (wtyczki ``"Grayscale"`` dostają kanał Y).
+    niezależną gałąź tego samego nośnika (wtyczki ``"Grayscale"`` dostają kanał Y). Sloty sesji zmieniają
+    się dopiero po sprawdzeniu wejścia, w tym odczytu logo i co najmniej jednego obrazu.
 
     Args:
         source: Obraz, folder obrazów lub lista obrazów.
@@ -903,6 +904,7 @@ def embed(
     analysis_mode = _analysis_mode(mode, images)
     pool = _PluginPool()
     _require_signature_capacity(payload, entries, payload_profile, pool)
+    _require_readable_inputs(images, payload, payload_profile, workspace)
 
     storage_mgr.move_current_to_previous(workspace)
     storage_mgr.clear_current(workspace)
@@ -955,7 +957,8 @@ def attack(
 
     Nadpisuje ``2_attacked/`` i usuwa ``3_extracted/`` oraz ``results.csv``. Lista kaskad
     z kompletem parametrów zastępuje sekcję ``attacks`` manifestu, a kaskady z krokiem DL dopisują
-    do ``environment`` urządzenie ataków DL. Atak na pliku własnym wykonuje ``attack_file()``.
+    do ``environment`` urządzenie ataków DL. Sesja bez obrazów ze znakiem (np. sam plan FPR) pozostaje
+    bez zmian, a raport zawiera błąd. Atak na pliku własnym wykonuje ``attack_file()``.
 
     Args:
         attacks: Kaskady w składni ``parse_attack_spec`` albo listy kroków ``(nazwa, parametry)``.
@@ -969,15 +972,16 @@ def attack(
     cascades = _require_cascades(attacks)
     manifest = storage_mgr.read_manifest(storage_mgr.current_dir(workspace))
     inputs = storage_mgr.list_stage_images(EMBEDDED_STAGE, workspace)
+    report = StageReport(STAGE_ATTACK)
+    if not inputs:
+        report.errors.append(f"Katalog {EMBEDDED_STAGE}/ jest pusty; brak obrazów do ataku.")
+        return report
 
     manifest["attacks"] = [_cascade_manifest_entry(cascade) for cascade in cascades]
     storage_mgr.record_dl_attack_device(manifest, cascades)
     manifest.setdefault(TIMINGS_KEY, {})[EXTRACT_TIMES_KEY] = {}
     _begin_stage(manifest, STAGE_ATTACK, workspace)
     storage_mgr.reset_stage(ATTACKED_STAGE, workspace)
-    report = StageReport(STAGE_ATTACK)
-    if not inputs:
-        report.errors.append(f"Katalog {EMBEDDED_STAGE}/ jest pusty; brak obrazów do ataku.")
     progress = _Progress(len(inputs) * len(cascades), on_progress)
 
     def write_attacked(image: np.ndarray, stem: str) -> Path:
@@ -1041,7 +1045,8 @@ def extract(
 
     Wtyczkę, ``params`` i profil bierze z ``manifest.json``, obraz referencyjny wtyczek
     nieślepych z ``0_cover/``. Odzyskane bity zapisuje jako logo PNG, a na końcu wywołuje
-    ``evaluate()``. Ekstrakcję ze wskazanego pliku spoza sesji wykonuje ``extract_file()``.
+    ``evaluate()``. Sesja bez obrazów wejściowych (np. sam plan FPR) pozostaje bez zmian, a raport
+    zawiera błąd. Ekstrakcję ze wskazanego pliku spoza sesji wykonuje ``extract_file()``.
 
     Args:
         workspace: Katalog ``workspace/``.
@@ -1059,11 +1064,14 @@ def extract(
         ATTACKED_STAGE, workspace
     )
 
-    _begin_stage(manifest, STAGE_EXTRACT, workspace)
-    storage_mgr.reset_stage(EXTRACTED_STAGE, workspace)
     report = StageReport(STAGE_EXTRACT)
     if not inputs:
         report.errors.append(f"Katalogi {EMBEDDED_STAGE}/ i {ATTACKED_STAGE}/ są puste; brak obrazów do ekstrakcji.")
+        report.results = _empty_results()
+        return report
+
+    _begin_stage(manifest, STAGE_EXTRACT, workspace)
+    storage_mgr.reset_stage(EXTRACTED_STAGE, workspace)
     extract_times: dict[str, float] = {}
     references: dict[tuple[str, bool], np.ndarray] = {}
     progress = _Progress(len(inputs), on_progress)
@@ -1333,7 +1341,8 @@ def evaluate_fpr(
     czystego nośnika i zapisuje ``fpr_results.csv`` (``results.csv`` nie powstaje). Wtyczka nieślepa dostaje
     jako obraz referencyjny sąsiedni nośnik (``_fpr_stage``). Manifest w trybie ``fpr`` (bez osadzania
     i ataków) powstaje dopiero po zapisaniu wyników, jak w ``embed``: przerwany plan zostawia ``current/``
-    bez manifestu, a ``previous/`` bez zmian. Plan FPR na nośnikach benchmarku wykonuje ``benchmark(fpr=True)``.
+    bez manifestu, a ``previous/`` bez zmian. Sloty zmieniają się dopiero po sprawdzeniu wejścia, jak w ``embed``.
+    Plan FPR na nośnikach benchmarku wykonuje ``benchmark(fpr=True)``.
 
     Args:
         source: Folder obrazów nieznakowanych, obraz lub lista obrazów.
@@ -1357,6 +1366,7 @@ def evaluate_fpr(
     entries = resolve_plugins(plugins, payload_profile, workspace)
     payload = make_payload(payload_mode, logo, seed, text, signature_bits)
     _require_signature_capacity(payload, entries, payload_profile, _PluginPool())
+    _require_readable_inputs(images, payload, payload_profile, workspace)
 
     storage_mgr.move_current_to_previous(workspace)
     storage_mgr.clear_current(workspace)
@@ -1747,6 +1757,44 @@ def _require_signature_capacity(
         raise ValueError(f"Długość profilu {profile.name} ({profile.n_bits} bitów) nie jest wielokrotnością L={length}.")
     for entry in entries:
         _require_signature_length(payload, entry, _capacity_bits(pool.get(entry), profile))
+
+
+def _require_readable_inputs(
+    images: Sequence[Path], payload: PayloadSpec, profile: PayloadProfile, workspace: Path
+) -> None:
+    """Przed nową analizą: logo trybu ``logo`` i co najmniej jeden obraz dają się wczytać.
+
+    Bez tego sprawdzenia nieczytelne wejście daje pustą sesję, a następna analiza przenosi ją do ``previous/``
+    w miejsce ostatniej dobrej. Obrazy są wczytywane do pierwszego poprawnego; uszkodzony obraz wśród
+    dobrych pozostaje błędem kombinacji.
+
+    Raises:
+        ValueError: Pliku logo albo żadnego obrazu nie da się wczytać, także dlatego, że leży w zastępowanym slocie sesji.
+    """
+    if payload.mode == PAYLOAD_LOGO:
+        _require_outside_replaced_slots(project_path(payload.logo or ""), workspace)
+        payload.bits(images[0].name, profile)
+    first_error: Exception | None = None
+    for image in images:
+        try:
+            _require_outside_replaced_slots(image, workspace)
+            load_image(image)
+            return
+        except Exception as error:
+            first_error = first_error or error
+    if len(images) == 1:
+        raise ValueError(str(first_error)) from first_error
+    raise ValueError(f"Żadnego z {len(images)} obrazów nie da się wczytać; pierwszy błąd: {first_error}") from first_error
+
+
+def _require_outside_replaced_slots(path: Path, workspace: Path) -> None:
+    """Plik ze slotu ``current`` albo ``previous`` znika spod swojej ścieżki, gdy zaczyna się nowa analiza."""
+    for slot in (storage_mgr.current_dir(workspace), storage_mgr.previous_dir(workspace)):
+        if path.is_relative_to(slot.resolve()):
+            raise ValueError(
+                f"Plik {display_path(path)} leży w slocie sesji {slot.name}, który nowa analiza zastępuje; "
+                "wskaż plik źródłowy albo kopię spoza slotów sesji."
+            )
 
 
 def _require_signature_length(payload: PayloadSpec, entry: PluginEntry, capacity: int) -> None:

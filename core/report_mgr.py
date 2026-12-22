@@ -50,7 +50,6 @@ from matplotlib.patches import Rectangle
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
 from scipy import stats
-from scipy.interpolate import PchipInterpolator
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, storage_mgr
 from core.metrics import METRIC_DECIMALS, NO_ATTACK, SUMMARY_COUNT_COLUMN, SUMMARY_GROUP_COLUMNS, SUMMARY_VALUE_COLUMNS
@@ -193,16 +192,6 @@ FAMILY_PLOT_STYLES: Mapping[str, Mapping[str, str]] = MappingProxyType(
     }
 )
 """Znacznik i linia serii rodziny ataków na wykresie kompromisu w PDF (kolor – wtyczka)."""
-SUBFAMILY_PDF_STYLES: Mapping[str, Mapping[str, str]] = MappingProxyType(
-    {
-        SUBFAMILY_CLASSICAL_ALL: MappingProxyType({"marker": "o", "linestyle": "-"}),
-        SUBFAMILY_SIGNAL: MappingProxyType({"marker": "D", "linestyle": "--"}),
-        SUBFAMILY_GEOMETRIC: MappingProxyType({"marker": "^", "linestyle": ":"}),
-        SUBFAMILY_CASCADES: MappingProxyType({"marker": "P", "linestyle": "-."}),
-        SUBFAMILY_DL: MappingProxyType({"marker": "s", "linestyle": "--"}),
-    }
-)
-"""Redundantny znacznik i styl linii podrodziny ataków na wykresach PDF (WCAG 2.2)."""
 PDF_PARETO_COLOR: str = "#005F73"
 """Kontrastowy ciemny turkus empirycznej frontiery Pareto na białej kartce PDF (WCAG ≥ 7:1)."""
 BER_INVERSION_OVER_COLOR: str = "#0369A1"
@@ -327,7 +316,7 @@ PLUGIN_PALETTE: tuple[str, ...] = (
 )
 """Paleta wtyczek: kolor przypisany według kolejności rejestru (``engine.plugin_keys(workspace)``)."""
 
-GUI_BACKGROUND_HEX: str = "#1E293B"
+GUI_BACKGROUND_HEX: str = "#181B1F"
 PDF_BACKGROUND_HEX: str = "#FFFFFF"
 LIGHT_TEXT_HEX: str = "#F8FAFC"
 DARK_TEXT_HEX: str = "#0F172A"
@@ -344,7 +333,7 @@ GUI_PLUGIN_PALETTE: tuple[str, ...] = (
     "#DDDDDD",
     "#99DDFF",
 )
-"""Paleta ciemnego GUI (Okabe-Ito / Tol, WCAG 2.2 ≥ 3:1 na tle ``#1E293B``)."""
+"""Paleta ciemnego GUI (Okabe-Ito / Tol, WCAG 2.2 ≥ 3:1 na tle kafelka ``GUI_BACKGROUND_HEX``)."""
 
 PDF_PLUGIN_PALETTE: tuple[str, ...] = (
     "#0072B2",
@@ -364,7 +353,7 @@ GUI_COMPARISON_COLORS: tuple[str, str] = ("#56B4E9", "#E69F00")
 PDF_COMPARISON_COLORS: tuple[str, str] = ("#0072B2", "#D55E00")
 
 HEATMAP_COLORSCALES: tuple[str, ...] = ("inferno", "cividis", "viridis", "YlGnBu")
-"""Percepcyjnie jednorodne skale barw map ciepła (okno „Wykresy”, ``Analiza`` i raport PDF)."""
+"""Percepcyjnie jednorodne skale barw map ciepła (okno „Styl”, ``Analiza`` i raport PDF)."""
 DEFAULT_HEATMAP_COLORSCALE: str = HEATMAP_COLORSCALES[0]
 
 PLOTLY_SERIES_MARKERS: tuple[str, ...] = (
@@ -391,9 +380,6 @@ BER_INVERSION_TOLERANCE: float = 1e-12
 DISTRIBUTION_MIN_N: int = 10
 TIMING_LOG_SPAN_RATIO: float = 100.0
 
-APPROXIMATION_METHOD_LABEL: str = "LOESS (lokalna regresja wielomianowa)"
-APPROXIMATION_FRAC: float = 0.28
-APPROXIMATION_GRID_POINTS: int = 120
 ROBUSTNESS_DENSE_GROUP_MAX: int = 8
 BAR_LABEL_MAX_ITEMS: int = 12
 DENSE_WHISKER_MAX: int = 12
@@ -441,14 +427,11 @@ POINT_LABEL_DUPLICATE_DISTANCE: float = 24.0
 BER_MATRIX_PDF_MAX_ROWS: int = 24
 MAX_MARK_SERIES_PAGE: int = 10
 ZERO_FLOOR_MARGIN: float = -0.025
-APPROXIMATION_FLOOR_ZERO_METRICS: frozenset[str] = frozenset({"psnr", "attack_psnr", "embed_time_s", "extract_time_s"})
 
 DEGRADATION_SIGNAL_TITLE: str = "Ataki sygnałowe"
 DEGRADATION_SIGNAL_DL_TITLE: str = "Ataki sygnałowe i DL"
 DEGRADATION_GEOMETRIC_TITLE: str = "Ataki geometryczne"
 
-VARIANT_HATCHES: tuple[str, ...] = ("", "//", "..", "xx", "\\\\")
-VARIANT_MARKERS: tuple[str, ...] = ("o", "s", "^", "D", "v")
 ATTACK_MARKERS: tuple[str, ...] = ("o", "s", "^", "D", "v", "P", "X", "*", "h", "<")
 THRESHOLD_LINE_STYLE: Mapping[str, Any] = MappingProxyType({"linestyle": "--", "color": "gray", "linewidth": 0.8})
 RANDOM_GUESS_LINE_STYLE: Mapping[str, Any] = MappingProxyType({"linestyle": ":", "color": "dimgray", "linewidth": 1.2})
@@ -842,6 +825,16 @@ def series_labels(results: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> dic
     return _plugin_labels(results, workspace)
 
 
+def with_series_labels(table: pd.DataFrame, labels: Mapping[SeriesKey, str]) -> pd.DataFrame:
+    """Tabela scenariusza z etykietami wariantów ``labels`` (``series_labels`` pełnych wyników sesji).
+
+    Tabela policzona z wyników po filtrze zna tylko wybrane warianty, więc jedyny wybrany wariant wtyczki
+    traciłby w etykiecie parametry, które odróżniają go w sesji. Wariant spoza ``labels`` zachowuje etykietę.
+    """
+    keys = zip(table["plugin"], table["params"], table[PLUGIN_LABEL_COLUMN])
+    return table.assign(**{PLUGIN_LABEL_COLUMN: [labels.get((plugin, params), label) for plugin, params, label in keys]})
+
+
 def attack_names(results: pd.DataFrame) -> list[str]:
     """Nazwy ataków wyników poza ``none`` w kolejności rejestru (kaskady na końcu)."""
     return [attack for attack in ordered_attacks(results["attack"].unique()) if attack != NO_ATTACK]
@@ -990,84 +983,6 @@ def plugin_numeric_sweeps(table: pd.DataFrame, workspace: Path = WORKSPACE_DIR) 
     return sweeps
 
 
-def metric_bounds(metric: str | None) -> tuple[float | None, float | None]:
-    """Granice dziedziny metryki dla przycinania krzywej aproksymacji (brak wartości ujemnych dla BER/czasów/PSNR)."""
-    if metric is None:
-        return None, None
-    if metric in metrics.METRIC_DOMAINS:
-        low, high = metrics.METRIC_DOMAINS[metric]
-        return low, high
-    if metric in APPROXIMATION_FLOOR_ZERO_METRICS:
-        return 0.0, None
-    return None, None
-
-
-def approximation_curve(
-    x_values: Sequence[float] | np.ndarray | pd.Series,
-    y_values: Sequence[float] | np.ndarray | pd.Series,
-    metric: str | None = None,
-    frac: float = APPROXIMATION_FRAC,
-    grid_points: int = APPROXIMATION_GRID_POINTS,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Gładka linia aproksymacji LOESS (lokalna regresja wielomianowa z wagami trój sześciennymi) w zakresie danych.
-
-    Krzywa nie ekstrapoluje poza ``[min(x), max(x)]``, obsługuje powtarzające się wartości ``x`` i przycina
-    wynik do dziedziny metryki (``metric_bounds``). Dla mniej niż 3 różnych wartości ``x`` zwraca posortowane
-    punkty (lub średnie po powtórzonych ``x``).
-    """
-    raw_x = np.asarray(x_values, dtype=float)
-    raw_y = np.asarray(y_values, dtype=float)
-    valid = np.isfinite(raw_x) & np.isfinite(raw_y)
-    x = raw_x[valid]
-    y = raw_y[valid]
-    if len(x) < 2:
-        return x, y
-    order = np.argsort(x, kind="stable")
-    x, y = x[order], y[order]
-    if math.isclose(float(x[0]), float(x[-1]), rel_tol=0.0, abs_tol=1e-12):
-        return np.array([float(x[0])]), np.array([float(np.mean(y))])
-    unique_x = np.unique(x)
-    if len(unique_x) == 2:
-        means = np.array([float(np.mean(y[x == value])) for value in unique_x])
-        return unique_x, means
-
-    n = len(x)
-    n_grid = max(32, min(grid_points, n * 4))
-    grid = np.linspace(float(x[0]), float(x[-1]), n_grid)
-    if len(unique_x) <= 6:
-        grouped_y = np.array([float(np.mean(y[x == value])) for value in unique_x], dtype=float)
-        smoothed = np.asarray(PchipInterpolator(unique_x, grouped_y)(grid), dtype=float)
-    else:
-        span = max(frac, min(0.65, 7.0 / n))
-        neighbors = min(n, max(7, int(math.ceil(span * n))))
-        smoothed = np.empty_like(grid)
-        for index, x0 in enumerate(grid):
-            distances = np.abs(x - x0)
-            bandwidth = float(np.partition(distances, neighbors - 1)[neighbors - 1])
-            if bandwidth <= 1e-12:
-                smoothed[index] = float(np.mean(y[distances <= 1e-12]))
-                continue
-            scaled = np.clip(distances / (bandwidth * 1.0001), 0.0, 1.0)
-            weights = (1.0 - scaled**3) ** 3
-            active = weights > 0.0
-            active_unique = len(np.unique(x[active]))
-            degree = 2 if active_unique >= 4 else 1
-            dx = (x[active] - x0) / bandwidth
-            design = np.vstack([dx**power for power in range(degree + 1)]).T
-            sqrt_w = np.sqrt(weights[active])
-            try:
-                coeffs, *_ = np.linalg.lstsq(design * sqrt_w[:, None], y[active] * sqrt_w, rcond=None)
-                smoothed[index] = float(coeffs[0])
-            except np.linalg.LinAlgError:
-                smoothed[index] = float(np.average(y[active], weights=weights[active]))
-    low, high = metric_bounds(metric)
-    if low is not None:
-        smoothed = np.maximum(smoothed, low)
-    if high is not None:
-        smoothed = np.minimum(smoothed, high)
-    return grid, smoothed
-
-
 def rgba_color(hex_color: str, alpha: float) -> str:
     """Konwersja koloru ``#rrggbb`` na zapis ``rgba(r, g, b, alpha)`` dla półprzezroczystych pasm niepewności."""
     cleaned = hex_color.lstrip("#")
@@ -1113,14 +1028,6 @@ def representative_series(
         remaining = max(0, remaining - len(indices))
         swept_used += 1
     return selected
-
-
-def degradation_sweep_note(sweep: DegradationNumericSweep) -> str:
-    """Podpis ciągłej skali kolorów dla przebiegu jednego parametru wtyczki na wykresie degradacji (GUI i PDF)."""
-    return (
-        f"Skala kolorów: {sweep.plugin_name} ({sweep.param_name} od {sweep.min_value:g} do {sweep.max_value:g}); "
-        "linia łączy punkty jednego wariantu ataku w kolejności parametru."
-    )
 
 
 def resolve_heatmap_colorscale(colorscale: str | None) -> str:
@@ -1253,15 +1160,6 @@ def uncertainty_bounds(table: pd.DataFrame, metric: str, mode: str = DEFAULT_UNC
         low = low.mask(single)
         high = high.mask(single)
     return low, high
-
-
-def uncertainty_whiskers(table: pd.DataFrame, metric: str, mode: str = DEFAULT_UNCERTAINTY_MODE) -> tuple[pd.Series, pd.Series]:
-    """Długości wąsów ``(dół, góra)`` względem średniej dla wybranego trybu niepewności; ``0.0`` dla ``n < 2``."""
-    low, high = uncertainty_bounds(table, metric, mode)
-    mean = pd.to_numeric(table[f"{metric}{MEAN_SUFFIX}"], errors="coerce").astype(float)
-    lower = (mean - low).clip(lower=0.0).fillna(0.0)
-    upper = (high - mean).clip(lower=0.0).fillna(0.0)
-    return lower, upper
 
 
 def pareto_frontier(table: pd.DataFrame, x_column: str, y_column: str) -> pd.DataFrame:
@@ -3261,16 +3159,6 @@ def _attack_markers(table: pd.DataFrame) -> dict[str, str]:
     return {attack: ATTACK_MARKERS[index % len(ATTACK_MARKERS)] for index, attack in enumerate(attacks)}
 
 
-def _yerr(table: pd.DataFrame, metric: str) -> np.ndarray:
-    lower, upper = whiskers(table, metric)
-    return np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)])
-
-
-def _confidence_err(table: pd.DataFrame, metric: str) -> np.ndarray:
-    lower, upper = confidence_whiskers(table, metric)
-    return np.vstack([lower.to_numpy(dtype=float), upper.to_numpy(dtype=float)])
-
-
 def _plugin_list(plugins: Iterable[str], workspace: Path) -> str:
     return ", ".join(plugin_name(plugin, workspace) for plugin in plugin_order(plugins, workspace))
 
@@ -3598,13 +3486,6 @@ def series_variant_colors(
         for index, label in enumerate(unique_labels):
             colors[str(label)] = variant_color(base, index, len(unique_labels), dark_theme=dark_theme)
     return colors
-
-
-def degradation_series_colors(
-    table: pd.DataFrame, label_column: str = PLUGIN_LABEL_COLUMN, workspace: Path = WORKSPACE_DIR
-) -> dict[str, str]:
-    """Alias zgodności dla ``series_variant_colors`` na wykresie degradacji."""
-    return series_variant_colors(table, label_column=label_column, workspace=workspace)
 
 
 def _draw_degradation(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:

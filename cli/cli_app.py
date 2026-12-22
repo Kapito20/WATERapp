@@ -1,6 +1,6 @@
 """Interfejs wiersza poleceń WATERapp (Typer + Rich).
 
-Komendy obejmują etapy potoku (także na pliku własnym), sloty sesji, import plików i raport PDF;
+Komendy obejmują etapy potoku (także na pliku własnym), sloty sesji, presety analizy, import plików i raport PDF;
 każda ma odpowiednik w zakładce GUI. Każda komenda to
 jedno wywołanie ``core.engine``, ``core.storage_mgr`` lub ``core.report_mgr`` oraz prezentacja wyniku w tabelach Rich;
 obliczenia wykonuje wyłącznie ``core``.
@@ -24,6 +24,9 @@ Składnia opcji:
     ``--payload signature --text "<tekst>" [--signature-bits 64]`` w ``embed``, ``run``, ``benchmark``
     i ``fpr`` osadza skrót SHA3 tekstu z głosowaniem większościowym (``signature_results.csv``),
     a ``extract --file … --text "<tekst>"`` weryfikuje podpis w pliku własnym.
+    ``preset save <nazwa> --plan <plan> --source <obraz|folder> --plugin …`` zapisuje konfigurację analizy
+    w ``workspace/presets/``, ``preset run <nazwa>`` wykonuje ją (``run``, ``benchmark`` albo ``fpr``),
+    a ``preset list`` i ``preset delete <nazwa>`` wypisują i usuwają zapisane presety.
 """
 
 import codecs
@@ -39,8 +42,10 @@ import numpy as np
 import pandas as pd
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TaskID, TextColumn, TimeElapsedColumn
 from rich.table import Table
+from rich.text import Text
 
 from core import attack_mgr, engine, image_mgr, metrics, payload_mgr, report_mgr, storage_mgr
 from core.metrics import METRIC_DECIMALS
@@ -75,7 +80,9 @@ USER_INPUT_ERRORS: tuple[type[Exception], ...] = (
     KeyError,
     FileNotFoundError,
     FileExistsError,
+    PermissionError,
     TypeError,
+    OSError,
     storage_mgr.WorkspaceBusyError,
 )
 
@@ -167,7 +174,7 @@ def list_plugins(
     if remove is not None:
         with _user_errors():
             removed = engine.remove_plugin(remove)
-        console.print(f"Usunięto wtyczkę użytkownika {remove!r}: {removed}")
+        console.print(escape(f"Usunięto wtyczkę użytkownika {remove!r}: {removed}"))
         return
     with _user_errors():
         discovered = engine.discover_plugins()
@@ -177,7 +184,8 @@ def list_plugins(
         table.add_column(column)
     for key, info in discovered.items():
         config = info.config
-        table.add_row(
+        _add_text_row(
+            table,
             key,
             info.display_name,
             PLUGIN_ORIGIN_USER if info.user else PLUGIN_ORIGIN_BUILTIN,
@@ -445,7 +453,7 @@ def report_command(
         manifest = storage_mgr.read_manifest(session_dir) if storage_mgr.manifest_path(session_dir).is_file() else None
         signature_results = storage_mgr.read_signature_results(session_dir) if compare_dir is None else None
     if manifest is not None and compare is None:
-        console.print(f"Sesja {slot} · ładunek {_payload_label(manifest)}", highlight=False)
+        console.print(escape(f"Sesja {slot} · ładunek {_payload_label(manifest)}"), highlight=False)
     if results is not None and compare is None and storage_mgr.evaluation_incomplete(session_dir):
         console.print(f"[yellow]Ostrzeżenie:[/yellow] {storage_mgr.EVALUATION_INCOMPLETE_MESSAGE}", highlight=False)
     if results is not None and compare is None:
@@ -464,7 +472,7 @@ def report_command(
         )
         pdf.parent.mkdir(parents=True, exist_ok=True)
         pdf.write_bytes(document)
-    console.print(f"Raport PDF: {pdf.resolve()} ({len(document) // 1024} KiB)")
+    console.print(escape(f"Raport PDF: {pdf.resolve()} ({len(document) // 1024} KiB)"))
 
 
 @app.command("import")
@@ -496,7 +504,7 @@ def import_command(
     for column in ("plik źródłowy", "zapisano", "operacja"):
         table.add_column(column)
     for item in imported:
-        table.add_row(str(item.source), str(item.target), item.describe())
+        _add_text_row(table, str(item.source), str(item.target), item.describe())
     console.print(table)
 
 
@@ -513,31 +521,37 @@ def logo_command(
             source, payload_mgr.get_profile(profile.value), threshold=threshold, invert=invert
         )
     console.print(_logo_preview(prepared.logo.image), highlight=False)
-    console.print(f"{prepared.describe()}\nZapisano: {prepared.target}")
+    console.print(escape(f"{prepared.describe()}\nZapisano: {prepared.target}"))
 
 
 @session_app.command("status")
 def session_status() -> None:
-    """Stan bieżącej sesji (manifest, etapy, wyniki) oraz slotów previous i saved."""
+    """Stan bieżącej sesji (manifest, etapy, wyniki) oraz slotów previous i saved; kod wyjścia 1 przy uszkodzonym pliku sesji."""
     with _user_errors():
         status = storage_mgr.current_status()
         slots = storage_mgr.session_slots()
+        damages = storage_mgr.damaged_session_files(storage_mgr.current_dir())
     manifest = status["manifest"]
-    if manifest is None:
-        console.print("Bieżąca sesja jest pusta (brak manifest.json).")
-    else:
+    if manifest is not None:
         _print_manifest(manifest)
+    elif status["error"] is None:
+        console.print("Bieżąca sesja jest pusta (brak manifest.json).")
     stages = Table(title="Katalogi etapów")
     stages.add_column("etap")
     stages.add_column("pliki", justify="right")
     for stage, count in status["stages"].items():
         stages.add_row(stage, str(count))
     stages.add_row(storage_mgr.RESULTS_NAME, f"{status['result_rows']} wierszy")
-    signature_results = storage_mgr.read_signature_results(storage_mgr.current_dir())
-    if not signature_results.empty:
-        stages.add_row(storage_mgr.SIGNATURE_RESULTS_NAME, f"{len(signature_results)} wierszy")
+    if storage_mgr.SIGNATURE_RESULTS_NAME not in damages:
+        signature_results = storage_mgr.read_signature_results(storage_mgr.current_dir())
+        if not signature_results.empty:
+            stages.add_row(storage_mgr.SIGNATURE_RESULTS_NAME, f"{len(signature_results)} wierszy")
     console.print(stages)
     _print_slots(slots)
+    for message in damages.values():
+        _print_error(message, ValueError.__name__)
+    if damages:
+        raise typer.Exit(code=1)
 
 
 @session_app.command("restore")
@@ -547,7 +561,10 @@ def session_restore(
     """Przywraca previous (zamiana z current) albo sesję zapisaną do workspace/current/."""
     with _user_errors():
         target = storage_mgr.restore_session(slot)
-    console.print(f"[green]Przywrócono sesję {slot}:[/green] {target} (poprzednia bieżąca sesja: {storage_mgr.previous_dir()})")
+    console.print(
+        f"[green]Przywrócono sesję {escape(slot)}:[/green] {escape(str(target))} "
+        f"(poprzednia bieżąca sesja: {escape(str(storage_mgr.previous_dir()))})"
+    )
 
 
 @session_app.command("export")
@@ -559,7 +576,7 @@ def session_export(
     """Eksportuje slot sesji do wskazanego folderu jako katalog albo archiwum ZIP."""
     with _user_errors():
         target = storage_mgr.export_session(slot, output, archive=archive)
-    console.print(f"[green]Wyeksportowano sesję {slot}:[/green] {target}")
+    console.print(f"[green]Wyeksportowano sesję {escape(slot)}:[/green] {escape(str(target))}")
 
 
 @session_app.command("delete")
@@ -569,7 +586,7 @@ def session_delete(
     """Usuwa sesję zapisaną workspace/saved/<nazwa>/."""
     with _user_errors():
         storage_mgr.delete_saved_session(name)
-    console.print(f"[green]Usunięto zapisaną sesję:[/green] {name}")
+    console.print(f"[green]Usunięto zapisaną sesję:[/green] {escape(name)}")
 
 
 @session_app.command("save")
@@ -580,17 +597,23 @@ def session_save(
     """Zapisuje bieżącą sesję jako workspace/saved/<nazwa>/."""
     with _user_errors():
         target = storage_mgr.save_session(name, overwrite=overwrite)
-    console.print(f"[green]Zapisano sesję:[/green] {target}")
+    console.print(f"[green]Zapisano sesję:[/green] {escape(str(target))}")
 
 
 @session_app.command("clear")
 def session_clear() -> None:
-    """Przenosi bieżącą sesję do workspace/previous/ i zostawia pusty workspace/current/."""
+    """Przenosi bieżącą sesję do workspace/previous/ i zostawia pusty workspace/current/.
+
+    Sesja z uszkodzonym manifestem jest usuwana, a workspace/previous/ pozostaje bez zmian.
+    """
     with _user_errors():
         moved = storage_mgr.clear_session()
-    console.print(f"[green]Wyczyszczono:[/green] {storage_mgr.current_dir()}")
+    console.print(f"[green]Wyczyszczono:[/green] {escape(str(storage_mgr.current_dir()))}")
+    previous = escape(str(storage_mgr.previous_dir()))
     if moved:
-        console.print(f"Poprzednia sesja: {storage_mgr.previous_dir()} (session restore previous cofa czyszczenie)")
+        console.print(f"Poprzednia sesja: {previous} (session restore previous cofa czyszczenie)")
+    else:
+        console.print(f"Bieżąca sesja nie miała czytelnego manifest.json; {previous} bez zmian.")
 
 
 @session_app.command("list")
@@ -604,7 +627,7 @@ def session_list() -> None:
     table = Table(title="Zapisane sesje")
     table.add_column("nazwa")
     for name in names:
-        table.add_row(name)
+        _add_text_row(table, name)
     console.print(table)
 
 
@@ -627,10 +650,11 @@ def preset_list() -> None:
         try:
             preset = storage_mgr.load_preset(name)
         except ValueError as error:
-            table.add_row(name, "[red]błąd[/red]", MISSING_VALUE, MISSING_VALUE, "0", "0", str(error))
+            _add_text_row(table, name, Text("błąd", style="red"), MISSING_VALUE, MISSING_VALUE, "0", "0", str(error))
             continue
         attacks_text = str(len(preset["attacks"])) if preset["with_attacks"] else "wyłączone"
-        table.add_row(
+        _add_text_row(
+            table,
             name,
             preset["plan"],
             preset["profile"],
@@ -687,7 +711,7 @@ def preset_save(
             "with_attacks": active_attacks,
         }
         target = storage_mgr.save_preset(name, preset, overwrite=overwrite)
-    console.print(f"[green]Zapisano preset:[/green] {target}")
+    console.print(f"[green]Zapisano preset:[/green] {escape(str(target))}")
 
 
 @preset_app.command("delete")
@@ -697,7 +721,7 @@ def preset_delete(
     """Usuwa preset workspace/presets/<nazwa>.json."""
     with _user_errors():
         storage_mgr.delete_preset(name)
-    console.print(f"[green]Usunięto preset:[/green] {name}")
+    console.print(f"[green]Usunięto preset:[/green] {escape(name)}")
 
 
 @preset_app.command("run")
@@ -718,7 +742,7 @@ def preset_run(
             "signature_bits": payload_section.get("signature_bits") or payload_mgr.DEFAULT_SIGNATURE_BITS,
         }
     console.print(
-        f"Preset [bold]{name}[/bold] ({preset['plan']}): {preset['source']} · profil {preset['profile']} · "
+        f"Preset [bold]{escape(name)}[/bold] ({preset['plan']}): {escape(preset['source'])} · profil {preset['profile']} · "
         f"algorytmy: {len(plugins)} · ataki: {len(attacks) if preset['with_attacks'] else 'wyłączone'}",
         highlight=False,
     )
@@ -816,8 +840,18 @@ def _user_errors() -> Iterator[None]:
         yield
     except USER_INPUT_ERRORS as error:
         message = error.args[0] if isinstance(error, KeyError) and error.args else error
-        console.print(f"[bold red]Błąd ({type(error).__name__}):[/bold red] {message}")
+        _print_error(str(message), type(error).__name__)
         raise typer.Exit(code=1) from error
+
+
+def _print_error(message: str, kind: str) -> None:
+    """Komunikat błędu z treścią wyświetlaną dosłownie (nawiasy kwadratowe nie są znacznikami Rich)."""
+    console.print(f"[bold red]Błąd ({kind}):[/bold red] {escape(message)}")
+
+
+def _add_text_row(table: Table, *cells: str | Text) -> None:
+    """Wiersz tabeli z danymi wyświetlanymi dosłownie; styl komórki nadaje ``Text``, a nie znaczniki w treści."""
+    table.add_row(*(Text(cell) if isinstance(cell, str) else cell for cell in cells))
 
 
 @contextmanager
@@ -825,7 +859,7 @@ def _progress_bar(description: str) -> Iterator[Callable[[int, int], None]]:
     """Pasek postępu Rich zasilany funkcją zwrotną ``on_progress(done, total)`` silnika."""
     columns = (TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn())
     with Progress(*columns, console=console, transient=True) as progress:
-        task = progress.add_task(description, total=None)
+        task = progress.add_task(escape(description), total=None)
 
         def on_progress(done: int, total: int) -> None:
             progress.update(task, completed=done, total=total)
@@ -838,7 +872,7 @@ def _pipeline_progress(description: str) -> Iterator[tuple[Callable[[int, int], 
     """Pasek postępu Rich dla operacji oraz etapu obliczania metryk (``evaluate``)."""
     columns = (TextColumn("{task.description}"), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn())
     with Progress(*columns, console=console, transient=True) as progress:
-        main_task = progress.add_task(description, total=None)
+        main_task = progress.add_task(escape(description), total=None)
         metrics_task: TaskID | None = None
 
         def on_progress(done: int, total: int) -> None:
@@ -857,19 +891,27 @@ def _finish(errors: Sequence[str]) -> None:
     """Wypisuje błędy kombinacji zarejestrowane w ``app_errors.jsonl``; kod wyjścia 1, gdy wystąpiły."""
     if not errors:
         return
-    console.print(f"[bold yellow]Błędy ({len(errors)}), szczegóły w {storage_mgr.errors_log_path()}:[/bold yellow]")
+    console.print(
+        f"Błędy ({len(errors)}), szczegóły w {storage_mgr.errors_log_path()}:", style="bold yellow", markup=False
+    )
     for error in errors:
-        console.print(f"  [yellow]{error}[/yellow]", markup=False, highlight=False)
+        console.print(f"  {error}", style="yellow", markup=False, highlight=False)
     raise typer.Exit(code=1)
 
 
 def _print_stage_outputs(report: engine.StageReport) -> None:
     directory = report.outputs[0].parent if report.outputs else storage_mgr.current_dir()
-    console.print(f"[green]Etap {report.stage}:[/green] {directory} (zapisane pliki: {len(report.outputs)})")
+    console.print(f"[green]Etap {report.stage}:[/green] {escape(str(directory))} (zapisane pliki: {len(report.outputs)})")
+
+
+def _print_file_location(label: str, path: Path, details: str = "") -> None:
+    """Ścieżka pliku wyników, o ile plik powstał (etap bez obrazów wejściowych go nie tworzy)."""
+    if path.is_file():
+        console.print(escape(f"{label}: {path}{details}"))
 
 
 def _print_results_location() -> None:
-    console.print(f"Wyniki: {storage_mgr.results_path(storage_mgr.current_dir())}")
+    _print_file_location("Wyniki", storage_mgr.results_path(storage_mgr.current_dir()))
 
 
 def _print_results(results: pd.DataFrame) -> None:
@@ -881,7 +923,7 @@ def _print_results(results: pd.DataFrame) -> None:
         table.add_column(column, justify="right" if column in METRIC_DECIMALS or column == "capacity_bits" else "left")
     for row in results.itertuples(index=False):
         values = row._asdict()
-        table.add_row(*(_format_cell(column, values[column]) for column in RESULT_DISPLAY_COLUMNS))
+        _add_text_row(table, *(_format_cell(column, values[column]) for column in RESULT_DISPLAY_COLUMNS))
     console.print(table)
 
 
@@ -889,13 +931,15 @@ def _print_summary(summary: pd.DataFrame, title: str) -> None:
     if summary.empty:
         console.print("[yellow]Brak wierszy wyników do podsumowania.[/yellow]")
         return
-    table = Table(title=f"{title}: średnia ± odchylenie standardowe, w drugiej linii {metrics.CONFIDENCE_LEVEL:.0%} CI (n)")
+    table = Table(
+        title=escape(f"{title}: średnia ± odchylenie standardowe, w drugiej linii {metrics.CONFIDENCE_LEVEL:.0%} CI (n)")
+    )
     text = report_mgr.format_summary(summary)
     for column in text.columns:
         numeric = column == metrics.SUMMARY_COUNT_COLUMN or column in metrics.SUMMARY_VALUE_COLUMNS
         table.add_column(column, justify="right" if numeric else "left")
     for row in text.itertuples(index=False):
-        table.add_row(*row)
+        _add_text_row(table, *row)
     console.print(table)
 
 
@@ -912,6 +956,7 @@ def _print_comparison(first_slot: str, second_slot: str) -> None:
             f"Sesja {number}: {slot} · profil {manifest['profile']} · "
             f"ładunek {report_mgr.payload_text(manifest['payload'], manifest['profile'])} · "
             f"obrazy: {len(manifest['images'])}",
+            markup=False,
             highlight=False,
         )
     title = f"{report_mgr.TITLE_COMPARISON}: {first_slot} → {second_slot}"
@@ -925,7 +970,7 @@ def _print_comparison(first_slot: str, second_slot: str) -> None:
 
 
 def _print_fpr_location() -> None:
-    console.print(f"Wyniki planu FPR: {storage_mgr.fpr_results_path(storage_mgr.current_dir())}")
+    _print_file_location("Wyniki planu FPR", storage_mgr.fpr_results_path(storage_mgr.current_dir()))
 
 
 def _print_fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None, title: str) -> None:
@@ -942,26 +987,26 @@ def _print_fpr_tables(fpr_results: pd.DataFrame, results: pd.DataFrame | None, t
 
 
 def _print_text_table(text: pd.DataFrame, title: str) -> None:
-    table = Table(title=title)
+    table = Table(title=escape(title))
     for column in text.columns:
         table.add_column(column, justify="left" if column in report_mgr.FPR_TEXT_LEFT_COLUMNS else "right")
     for row in text.itertuples(index=False):
-        table.add_row(*row)
+        _add_text_row(table, *row)
     console.print(table)
 
 
 def _print_file_extraction(file: Path, extraction: engine.FileExtraction) -> None:
-    table = Table(title=f"Ekstrakcja z pliku: {file}")
+    table = Table(title=escape(f"Ekstrakcja z pliku: {file}"))
     table.add_column("pole")
     table.add_column("wartość", justify="right")
-    table.add_row("plugin", extraction.plugin)
-    table.add_row("params", engine.format_spec_params(extraction.params))
+    _add_text_row(table, "plugin", extraction.plugin)
+    _add_text_row(table, "params", engine.format_spec_params(extraction.params))
     table.add_row("profile", extraction.profile)
     table.add_row("capacity_bits", str(extraction.capacity_bits))
     table.add_row("ber", _format_optional_metric("ber", extraction.ber))
     table.add_row("ncc", _format_optional_metric("ncc", extraction.ncc))
     table.add_row("extract_time_s", _format_cell("extract_time_s", extraction.extract_time_s))
-    table.add_row("zapisano", str(extraction.output) if extraction.output is not None else MISSING_VALUE)
+    _add_text_row(table, "zapisano", str(extraction.output) if extraction.output is not None else MISSING_VALUE)
     console.print(table)
     if extraction.signature is not None:
         _print_signature_check(extraction.signature)
@@ -1016,16 +1061,19 @@ def _payload_label(manifest: dict[str, Any]) -> str:
 def _print_signature_location(signature_results: pd.DataFrame | None) -> None:
     if signature_results is None:
         return
-    path = storage_mgr.signature_results_path(storage_mgr.current_dir())
     verified = int(signature_results["verified"].sum()) if not signature_results.empty else 0
-    console.print(f"Wyniki podpisu: {path} (wiersze: {len(signature_results)}, podpisy potwierdzone: {verified})")
+    _print_file_location(
+        "Wyniki podpisu",
+        storage_mgr.signature_results_path(storage_mgr.current_dir()),
+        f" (wiersze: {len(signature_results)}, podpisy potwierdzone: {verified})",
+    )
 
 
 def _print_file_outputs(outputs: Sequence[Path]) -> None:
     table = Table(title=f"Pliki wynikowe ({len(outputs)})")
     table.add_column("plik")
     for path in outputs:
-        table.add_row(str(path))
+        _add_text_row(table, str(path))
     console.print(table)
 
 
@@ -1036,9 +1084,11 @@ def _print_slots(slots: Sequence[dict[str, Any]]) -> None:
     for slot in slots:
         manifest = slot["manifest"]
         if manifest is None:
-            table.add_row(slot["slot"], "(pusty)", MISSING_VALUE, MISSING_VALUE, "0", "0")
+            state = "(pusty)" if slot["error"] is None else "(uszkodzony manifest)"
+            _add_text_row(table, slot["slot"], state, MISSING_VALUE, MISSING_VALUE, "0", str(slot["result_rows"]))
             continue
-        table.add_row(
+        _add_text_row(
+            table,
             slot["slot"],
             str(manifest.get("created", "")),
             str(manifest.get("mode", "")),
@@ -1055,19 +1105,22 @@ def _print_manifest(manifest: dict[str, Any]) -> None:
     table = Table(title=storage_mgr.MANIFEST_NAME, show_header=False)
     table.add_column("pole")
     table.add_column("wartość")
-    table.add_row("created", str(manifest.get("created", "")))
-    table.add_row("mode", str(manifest.get("mode", "")))
-    table.add_row("profile", str(manifest.get("profile", "")))
-    table.add_row("payload", engine.format_spec_params(manifest.get("payload", {})))
-    table.add_row("payload_label", _payload_label(manifest))
-    table.add_row("images", "\n".join(manifest.get("images", [])))
-    table.add_row(
+    _add_text_row(table, "created", str(manifest.get("created", "")))
+    _add_text_row(table, "mode", str(manifest.get("mode", "")))
+    _add_text_row(table, "profile", str(manifest.get("profile", "")))
+    _add_text_row(table, "payload", engine.format_spec_params(manifest.get("payload", {})))
+    _add_text_row(table, "payload_label", _payload_label(manifest))
+    _add_text_row(table, "images", "\n".join(manifest.get("images", [])))
+    _add_text_row(
+        table,
         "plugins",
         "\n".join(f"{plugin['path']} {engine.format_spec_params(plugin['params'])}" for plugin in manifest.get("plugins", [])),
     )
     cascades = engine.manifest_cascades(manifest)
-    table.add_row("attacks", "\n".join(engine.format_attack_spec(cascade) for cascade in cascades) or metrics.NO_ATTACK)
-    table.add_row("stages_done", ", ".join(manifest.get("stages_done", [])))
+    _add_text_row(
+        table, "attacks", "\n".join(engine.format_attack_spec(cascade) for cascade in cascades) or metrics.NO_ATTACK
+    )
+    _add_text_row(table, "stages_done", ", ".join(manifest.get("stages_done", [])))
     console.print(table)
 
 
@@ -1087,27 +1140,27 @@ def _import_folder(folder: Path) -> None:
     """Folder obrazów jako zbiór ``workspace/uploads/<nazwa>/`` z paskiem postępu i listą pominięć."""
     with _user_errors(), _progress_bar(f"Wczytywanie folderu {folder.name}") as on_progress:
         imported = storage_mgr.import_folder(folder, on_progress=on_progress)
-    console.print(f"Wczytano folder {imported.contents.source} → {imported.target}: {imported.describe()}")
+    console.print(escape(f"Wczytano folder {imported.contents.source} → {imported.target}: {imported.describe()}"))
     skipped = imported.contents.describe_skipped()
     if skipped:
-        console.print(f"[yellow]Pominięto[/yellow] {skipped}")
+        console.print(f"[yellow]Pominięto[/yellow] {escape(skipped)}")
 
 
 def _import_plugins(files: Sequence[Path]) -> None:
     """Testy ``test_plugin.py`` i kopia każdej zaliczonej wtyczki; kod wyjścia 1, gdy którakolwiek odpadła."""
     rejected = 0
     for source in files:
-        with _user_errors(), console.status(f"Testy wtyczki {source.name} (test_plugin.py)…"):
+        with _user_errors(), console.status(escape(f"Testy wtyczki {source.name} (test_plugin.py)…")):
             report = engine.install_plugin(source)
         console.print(_plugin_report_table(report))
         for warning in report.warnings:
-            console.print(f"[yellow]Ostrzeżenie:[/yellow] {warning}")
+            console.print(f"[yellow]Ostrzeżenie:[/yellow] {escape(warning)}")
         if report.passed:
-            console.print(f"[green]Przyjęto[/green] wtyczkę {report.key!r}: {report.installed}")
+            console.print(f"[green]Przyjęto[/green] wtyczkę {escape(f'{report.key!r}: {report.installed}')}")
         else:
             rejected += 1
             console.print(
-                f"[bold red]Odrzucono[/bold red] {source.name}: {len(report.failed_checks)} niezaliczonych kontroli; "
+                f"[bold red]Odrzucono[/bold red] {escape(source.name)}: {len(report.failed_checks)} niezaliczonych kontroli; "
                 f"popraw plik według {PLUGIN_GUIDE}."
             )
     if rejected:
@@ -1116,13 +1169,13 @@ def _import_plugins(files: Sequence[Path]) -> None:
 
 def _plugin_report_table(report: engine.PluginInstallReport) -> Table:
     """Kontrole niezaliczone (wszystkie, gdy wtyczka przeszła – jako zestawienie grup)."""
-    table = Table(title=f"test_plugin.py: {report.source.name}", show_lines=False)
+    table = Table(title=escape(f"test_plugin.py: {report.source.name}"), show_lines=False)
     for column in ("grupa", "kontrola", "wynik", "szczegóły"):
         table.add_column(column)
     shown = report.failed_checks or report.checks
     for check in shown:
-        status = "[green]OK[/green]" if check.passed else "[red]FAIL[/red]"
-        table.add_row(check.group, check.name, status, check.detail)
+        status = Text("OK", style="green") if check.passed else Text("FAIL", style="red")
+        _add_text_row(table, check.group, check.name, status, check.detail)
     return table
 
 

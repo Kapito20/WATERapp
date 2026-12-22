@@ -468,7 +468,7 @@ def _render_folder_summary(folder: Path | None) -> None:
         st.caption("Brak folderu obrazów.")
         return
     images = ui.image_files(folder)
-    st.caption(f"{ui.display_path(folder)}: {_polish_count(len(images), 'obraz', 'obrazy', 'obrazów')} (bez podkatalogów).")
+    st.caption(f"{ui.display_path(folder)}: {ui.polish_count(len(images), 'obraz', 'obrazy', 'obrazów')} (bez podkatalogów).")
     if images:
         ui.cover_preview(images[0])
 
@@ -578,7 +578,7 @@ def _fpr_non_blind_missing(
     listed = ", ".join(non_blind)
     return [
         f"folderu z co najmniej {FPR_NON_BLIND_MIN_IMAGES} obrazami dla {noun} {listed} "
-        f"w planie FPR (obecnie: {_polish_count(image_count, 'obraz', 'obrazy', 'obrazów')})"
+        f"w planie FPR (obecnie: {ui.polish_count(image_count, 'obraz', 'obrazy', 'obrazów')})"
     ]
 
 
@@ -589,7 +589,7 @@ def _plan_warnings(
     config: ui.SharedConfiguration,
     registry: Mapping[str, engine.PluginInfo],
 ) -> list[str]:
-    """Nieblokujące ostrzeżenia kontraktu planu: logo w FPR, liczba kopii podpisu, gęstość zakresu, wtyczka widoczna/stanowa.
+    """Nieblokujące ostrzeżenia kontraktu planu: logo w FPR, liczba kopii podpisu, gęstość zakresu, wtyczka widoczna.
 
     Podpis (``signature``) jest w planie FPR ładunkiem zrównoważonym jak ``random``, więc nie dostaje ostrzeżenia
     o referencji ``Bin(K, 1/2)``.
@@ -640,13 +640,6 @@ def _plan_warnings(
                 f"Wybrano algorytm spoza klasy znakowania niewidocznego ({listed}): metoda znakowania widocznego "
                 "działa poza zakresem kalibracji 40 ± 1 dB i progami PSNR/SSIM dla znaków niewidocznych."
             )
-    stateful = [info.display_name for info in selected_infos if ui.is_stateful_plugin(info)]
-    if stateful:
-        listed = ", ".join(stateful)
-        warnings.append(
-            f"Wybrano algorytm niezgodny z bezstanową ekstrakcją ({listed}): wymaga danych pomocniczych "
-            "z osadzania (np. kluczy U_W, V_W), więc w potoku silnika etap ekstrakcji zgłosi błąd dla tej gałęzi."
-        )
     return warnings
 
 
@@ -722,26 +715,14 @@ def _count_attack_variants(
 
 
 def _format_study_size(size: StudySize) -> str:
-    images_text = _polish_count(size.images, "obraz", "obrazy", "obrazów")
-    plugins_text = _polish_count(size.plugin_variants, "wariant algorytmu", "warianty algorytmów", "wariantów algorytmów")
-    attacks_text = _polish_count(size.attack_variants, "wariant ataku", "warianty ataków", "wariantów ataków")
-    rows_text = _polish_count(size.rows, "wiersz", "wiersze", "wierszy")
+    images_text = ui.polish_count(size.images, "obraz", "obrazy", "obrazów")
+    plugins_text = ui.polish_count(size.plugin_variants, "wariant algorytmu", "warianty algorytmów", "wariantów algorytmów")
+    attacks_text = ui.polish_count(size.attack_variants, "wariant ataku", "warianty ataków", "wariantów ataków")
+    rows_text = ui.polish_count(size.rows, "wiersz", "wiersze", "wierszy")
     return (
         f"Rozmiar badania: {images_text} × {plugins_text} × {attacks_text} "
         f"({size.attack_variants - 1} + {metrics.NO_ATTACK}) = {rows_text} {storage_mgr.RESULTS_NAME}."
     )
-
-
-def _polish_count(count: int, singular: str, paucal: str, plural: str) -> str:
-    if count == 1:
-        noun = singular
-    elif 10 <= count % 100 <= 20:
-        noun = plural
-    elif count % 10 in (2, 3, 4):
-        noun = paucal
-    else:
-        noun = plural
-    return f"{ui.format_value(count)} {noun}"
 
 
 def _attack_sweep_missing(attack_choice: ui.AttackChoice) -> list[str]:

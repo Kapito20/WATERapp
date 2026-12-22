@@ -45,7 +45,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -78,13 +78,8 @@ SLIDER_FLOAT_STEPS_MAX: int = 10_000
 FLOAT_BASE_DIVISOR_EXP: int = 2
 QUEUE_GRID_COLUMNS: int = 3
 ATTACK_GRID_COLUMNS: int = 4
-ATTACK_PANEL_GRID_COLUMNS: int = 3
-"""Kolumny siatki kafelków kaskad w prawej kolumnie (2/3 szerokości) kreatora zakładki ``Atak``."""
 RANGE_BADGE_COLOR: str = "orange"
 RANGE_BADGE_ERROR_COLOR: str = "red"
-FLOAT_DECIMALS: int = 3
-FLOAT_STEP: float = 10.0**-FLOAT_DECIMALS
-FLOAT_FORMAT: str = f"%.{FLOAT_DECIMALS}f"
 KERNEL_STEP: int = 2
 RANGE_DEFAULT_POINTS: int = 10
 RANGE_PREVIEW_MAX: int = 8
@@ -261,7 +256,6 @@ ATTACK_EDITOR_KEY: str = "attack-step-editor"
 ATTACK_EDITOR_GENERATION_KEY: str = "attack-step-editor-generation"
 ATTACK_LIST_SUFFIX: str = "attack-list"
 ATTACK_LIST_NEXT_ID_SUFFIX: str = "attack-list-next-id"
-SHARED_ATTACK_LIST_KEY: str = f"{CONFIG_PREFIX}-{ATTACK_LIST_SUFFIX}"
 DEFAULT_EDITOR_ATTACK: str = attack_mgr.attack_names()[0]
 SEED_PARAM: str = "seed"
 CROP_ATTACK: str = "cropping"
@@ -279,11 +273,6 @@ RANGE_ENABLED: str = "enabled"
 RANGE_TARGET: str = "target"
 KEY_SEPARATOR: str = "-"
 PROFILE_PREFIX: str = "Profile_"
-STATEFUL_PLUGIN_PATTERN: re.Pattern[str] = re.compile(
-    r"\b(?:klucz\w*\s+u_w|u_w\s*,\s*v_w|extraction\s+keys?|stanow\w*\s+ekstrakcj\w*)",
-    re.IGNORECASE,
-)
-STATEFUL_PLUGIN_ATTRS: tuple[str, ...] = ("set_extraction_keys", "get_extraction_keys")
 
 YES: str = "tak"
 NO: str = "nie"
@@ -297,6 +286,10 @@ THOUSANDS_MIN: int = 10_000
 THOUSANDS_SEPARATOR: str = " "
 PARAMS_DISPLAY_SEPARATOR: str = ", "
 CASCADE_DISPLAY_SEPARATOR: str = " + "
+CASCADE_STEP_FORMS: tuple[str, str, str] = ("krok wykonywany", "kroki wykonywane", "kroków wykonywanych")
+NEAREST_VALUE_REASON: str = "najbliższa wartość możliwa do ustawienia"
+DEFAULT_VALUE_REASON: str = "wartość domyślna"
+FIXED_PARAM_REASON: str = "parametr stały w GUI"
 CITATION_TWO_AUTHORS: str = " i "
 CITATION_ET_AL: str = " i in."
 NO_ATTACK_HELP: str = f"Wariant `{metrics.NO_ATTACK}`: ekstrakcja z obrazu ze znakiem, bez ataku."
@@ -1009,7 +1002,7 @@ def style_settings_css() -> str:
     return (
         f"html:root {{ font-size: {font_scale().root_px}px !important; "
         f"--image-max-width: {image_max_width_rem():g}rem; "
-        "font-variant-numeric: tabular-nums; }}"
+        "font-variant-numeric: tabular-nums; }"
     )
 
 
@@ -1402,37 +1395,54 @@ def session_slot_label(slot: str) -> str:
     return slot if slot in storage_mgr.RESERVED_SESSION_NAMES else f"{SAVED_SESSION_PREFIX}{slot}"
 
 
-def session_stage_images(session: Path, stages: Sequence[str]) -> list[Path]:
-    """Obrazy wskazanych katalogów etapów sesji (bieżącej lub zapisanej) w kolejności etapów."""
-    return [path for stage in stages for path in image_files(session / stage)]
+def session_damages(session: Path) -> dict[str, str]:
+    """Uszkodzone pliki sesji: nazwa pliku → komunikat (``storage_mgr.damaged_session_files``), buforowane po czasach modyfikacji.
+
+    Widoki traktują uszkodzony plik jak nieobecny, a komunikaty bieżącej sesji pokazuje ``gui/app.py``
+    pod znacznikiem sesji każdej zakładki.
+    """
+    paths = storage_mgr.session_data_files(session)
+    return _session_damages(str(session), tuple(path.stat().st_mtime_ns if path.is_file() else 0 for path in paths))
+
+
+def session_damage_notices(session: Path) -> None:
+    """Komunikat ``st.error`` dla każdego uszkodzonego pliku sesji; bez uszkodzeń niczego nie rysuje."""
+    for message in session_damages(session).values():
+        st.error(plain_text(message))
+
+
+def session_manifest(session: Path) -> dict[str, Any] | None:
+    """Manifest sesji albo ``None``, gdy pliku nie ma albo jest uszkodzony (``session_damages``)."""
+    if not storage_mgr.manifest_path(session).is_file():
+        return None
+    try:
+        return storage_mgr.read_manifest(session)
+    except ValueError:
+        return None
 
 
 def current_manifest() -> dict[str, Any] | None:
-    """Manifest bieżącej sesji albo ``None``, gdy sesja nie ma ``manifest.json``."""
-    if not storage_mgr.manifest_path(storage_mgr.current_dir()).is_file():
-        return None
-    return storage_mgr.read_manifest()
+    """Manifest bieżącej sesji albo ``None``, gdy pliku nie ma albo jest uszkodzony."""
+    return session_manifest(storage_mgr.current_dir())
 
 
 def current_results() -> pd.DataFrame | None:
-    """Wiersze ``results.csv`` bieżącej sesji albo ``None``, gdy plik nie istnieje."""
-    if not storage_mgr.results_path(storage_mgr.current_dir()).is_file():
-        return None
-    return storage_mgr.read_results()
+    """Wiersze ``results.csv`` bieżącej sesji albo ``None``, gdy pliku nie ma albo jest uszkodzony."""
+    return session_results(storage_mgr.current_dir())
 
 
 def session_results(session: Path) -> pd.DataFrame | None:
-    """Wiersze ``results.csv`` sesji (bieżącej lub zapisanej) buforowane po czasie modyfikacji pliku."""
+    """Wiersze ``results.csv`` sesji (bieżącej lub zapisanej) buforowane po czasie modyfikacji; ``None`` jak ``session_manifest``."""
     path = storage_mgr.results_path(session)
-    if not path.is_file():
+    if not path.is_file() or path.name in session_damages(session):
         return None
     return _session_results(str(session), path.stat().st_mtime_ns)
 
 
 def session_summary(session: Path) -> pd.DataFrame | None:
-    """Raport zbiorczy ``metrics.summarize_results`` sesji buforowany po czasie modyfikacji ``results.csv``."""
+    """Raport zbiorczy ``metrics.summarize_results`` sesji buforowany jak ``session_results``; ``None`` bez wyników."""
     path = storage_mgr.results_path(session)
-    if not path.is_file():
+    if not path.is_file() or path.name in session_damages(session):
         return None
     return _session_summary(str(session), path.stat().st_mtime_ns)
 
@@ -1515,25 +1525,6 @@ def cascade_label(cascade: AttackCascade) -> str:
     return CASCADE_DISPLAY_SEPARATOR.join(step_chip(name, params) for name, params in cascade)
 
 
-def find_result_row(
-    results: pd.DataFrame | None,
-    image_name: str,
-    plugin_key: str,
-    params: Mapping[str, Any],
-    attack: str = metrics.NO_ATTACK,
-) -> dict[str, Any] | None:
-    """Wiersz ``results.csv`` kombinacji obraz × wtyczka × atak albo ``None``."""
-    if results is None:
-        return None
-    matches = results[
-        (results["image"] == image_name)
-        & (results["plugin"] == plugin_key)
-        & (results["params"] == storage_mgr.canonical_json(dict(params)))
-        & (results["attack"] == attack)
-    ]
-    return None if matches.empty else matches.iloc[0].to_dict()
-
-
 def format_params(params: Mapping[str, Any]) -> str:
     """Parametry do wyświetlenia: ``nazwa=wartość, nazwa=wartość``."""
     return PARAMS_DISPLAY_SEPARATOR.join(f"{name}={format_value(value)}" for name, value in params.items())
@@ -1544,6 +1535,19 @@ def format_value(value: Any) -> str:
     if isinstance(value, int) and not isinstance(value, bool) and abs(value) >= THOUSANDS_MIN:
         return f"{value:,}".replace(",", THOUSANDS_SEPARATOR)
     return str(value)
+
+
+def polish_count(count: int, singular: str, paucal: str, plural: str) -> str:
+    """Liczba z rzeczownikiem w odmianie: 1 krok, 2–4 kroki, 5 i więcej kroków (także 12–14)."""
+    if count == 1:
+        noun = singular
+    elif 10 <= count % 100 <= 20:
+        noun = plural
+    elif count % 10 in (2, 3, 4):
+        noun = paucal
+    else:
+        noun = plural
+    return f"{format_value(count)} {noun}"
 
 
 def options_key(prefix: str, options: Sequence[Any]) -> str:
@@ -1613,15 +1617,6 @@ def supported_profile_names(info: engine.PluginInfo) -> tuple[str, ...]:
 def is_visible_watermark_plugin(info: engine.PluginInfo) -> bool:
     """Czy wtyczka deklaruje znakowanie widoczne flagą ``PLUGIN_CONFIG["visible"]`` (np. COCOA, poza kalibracją ~40 dB)."""
     return info.is_visible
-
-
-def is_stateful_plugin(info: engine.PluginInfo) -> bool:
-    """Czy wtyczka wymaga danych pomocniczych/kluczy z osadzania (niezgodna z bezstanową ekstrakcją)."""
-    if info.config.get("stateless") is False or bool(info.config.get("requires_extraction_keys")):
-        return True
-    if any(hasattr(info.plugin_class, attr) for attr in STATEFUL_PLUGIN_ATTRS):
-        return True
-    return bool(STATEFUL_PLUGIN_PATTERN.search(info.description))
 
 
 def profile_label(name: str) -> str:
@@ -1867,16 +1862,16 @@ def signature_row_key(row: Mapping[str, Any]) -> tuple[str, ...]:
 def signature_capacities(session: Path) -> dict[tuple[str, ...], int]:
     """Pojemność ``capacity_bits`` wierszy podpisanych ``signature_results.csv`` sesji według ``signature_row_key``."""
     path = storage_mgr.signature_results_path(session)
-    if not path.is_file():
+    if not path.is_file() or path.name in session_damages(session):
         return {}
     return _signature_capacities(str(session), path.stat().st_mtime_ns)
 
 
 def session_signature_results(session: Path) -> pd.DataFrame:
-    """Wiersze ``signature_results.csv`` sesji buforowane po czasie modyfikacji; brak pliku – pusta ramka."""
+    """Wiersze ``signature_results.csv`` sesji buforowane po czasie modyfikacji; bez czytelnego pliku – pusta ramka."""
     path = storage_mgr.signature_results_path(session)
-    if not path.is_file():
-        return storage_mgr.read_signature_results(session)
+    if not path.is_file() or path.name in session_damages(session):
+        return pd.DataFrame(columns=list(storage_mgr.SIGNATURE_RESULT_COLUMNS))
     return _session_signature_results(str(session), path.stat().st_mtime_ns)
 
 
@@ -2332,7 +2327,11 @@ def apply_preset_to_state(
     """Wpisuje konfigurację presetu do ``st.session_state`` (wywoływana przed utworzeniem kontrolek).
 
     Czyści stare klucze parametrów i zakresów, waliduje istnienie nośnika, logo, wtyczek i ataków
-    oraz egzekwuje izolację zakresów aktywnego planu. Zwraca listę ostrzeżeń dla brakujących zasobów.
+    oraz egzekwuje izolację zakresów aktywnego planu. Parametr wtyczki i granice zakresów przyjmują wartość,
+    którą daje kontrolka, najbliższą wartości z presetu.
+
+    Returns:
+        Ostrzeżenia o brakujących zasobach i o każdej wartości zmienionej przy wczytaniu.
     """
     warnings: list[str] = []
     _close_step_editor()
@@ -2453,19 +2452,26 @@ def _apply_preset_plugins(
                 if parsed is None:
                     warnings.append(f"Niepoprawny zapis zakresu `{info.display_name}.{param}={value}` – użyto wartości domyślnej.")
                     continue
-                _set_range_bounds(
+                _, step_unit, decimals, _ = _plugin_range_domain(spec)
+                accepted_range = _set_range_bounds(
                     _range_key(CONFIG_PLUGIN_RANGE_KEY, entry_id, info.key, param),
                     parsed,
                     low=spec["min"],
                     high=spec["max"],
                     is_int=is_int,
-                    step_unit=1.0 if is_int else adaptive_float_spec(float(spec["min"]), float(spec["max"]), float(spec["default"])).step,
+                    step_unit=step_unit,
+                    decimals=decimals,
                 )
+                if accepted_range is not None:
+                    warnings.append(_changed_value_warning(f"{info.display_name}.{param}", value, accepted_range, NEAREST_VALUE_REASON))
                 _set_config_key(_entry_range_enabled_key(entry_id), True)
                 _set_config_key(_entry_range_target_key(entry_id), param)
                 continue
+            accepted, reason = _attainable_plugin_value(info, param, value)
             if param in info.tunable_params:
-                _set_config_key(_param_key(entry_prefix, param), _coerce_widget_param(spec, value))
+                _set_config_key(_param_key(entry_prefix, param), accepted)
+            if accepted != _engine_plugin_value(info, param, value):
+                warnings.append(_changed_value_warning(f"{info.display_name}.{param}", value, accepted, reason))
     st.session_state[_queue_key(CONFIG_PREFIX)] = new_entries
     st.session_state[_queue_next_id_key(CONFIG_PREFIX)] = len(new_entries) + 1
     return warnings
@@ -2529,16 +2535,19 @@ def _apply_preset_attacks(
                 warnings.append(f"Niepoprawny zapis zakresu `{name}.{param_name}={range_text}` – użyto wartości stałej.")
                 continue
             odd_only = param_name in attack_mgr.ODD_PARAMS
-            step_unit, _, _ = _attack_range_domain(target)
-            _set_range_bounds(
+            step_unit, decimals, _ = _attack_range_domain(target)
+            accepted_range = _set_range_bounds(
                 _range_key(CONFIG_ATTACK_RANGE_KEY, target.key),
                 parsed,
                 low=target.low,
                 high=target.high,
                 is_int=target.is_int,
                 step_unit=step_unit,
+                decimals=decimals,
                 odd_only=odd_only,
             )
+            if accepted_range is not None:
+                warnings.append(_changed_value_warning(f"{name}.{param_name}", range_text, accepted_range, NEAREST_VALUE_REASON))
             _set_config_key(_attack_range_enabled_key(cascade_id), True)
             _set_config_key(_attack_range_target_key(cascade_id), param_name)
     st.session_state[_attack_list_key(CONFIG_PREFIX)] = new_entries
@@ -2546,29 +2555,75 @@ def _apply_preset_attacks(
     return warnings
 
 
+def _changed_value_warning(label: str, stored: Any, accepted: Any, reason: str) -> str:
+    """Ostrzeżenie o wartości zmienionej przy wczytaniu; CLI ``preset run`` liczy wartość z pliku presetu."""
+    return f"Parametr `{label}`: `{format_value(stored)}` z presetu → przyjęto `{format_value(accepted)}` ({reason})."
+
+
+def _engine_plugin_value(info: engine.PluginInfo, param: str, value: Any) -> Any:
+    """Wartość parametru, której dla tego samego presetu użyje CLI; niedozwolona w silniku wraca bez zmian."""
+    try:
+        return engine.resolve_plugin_params(info, {param: value})[param]
+    except (TypeError, ValueError):
+        return value
+
+
+def _attainable_plugin_value(info: engine.PluginInfo, param: str, value: Any) -> tuple[Any, str]:
+    """Wartość, którą parametr wtyczki może mieć w GUI, najbliższa ``value``, i powód ewentualnej zmiany."""
+    spec: Mapping[str, Any] = info.config["params"][param]
+    if param not in info.tunable_params:
+        return spec["default"], FIXED_PARAM_REASON
+    try:
+        accepted = _coerce_widget_param(spec, value)
+    except (TypeError, ValueError, DecimalException):
+        return spec["default"], DEFAULT_VALUE_REASON
+    return accepted, DEFAULT_VALUE_REASON if "choices" in spec else NEAREST_VALUE_REASON
+
+
 def _coerce_widget_param(spec: Mapping[str, Any], value: Any) -> Any:
+    """Wartość kontrolki ``plugin_param_control`` najbliższa ``value`` (krok suwaka, granice, lista wyboru)."""
     if "choices" in spec:
         return value if value in spec["choices"] else spec["default"]
     declared = spec["type"]
     if declared == "bool":
         return bool(value)
-    if declared == "int":
-        number = int(value)
-        low, high = spec.get("min"), spec.get("max")
-        if low is not None:
-            number = max(int(low), number)
-        if high is not None:
-            number = min(int(high), number)
-        return number
-    if declared == "float":
-        number = float(value)
-        low, high = spec.get("min"), spec.get("max")
-        if low is not None:
-            number = max(float(low), number)
-        if high is not None:
-            number = min(float(high), number)
-        return _param_value(spec, number)
-    return str(value)
+    if declared not in ("int", "float"):
+        return str(value)
+    cast = int if declared == "int" else float
+    low, high = spec.get("min"), spec.get("max")
+    if low is not None and high is not None:
+        return cast(_nearest_on_grid(value, low, high, _control_unit(spec)))
+    number = cast(value)
+    if low is not None:
+        number = max(cast(low), number)
+    if high is not None:
+        number = min(cast(high), number)
+    return number
+
+
+def _control_unit(spec: Mapping[str, Any]) -> Decimal:
+    """Odstęp sąsiednich wartości kontrolki liczbowej parametru wtyczki: 1, krok suwaka albo precyzja pola liczbowego."""
+    if spec["type"] == "int":
+        return Decimal(1)
+    float_spec = adaptive_float_spec(float(spec["min"]), float(spec["max"]), float(spec["default"]))
+    return Decimal(str(float_spec.step)) if float_spec.use_slider else _decimal_unit(float_spec.decimals)
+
+
+def _decimal_unit(decimals: int) -> Decimal:
+    """Najmniejsza różnica liczb o ``decimals`` miejscach po przecinku."""
+    return Decimal(1).scaleb(-decimals)
+
+
+def _nearest_on_grid(value: Any, low: float, high: float, unit: Decimal) -> Decimal:
+    """Wartość ``low + k·unit`` albo ``high`` najbliższa ``value``; w połowie odstępu niższa.
+
+    Liczby dziesiętne zamiast binarnych, więc wartość leżąca na siatce kontrolki wraca bez zmian.
+    """
+    lowest, highest = Decimal(str(low)), Decimal(str(high))
+    target = min(max(Decimal(str(value)), lowest), highest)
+    below = lowest + (target - lowest) // unit * unit
+    above = min(below + unit, highest)
+    return below if target - below <= above - target else above
 
 
 def _parse_range_bounds(text: str, *, is_int: bool) -> tuple[int | float, int | float, int | float] | None:
@@ -2594,21 +2649,26 @@ def _set_range_bounds(
     high: float,
     is_int: bool,
     step_unit: float,
+    decimals: int,
     odd_only: bool = False,
-) -> None:
+) -> str | None:
+    """Wpisuje ``start``, ``stop`` i ``step`` presetu do pól ``_range_bounds_inputs`` jako najbliższe wartości tych pól.
+
+    Returns:
+        Tekst przyjętego zakresu, gdy różni się od ``values``; ``None``, gdy pola przyjęły zakres bez zmian.
+    """
     cast = int if is_int else float
-    unit = cast(KERNEL_STEP if odd_only else (1 if is_int else step_unit))
-    step_min = cast(KERNEL_STEP if odd_only else unit)
-    step_max = max(cast(high - low), step_min)
-    bounds = {
+    unit = Decimal(KERNEL_STEP if odd_only else 1) if is_int else _decimal_unit(decimals)
+    smallest_step = cast(KERNEL_STEP if odd_only else step_unit)
+    limits = {
         "start": (cast(low), cast(high)),
         "stop": (cast(low), cast(high)),
-        "step": (step_min, step_max),
+        "step": (smallest_step, max(cast(high - low), smallest_step)),
     }
-    for name, raw_val in zip(RANGE_BOUNDS, values, strict=True):
-        minimum, maximum = bounds[name]
-        clamped = min(max(cast(raw_val), minimum), maximum)
-        _set_config_key(_param_key(bounds_key, name), clamped)
+    accepted = tuple(cast(_nearest_on_grid(value, *limits[name], unit)) for name, value in zip(RANGE_BOUNDS, values, strict=True))
+    for name, value in zip(RANGE_BOUNDS, accepted, strict=True):
+        _set_config_key(_param_key(bounds_key, name), value)
+    return None if accepted == values else _range_text(accepted, is_int, decimals)
 
 
 def session_configuration(session: Path) -> None:
@@ -2623,10 +2683,10 @@ def session_configuration(session: Path) -> None:
     has_results = results_file.is_file()
     has_fpr = fpr_file.is_file()
     location = _session_result_locations(session, has_results, has_fpr)
-    if not storage_mgr.manifest_path(session).is_file():
-        st.caption(f"{location} · sesja nie ma manifest.json.")
+    manifest = session_manifest(session)
+    if manifest is None:
+        st.caption(f"{location} · sesja nie ma czytelnego manifest.json.")
         return
-    manifest = storage_mgr.read_manifest(session)
     created = str(manifest.get("created", "")).replace("T", " ")
     mode = str(manifest.get("mode", ""))
     st.caption(f"{location} · utworzona {created} · tryb analizy: {mode}")
@@ -3056,11 +3116,6 @@ def attack_param_texts(attack: str, name: str) -> tuple[str, str]:
     return f"{info.label} ({name})", info.description
 
 
-def attack_float_decimals(low: float, high: float, default: float | None = None) -> int:
-    """Liczba miejsc po przecinku kroku kontrolki ``float`` ataku z reguły adaptacyjnej (``adaptive_float_spec``)."""
-    return adaptive_float_spec(low, high, default).decimals
-
-
 def step_role(position: int, name: str) -> str:
     """Nazwa roli obrazu po kroku kaskady: „Krok k: <atak>”."""
     return f"Krok {position}: {name}"
@@ -3188,15 +3243,6 @@ def attack_range_bounds_control(
     )
     _render_range_feedback(f"{target.attack}.{target.param}", text, validation, warn_dense=warn_dense)
     return text, validation
-
-
-def with_attack_range(cascades: Sequence[AttackCascade], target: RangeTarget, text: str) -> list[AttackCascade]:
-    """Lista ataków z parametrem pozycji ``target.number`` zastąpionym tekstem zakresu."""
-    ranged = [list(cascade) for cascade in cascades]
-    index = target.number - 1
-    name, params = ranged[index][0]
-    ranged[index][0] = (name, {**params, target.param: text})
-    return ranged
 
 
 @contextmanager
@@ -4025,6 +4071,11 @@ def _cover_description(path: str, mtime_ns: int) -> str:
 
 
 @st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
+def _session_damages(session: str, mtimes_ns: tuple[int, ...]) -> dict[str, str]:
+    return storage_mgr.damaged_session_files(Path(session))
+
+
+@st.cache_data(show_spinner=False, max_entries=RESULTS_CACHE_ENTRIES)
 def _session_results(session: str, mtime_ns: int) -> pd.DataFrame:
     return storage_mgr.read_results(Path(session))
 
@@ -4133,7 +4184,7 @@ def _render_cascade_entry(
     """
     cascade = entry.steps
     single_step = len(cascade) == 1
-    kind = "atak" if single_step else f"kaskada, {len(cascade)} kroki wykonywane po kolei"
+    kind = "atak" if single_step else f"kaskada, {polish_count(len(cascade), *CASCADE_STEP_FORMS)} po kolei"
     with tile(TILE_NEUTRAL, f"{key_prefix}-cascade-{entry.cascade_id}", fill_row=True):
         st.markdown(f"**{number}.** {kind}")
         header_slot = st.container()
