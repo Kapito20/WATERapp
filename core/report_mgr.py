@@ -239,8 +239,12 @@ COMPARISON_DECIMALS: Mapping[str, int] = MappingProxyType(
 COMPARISON_LEGEND: str = (
     "W komórkach: sesja 1 → sesja 2 i w drugiej linii Δ = sesja 2 − sesja 1; „—” bez linii Δ – wariant albo atak tylko w jednej sesji. "
     "psnr_mean – PSNR osadzenia (none); ber_mean w tabeli algorytmów – BER po atakach klasycznych równo ważony po kategoriach "
-    "ataków (jak na wykresie kompromisu), dl_ber_mean – to samo dla ataków DL (kolumna tylko przy atakach DL w którejś sesji), "
-    "w tabeli ataków – średni BER wariantu ataku; n – liczba obrazów."
+    "ataków (jak na wykresie kompromisu), dl_ber_mean – to samo dla ataków DL (kolumna tylko przy wspólnych atakach DL); obie średnie "
+    "obejmują wyłącznie warianty ataku obecne w obu sesjach; w tabeli ataków – średni BER wariantu ataku; n – liczba obrazów."
+)
+COMPARISON_COMMON_ATTACKS_NOTE: str = "Średnie BER algorytmów obejmują wyłącznie wspólne warianty ataku."
+COMPARISON_NO_COMMON_ATTACKS_NOTE: str = (
+    "Brak wspólnych wariantów ataków klasycznych – średni BER po tych atakach nie jest porównywany."
 )
 TITLE_COMPARISON: str = "Zestawienie sesji"
 
@@ -329,11 +333,11 @@ GUI_PLUGIN_PALETTE: tuple[str, ...] = (
     "#CC79A7",
     "#D55E00",
     "#FFAABB",
-    "#BBCC33",
+    "#B752FF",
     "#DDDDDD",
     "#99DDFF",
 )
-"""Paleta ciemnego GUI (Okabe-Ito / Tol, WCAG 2.2 ≥ 3:1 na tle kafelka ``GUI_BACKGROUND_HEX``)."""
+"""Paleta ciemnego GUI (Okabe-Ito / Tol i fiolet zamiast drugiej żółci, WCAG 2.2 ≥ 3:1 na tle ``GUI_BACKGROUND_HEX``)."""
 
 PDF_PLUGIN_PALETTE: tuple[str, ...] = (
     "#0072B2",
@@ -383,7 +387,7 @@ TIMING_LOG_SPAN_RATIO: float = 100.0
 ROBUSTNESS_DENSE_GROUP_MAX: int = 8
 BAR_LABEL_MAX_ITEMS: int = 12
 DENSE_WHISKER_MAX: int = 12
-DEGRADATION_WHISKER_MAX_POINTS: int = 25
+DEGRADATION_WHISKER_MAX_POINTS: int = 64
 TRADEOFF_ANNOTATE_MAX: int = 6
 
 
@@ -487,6 +491,7 @@ PDF_RC_PARAMS: Mapping[str, Any] = MappingProxyType(
 FOOTER_HEIGHT: float = 0.03
 NOTE_HEIGHT: float = 0.05
 NOTE_WRAP: int = 160
+AXIS_MESSAGE_WRAP: int = 48
 
 TEXT_MARGIN: float = 0.07
 TEXT_TOP: float = 0.93
@@ -513,6 +518,9 @@ SUMMARY_ROW_PADDING: float = 0.35
 SUMMARY_FONT_SIZE: float = 5.5
 SUMMARY_CHAR_WIDTH_PT: float = 3.5
 SUMMARY_TABLE_BOX: tuple[float, float, float, float] = (0.03, 0.06, 0.94, 0.86)
+LANDSCAPE_TITLE_SIZE: float = 12.0
+LANDSCAPE_TITLE_CHARACTERS: int = 100
+"""Długość linii tytułu mieszcząca się w szerokości strony poziomej A4 przy ``LANDSCAPE_TITLE_SIZE``."""
 SUMMARY_COLUMN_WIDTHS: Mapping[str, float] = MappingProxyType(
     {
         "plugin": 0.05,
@@ -1130,6 +1138,16 @@ def geometric_note(attacks: Iterable[str]) -> str:
     )
 
 
+def degradation_whisker_note(table: pd.DataFrame, uncertainty: str = DEFAULT_UNCERTAINTY_MODE) -> str:
+    """Miara wąsów wykresu degradacji i panel, który je ma (gdy nie mają wszystkie); pusty napis bez wąsów."""
+    groups = degradation_groups(table)
+    titles = [title for title, group in groups if len(group) <= DEGRADATION_WHISKER_MAX_POINTS]
+    if not titles or _all_single_image(table):
+        return ""
+    panel = "" if len(titles) == len(groups) else f" (panel „{titles[0]}”)"
+    return f"Wąsy{panel}: {UNCERTAINTY_MODES[uncertainty]} po obrazach."
+
+
 def whiskers(table: pd.DataFrame, metric: str) -> tuple[pd.Series, pd.Series]:
     """Długości wąsów min–max metryki tabeli scenariusza: (średnia − min, max − średnia); brak wartości → 0."""
     return _whisker_lengths(table, metric, MIN_SUFFIX, MAX_SUFFIX)
@@ -1560,13 +1578,22 @@ class SessionComparison:
 
     ``overview`` – wiersz na wariant wtyczki (``COMPARISON_KEY_COLUMNS``): ``capacity_bits``, ``bpp``,
     ``psnr_mean`` osadzenia i ``ber_mean`` po atakach równo ważony po kategoriach (jak wykres kompromisu),
-    z granicami 95% CI PSNR i BER oraz ``n``; ``attacks`` – wiersz na wariant wtyczki × wariant ataku
-    (z ``none``): ``ber_mean``, ``ncc_mean`` i ``n``. Kolumna ``<miara>_1`` należy do sesji 1, ``_2`` –
-    do sesji 2, ``_delta`` = sesja 2 − sesja 1; wariant obecny tylko w jednej sesji ma ``NaN`` po drugiej stronie.
+    liczony wyłącznie na wariantach ataku obecnych w obu sesjach, z granicami 95% CI PSNR i BER oraz ``n``;
+    ``attacks`` – wiersz na wariant wtyczki × wariant ataku (z ``none``): ``ber_mean``, ``ncc_mean`` i ``n``.
+    Kolumna ``<miara>_1`` należy do sesji 1, ``_2`` – do sesji 2, ``_delta`` = sesja 2 − sesja 1; wariant obecny
+    tylko w jednej sesji ma ``NaN`` po drugiej stronie. ``common_attacks`` i ``total_attacks`` – liczba wspólnych
+    i wszystkich wariantów ataku obu sesji (bez ``none``).
     """
 
     overview: pd.DataFrame
     attacks: pd.DataFrame
+    common_attacks: int
+    total_attacks: int
+
+    @property
+    def has_common_ber(self) -> bool:
+        """Czy sesje mają wspólny wariant ataku klasycznego, a więc średni BER do porównania."""
+        return has_values(self.overview, f"ber{MEAN_SUFFIX}{FIRST_SUFFIX}")
 
 
 def compare_sessions(first: pd.DataFrame, second: pd.DataFrame, workspace: Path = WORKSPACE_DIR) -> SessionComparison:
@@ -1590,15 +1617,38 @@ def compare_sessions(first: pd.DataFrame, second: pd.DataFrame, workspace: Path 
             f"tylko w sesji 2: {sorted(second_images - first_images) or MISSING_VALUE}."
         )
     labels = _plugin_labels(pd.concat([first, second], ignore_index=True), workspace)
+    first_attacks, second_attacks = _attack_variants(first), _attack_variants(second)
+    common_attacks = first_attacks & second_attacks
     overview = _paired(
-        _comparison_overview(first), _comparison_overview(second), COMPARISON_KEY_COLUMNS, COMPARISON_OVERVIEW_METRICS
+        _comparison_overview(first, common_attacks),
+        _comparison_overview(second, common_attacks),
+        COMPARISON_KEY_COLUMNS,
+        COMPARISON_OVERVIEW_METRICS,
     )
     attack_keys = (*COMPARISON_KEY_COLUMNS, "attack", "attack_params")
     attacks = _paired(_comparison_attacks(first), _comparison_attacks(second), attack_keys, COMPARISON_ATTACK_METRICS)
     overview[PLUGIN_LABEL_COLUMN] = [labels[key] for key in zip(overview["plugin"], overview["params"])]
     attacks[PLUGIN_LABEL_COLUMN] = [labels[key] for key in zip(attacks["plugin"], attacks["params"])]
     attacks[ATTACK_LABEL_COLUMN] = [attack_label(attack, params) for attack, params in zip(attacks["attack"], attacks["attack_params"])]
-    return SessionComparison(_sorted(overview, COMPARISON_KEY_COLUMNS, workspace), _sorted(attacks, attack_keys, workspace))
+    return SessionComparison(
+        _sorted(overview, COMPARISON_KEY_COLUMNS, workspace),
+        _sorted(attacks, attack_keys, workspace),
+        len(common_attacks),
+        len(first_attacks | second_attacks),
+    )
+
+
+def comparison_scope(comparison: SessionComparison) -> str:
+    """Zakres zestawienia (GUI, PDF i CLI): wspólne warianty algorytmów i ataków oraz podstawa średnich BER."""
+    overview = comparison.overview
+    common_series = int(
+        (overview[f"capacity_bits{FIRST_SUFFIX}"].notna() & overview[f"capacity_bits{SECOND_SUFFIX}"].notna()).sum()
+    )
+    basis = COMPARISON_COMMON_ATTACKS_NOTE if comparison.has_common_ber else COMPARISON_NO_COMMON_ATTACKS_NOTE
+    return (
+        f"Część wspólna: {common_series}/{len(overview)} wariantów algorytmów oraz "
+        f"{comparison.common_attacks}/{comparison.total_attacks} wariantów ataku (bez none). {basis}"
+    )
 
 
 def format_comparison(table: pd.DataFrame, measures: Sequence[str], line_separator: str = CELL_LINE_SEPARATOR) -> pd.DataFrame:
@@ -2509,9 +2559,15 @@ def _whisker_lengths(table: pd.DataFrame, metric: str, low_suffix: str, high_suf
     return lower, upper
 
 
-def _comparison_overview(results: pd.DataFrame) -> pd.DataFrame:
+def _attack_variants(results: pd.DataFrame) -> set[tuple[str, str]]:
+    """Warianty ataku sesji ``(attack, attack_params)`` bez ``none``."""
+    attacked = results[results["attack"] != NO_ATTACK]
+    return set(zip(attacked["attack"], attacked["attack_params"]))
+
+
+def _comparison_overview(results: pd.DataFrame, attacks: Collection[tuple[str, str]]) -> pd.DataFrame:
     """Wiersz zestawienia na wariant wtyczki jednej sesji: pojemność, PSNR osadzenia i BER kompromisu z 95% CI
-    osobno dla ataków klasycznych (``ber_…``) i DL (``dl_ber_…``)."""
+    osobno dla ataków klasycznych (``ber_…``) i DL (``dl_ber_…``), liczony na wariantach ataku ``attacks``."""
     keys = list(COMPARISON_KEY_COLUMNS)
     grouped = results.groupby(keys, sort=False)
     overview = grouped[["capacity_bits", "bpp"]].first()
@@ -2519,7 +2575,7 @@ def _comparison_overview(results: pd.DataFrame) -> pd.DataFrame:
     quality_metric, robustness_metric = COMPARISON_INTERVAL_METRICS
     robustness_columns = [column for family in FAMILIES for column in _prefixed(_interval_columns(robustness_metric), family)]
     baseline = results[results["attack"] == NO_ATTACK]
-    attacked = results[results["attack"] != NO_ATTACK]
+    attacked = results[[variant in attacks for variant in zip(results["attack"], results["attack_params"])]]
     if not baseline.empty:
         overview = overview.join(metrics.summarize_results(baseline).set_index(keys)[_interval_columns(quality_metric)])
     if not attacked.empty:
@@ -2957,7 +3013,7 @@ def _table_page(
 ) -> Figure:
     """Strona tabeli: kolumny ``left_columns`` wyrównane do lewej, pozostałe (liczby) do prawej; ``subtitle`` – legenda pod tabelą."""
     figure = Figure(figsize=A4_LANDSCAPE)
-    figure.text(0.03, 0.95, title, fontsize=12, weight="bold")
+    figure.text(0.03, 0.95, title, fontsize=_landscape_title_size(title), weight="bold")
     if subtitle:
         figure.text(0.03, TABLE_LEGEND_BOTTOM, textwrap.fill(subtitle, TABLE_LEGEND_WIDTH_CHARACTERS), fontsize=6.5, va="bottom")
     axis = figure.add_axes(TABLE_WITH_LEGEND_BOX if subtitle else SUMMARY_TABLE_BOX)
@@ -2977,6 +3033,12 @@ def _table_page(
         _draw_table_row(axis, header, row, lefts, top, line_height, left_columns)
         top -= height
     return figure
+
+
+def _landscape_title_size(title: str) -> float:
+    """Czcionka tytułu strony poziomej: zmniejszona, gdy linia (np. z nazwami dwóch sesji) nie mieści się w szerokości."""
+    longest_line = max(len(line) for line in title.splitlines())
+    return LANDSCAPE_TITLE_SIZE * min(1.0, LANDSCAPE_TITLE_CHARACTERS / longest_line)
 
 
 def _draw_table_row(
@@ -3079,30 +3141,62 @@ def _scenario_page_note(
 ) -> str:
     notes: list[str] = []
     if scenario.kind == SCENARIO_DEGRADATION:
-        geo = geometric_note(table["attack"])
-        if geo:
-            notes.append(geo)
+        notes.extend(note for note in (degradation_whisker_note(table), geometric_note(table["attack"])) if note)
     elif scenario.kind == SCENARIO_TRADEOFF:
         families = tradeoff_families(table)
+        subfamilies = [] if results is None else available_attack_subfamilies(results)
+        subfamily_panel = len([sf for sf in subfamilies if sf != SUBFAMILY_CLASSICAL_ALL]) >= 2
+        variant_points = subfamily_panel and table[PLUGIN_LABEL_COLUMN].nunique() > ROBUSTNESS_DENSE_GROUP_MAX
+        if not _all_single_image(table):
+            panel = " (panel lewy)" if variant_points else ""
+            band = "; pasmo łamanej dotyczy BER" if families.duplicated([FAMILY_COLUMN, "plugin"]).any() else ""
+            notes.append(f"Niepewność{panel}: 95% CI po obrazach{band}.")
         ranked = invisible_plugin_rows(families, workspace)
         if any(len(sub_df) >= 2 for _, sub_df in ranked.groupby(FAMILY_COLUMN, sort=False)):
             notes.append("Obrys turkusowy i linia schodkowa: empiryczna frontiera Pareto (wyższy PSNR, niższy BER).")
         if has_visible_plugins(families, workspace):
             notes.append(VISIBLE_PARETO_NOTE)
-        if results is not None and len([sf for sf in available_attack_subfamilies(results) if sf != SUBFAMILY_CLASSICAL_ALL]) >= 2:
-            notes.append("Panel prawy: równo ważony średni BER w podziale na podrodziny ataków.")
+        if subfamily_panel:
+            points = "; każdy punkt to jeden wariant algorytmu" if variant_points else ""
+            notes.append(f"Panel prawy: równo ważony średni BER w podziale na podrodziny ataków{points}.")
     elif scenario.kind == SCENARIO_TIMING and should_use_log_timing(table, scenario.metrics):
         notes.append("Rozpiętość dodatnich czasów ≥ 2 rzędy wielkości – oś Y w skali logarytmicznej log10.")
-    if scenario.kind in (SCENARIO_ATTACK_PARAM, SCENARIO_PLUGIN_PARAM):
-        notes.append("Dokładne łamane punkt-do-punktu w kolejności parametru; niepewność: 95% CI po obrazach.")
-    elif scenario.kind in (SCENARIO_QUALITY, SCENARIO_ROBUSTNESS, SCENARIO_TIMING):
-        if plugin_numeric_sweeps(table, workspace):
-            notes.append("Dokładne łamane punkt-do-punktu w kolejności parametru; pasmo niepewności: 95% CI po obrazach.")
-        else:
-            notes.append("Wykres punktowy z przedziałem 95% CI po obrazach (bez sztucznego łączenia kategorii).")
+    if scenario.kind in (SCENARIO_ATTACK_PARAM, SCENARIO_PLUGIN_PARAM, SCENARIO_QUALITY, SCENARIO_ROBUSTNESS, SCENARIO_TIMING):
+        notes.append(_plot_type_note(scenario, table, workspace))
     if scenario.kind != SCENARIO_MARKS and _all_single_image(table):
         notes.append(SINGLE_IMAGE_NOTE)
     return " ".join(notes)
+
+
+def _plot_type_note(scenario: Scenario, table: pd.DataFrame, workspace: Path) -> str:
+    """Rodzaj wykresu i miara niepewności według warunków funkcji rysujących; bez miary, gdy przedziałów nie ma."""
+    measure = "niepewność"
+    if scenario.kind == SCENARIO_ATTACK_PARAM:
+        has_lines = True
+        if _dense_sweep(table, PLUGIN_LABEL_COLUMN):
+            measure = ""
+    elif scenario.kind == SCENARIO_PLUGIN_PARAM:
+        has_lines = True
+        if _dense_sweep(table, ATTACK_LABEL_COLUMN):
+            measure = "niepewność na panelach PSNR i SSIM"
+    elif scenario.kind == SCENARIO_ROBUSTNESS and table[ATTACK_LABEL_COLUMN].nunique() > 1:
+        has_lines = False
+        if table[PLUGIN_LABEL_COLUMN].nunique() > ROBUSTNESS_DENSE_GROUP_MAX:
+            measure = ""
+    else:
+        has_lines = _shared_numeric_sweep_param(plugin_numeric_sweeps(table, workspace)) is not None
+    if _all_single_image(table):
+        measure = ""
+    if has_lines:
+        interval = f"; {measure}: 95% CI po obrazach" if measure else ""
+        return f"Dokładne łamane punkt-do-punktu w kolejności parametru{interval}."
+    interval = " z przedziałem 95% CI po obrazach" if measure else ""
+    return f"Wykres punktowy{interval} (bez sztucznego łączenia kategorii)."
+
+
+def _dense_sweep(table: pd.DataFrame, series_column: str) -> bool:
+    """Przebieg z ponad 2 seriami i ponad ``DENSE_WHISKER_MAX`` wartościami: nakładające się przedziały są pomijane."""
+    return table[series_column].nunique() > 2 and table[VALUE_COLUMN].nunique() > DENSE_WHISKER_MAX
 
 
 def _chart_figure(size: tuple[float, float], note: str = "", *, extra_bottom: float = 0.0) -> Figure:
@@ -3293,7 +3387,7 @@ def _draw_point_comparison_axis(
         positions = np.arange(len(labels), dtype=float)
         values = table[f"{metric}{MEAN_SUFFIX}"].to_numpy(dtype=float)
         err, valid_err = _pdf_uncertainty_err(table, metric, log_y=log_y)
-        if len(positions) <= DENSE_WHISKER_MAX and valid_err.any():
+        if valid_err.any():
             axis.errorbar(
                 positions[valid_err],
                 values[valid_err],
@@ -3301,7 +3395,7 @@ def _draw_point_comparison_axis(
                 fmt="none",
                 ecolor="#475569",
                 elinewidth=1.1,
-                capsize=3,
+                capsize=3 if len(positions) <= DENSE_WHISKER_MAX else 1.5,
                 zorder=2.5,
             )
         point_size = 64 if len(positions) <= BAR_LABEL_MAX_ITEMS else 30
@@ -3602,7 +3696,7 @@ def _draw_degradation_series_row(
     attack_handles = [
         Line2D([], [], color="#475569", marker=all_markers[attack], linestyle="none", label=attack) for attack in present_attacks
     ]
-    axes[0].legend(handles=[*series_handles, *attack_handles], fontsize=6.2)
+    axes[-1].legend(handles=[*series_handles, *attack_handles], fontsize=6.2, loc="center left", bbox_to_anchor=(1.01, 0.5))
 
 
 def _draw_tradeoff(
@@ -3633,6 +3727,7 @@ def _draw_tradeoff(
     x_col = f"{quality_metric}{MEAN_SUFFIX}"
     y_col = f"{robustness_metric}{MEAN_SUFFIX}"
     point_labels: list[_PointLabel] = []
+    name_labels: list[_PointLabel] = []
     marker_points: list[tuple[float, float]] = []
 
     for (family, plugin), points in families.groupby([FAMILY_COLUMN, "plugin"], sort=False):
@@ -3677,6 +3772,9 @@ def _draw_tradeoff(
                 )
                 point = (float(x_values[index]), float(y_values[index]))
                 point_labels.append(_point_label(axis, text, point, (plugin_key, params), fontsize=6.0))
+            if sweep is not None:
+                line_end = (float(x_values[-1]), float(y_values[-1]))
+                name_labels.append(_point_label(axis, sweep.plugin_name, line_end, (plugin_key, ""), fontsize=6.5))
         else:
             xerr_arr, x_valid = _pdf_uncertainty_err(ordered, quality_metric)
             yerr_arr, y_valid = _pdf_uncertainty_err(ordered, robustness_metric)
@@ -3742,11 +3840,11 @@ def _draw_tradeoff(
         axis.set_title("Kompromis PSNR vs BER i frontiera Pareto", loc="left", fontsize=8.5, weight="bold")
     _finish_axis(axis, robustness_metric, METRIC_AXIS_TITLES[quality_metric], thresholds=ATTACKED_BER_THRESHOLDS)
     _apply_zero_floor(axis, robustness_metric)
-    axis.legend(fontsize=6.5)
+    axis.legend(fontsize=6.5, ncols=2 if sweeps else 1)
 
     if subfamily_axis is not None and results is not None:
         _draw_tradeoff_subfamilies(subfamily_axis, results, granular_subfamilies, workspace)
-    _place_point_labels(figure, axis, point_labels, marker_points)
+    _place_point_labels(figure, axis, [*point_labels, *name_labels], marker_points)
 
 
 class _PointLabel(NamedTuple):
@@ -3854,7 +3952,10 @@ def _overlap_area(first: Bbox, second: Bbox) -> float:
 def _draw_tradeoff_subfamilies(
     axis: Axes, results: pd.DataFrame, subfamilies: Sequence[str], workspace: Path
 ) -> None:
-    """Prawy panel kompromisu: równo ważony BER w podziale na podrodziny ataków (dot-and-interval, 95% CI)."""
+    """Prawy panel kompromisu: równo ważony BER w podziale na podrodziny ataków (dot-and-interval, 95% CI).
+
+    Powyżej ``ROBUSTNESS_DENSE_GROUP_MAX`` wariantów punkty wariantów algorytmu stoją w jednej kolumnie, bez przedziałów.
+    """
     sub_table = tradeoff_subfamily_table(results, subfamilies, workspace=workspace)
     if sub_table.empty:
         axis.set_axis_off()
@@ -3870,11 +3971,10 @@ def _draw_tradeoff_subfamilies(
     for index, series_id in enumerate(series_keys_list):
         if dense:
             sub = sub_table[sub_table["plugin"] == series_id]
-            agg = sub.groupby(SUBFAMILY_COLUMN, sort=False)["ber_mean"].mean().reset_index()
             color = _pdf_plugin_color(str(series_id), workspace)
             display_name = plugin_name(str(series_id), workspace)
-            x_pos = np.array([sf_labels.index(ATTACK_SUBFAMILIES[str(sf)]) + offsets[index] for sf in agg[SUBFAMILY_COLUMN]], dtype=float)
-            y_vals = agg["ber_mean"].to_numpy(dtype=float)
+            x_pos = np.array([sf_labels.index(str(lbl)) + offsets[index] for lbl in sub[SUBFAMILY_LABEL_COLUMN]], dtype=float)
+            y_vals = sub["ber_mean"].to_numpy(dtype=float)
             marker = series_encoding(index, backend="pdf")[0]
             axis.scatter(x_pos, y_vals, color=color, marker=marker, s=36, edgecolors="#0F172A", linewidths=0.5, label=display_name, zorder=3)
             continue
@@ -3903,13 +4003,16 @@ def _draw_tradeoff_subfamilies(
     axis.set_xlim(-0.5, max(0.5, len(sf_labels) - 0.5))
     _finish_axis(axis, "ber", "Podrodzina ataków", thresholds=ATTACKED_BER_THRESHOLDS)
     _apply_zero_floor(axis, "ber")
-    axis.legend(fontsize=6.2)
+    if dense:
+        axis.legend(fontsize=6.2, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncols=3)
+    else:
+        axis.legend(fontsize=6.2)
 
 
 def _draw_attack_param(figure: Figure, table: pd.DataFrame, scenario: Scenario, workspace: Path) -> None:
     styles = _series_styles(table, workspace)
     shown_metrics = ("ber", "ncc") if scenario.plugin is None else scenario.metrics
-    dense_multi = len(styles) > 2 and table[VALUE_COLUMN].nunique() > DENSE_WHISKER_MAX
+    dense_multi = _dense_sweep(table, PLUGIN_LABEL_COLUMN)
     axes = np.atleast_1d(figure.subplots(1, len(shown_metrics)))
     for axis, metric in zip(axes, shown_metrics):
         if not has_values(table, f"{metric}{MEAN_SUFFIX}"):
@@ -3942,13 +4045,13 @@ def _draw_plugin_param(
     quality_axes, robustness_axes = figure.subplots(2, 2)
     baseline = table[table["attack"] == NO_ATTACK]
     attack_labels = list(dict.fromkeys(table[ATTACK_LABEL_COLUMN]))
-    dense_multi = len(attack_labels) > 2 and table[VALUE_COLUMN].nunique() > DENSE_WHISKER_MAX
+    dense_multi = _dense_sweep(table, ATTACK_LABEL_COLUMN)
     ref_table = (
         plugin_param_references(results, scenario, workspace)
         if results is not None and not results.empty
         else pd.DataFrame()
     )
-    numeric_values = all(isinstance(value, int | float) and not isinstance(value, bool) for value in table[VALUE_COLUMN].unique())
+    numeric_values = all(isinstance(value, int | float) and not isinstance(value, bool) for value in table[VALUE_COLUMN].tolist())
     x_bounds: tuple[float, float] | None = None
     if numeric_values and not table.empty:
         num_x = pd.to_numeric(table[VALUE_COLUMN], errors="coerce").dropna()
@@ -4133,16 +4236,14 @@ def _line(axis: Axes, series: pd.DataFrame, metric: str, label: str, suppress_wh
     )
 
 
-def _no_values(axis: Axes, metric: str) -> None:
+def _axis_message(axis: Axes, text: str) -> None:
+    """Komunikat w miejscu wykresu, na który nie ma danych."""
     axis.set_axis_off()
-    axis.text(
-        0.5,
-        0.5,
-        f"Brak wartości {metric} w results.csv\n(sesja sprzed dodania kolumny)",
-        ha="center",
-        va="center",
-        transform=axis.transAxes,
-    )
+    axis.text(0.5, 0.5, text, ha="center", va="center", transform=axis.transAxes)
+
+
+def _no_values(axis: Axes, metric: str) -> None:
+    _axis_message(axis, f"Brak wartości {metric} w results.csv\n(sesja sprzed dodania kolumny)")
 
 
 def _ber_matrix_pages(
@@ -4328,8 +4429,6 @@ def _comparison_pages(first_dir: Path, second_dir: Path, workspace: Path) -> lis
     second_results = storage_mgr.read_results(second_dir)
     comparison = compare_sessions(first_results, second_results, workspace)
     labels = (first_dir.name, second_dir.name)
-    common_algos = int((comparison.overview["capacity_bits_1"].notna() & comparison.overview["capacity_bits_2"].notna()).sum())
-    common_attacks = int((comparison.attacks["ber_mean_1"].notna() & comparison.attacks["ber_mean_2"].notna()).sum())
     meta_sections = [
         (
             "Sesja 1",
@@ -4353,17 +4452,13 @@ def _comparison_pages(first_dir: Path, second_dir: Path, workspace: Path) -> lis
         ),
         (
             "Zakres porównania",
-            [
-                f"Wspólne warianty algorytmów: {common_algos}/{len(comparison.overview)}",
-                f"Wspólne warianty ataku: {common_attacks}/{len(comparison.attacks)}",
-                COMPARISON_LEGEND,
-            ],
+            [comparison_scope(comparison), COMPARISON_LEGEND],
         ),
     ]
     overview_text = with_plugin_names(format_comparison(comparison.overview, COMPARISON_OVERVIEW_METRICS), workspace)
     attacks_text = with_plugin_names(format_comparison(comparison.attacks, COMPARISON_ATTACK_METRICS), workspace)
     return [
-        *_text_pages(f"{TITLE_COMPARISON}: {labels[0]} vs {labels[1]}", meta_sections),
+        *_text_pages(TITLE_COMPARISON, meta_sections),
         _comparison_chart_page(comparison, labels, workspace),
         *_text_table_pages(
             f"{TITLE_COMPARISON}: algorytmy ({labels[0]} → {labels[1]})",
@@ -4403,20 +4498,17 @@ def _comparison_chart_page(comparison: SessionComparison, labels: tuple[str, str
         (pd.to_numeric(ov["n_1"], errors="coerce").dropna() < 2).all()
         and (pd.to_numeric(ov["n_2"], errors="coerce").dropna() < 2).all()
     )
-    note = (
-        f"Kontrastowa para sesji: {labels[0]} vs {labels[1]} (95% CI po obrazach). "
-        + (SINGLE_IMAGE_NOTE if all_single else "")
-    ).strip()
+    pair = f"Kontrastowa para sesji: {labels[0]} vs {labels[1]}"
+    note = f"{pair}. {SINGLE_IMAGE_NOTE}" if all_single else f"{pair} (95% CI po obrazach)."
     figure = _chart_figure(A4_LANDSCAPE, note)
-    figure.suptitle(
-        f"{TITLE_COMPARISON}: {labels[0]} vs {labels[1]}\nMetryki: PSNR [dB], BER (ataki klasyczne, równe ważenie kategorii)",
-        fontsize=12,
-        x=0.02,
-        ha="left",
-    )
+    title = f"{TITLE_COMPARISON}: {labels[0]} vs {labels[1]}\nMetryki: PSNR [dB], BER (wspólne ataki klasyczne, równe ważenie kategorii)"
+    figure.suptitle(title, fontsize=_landscape_title_size(title), x=0.02, ha="left")
     psnr_axis, ber_axis = figure.subplots(1, 2)
     _draw_comparison_axis(psnr_axis, ov, "psnr", labels, workspace)
-    _draw_comparison_axis(ber_axis, ov, "ber", labels, workspace, thresholds=ATTACKED_BER_THRESHOLDS)
+    if comparison.has_common_ber:
+        _draw_comparison_axis(ber_axis, ov, "ber", labels, workspace, thresholds=ATTACKED_BER_THRESHOLDS)
+    else:
+        _axis_message(ber_axis, textwrap.fill(COMPARISON_NO_COMMON_ATTACKS_NOTE, AXIS_MESSAGE_WRAP))
     psnr_axis.legend(fontsize=6.5)
     return figure
 
@@ -4529,9 +4621,10 @@ def _draw_comparison_axis(
             lo_arr = pd.to_numeric(overview.loc[valid_mask, lo_col], errors="coerce").to_numpy(dtype=float)
             hi_arr = pd.to_numeric(overview.loc[valid_mask, hi_col], errors="coerce").to_numpy(dtype=float)
             valid_err = (counts >= 2) & np.isfinite(lo_arr) & np.isfinite(hi_arr) & ((hi_arr - lo_arr) > 1e-12)
-            if not dense and valid_err.any():
+            if valid_err.any():
                 yerr = np.vstack([np.maximum(ys[valid_err] - lo_arr[valid_err], 0.0), np.maximum(hi_arr[valid_err] - ys[valid_err], 0.0)])
-                axis.errorbar(xs[valid_err], ys[valid_err], yerr=yerr, fmt="none", ecolor=color, alpha=0.75, elinewidth=1.1, capsize=2.5, zorder=2.5)
+                capsize = 1.5 if dense else 2.5
+                axis.errorbar(xs[valid_err], ys[valid_err], yerr=yerr, fmt="none", ecolor=color, alpha=0.75, elinewidth=1.1, capsize=capsize, zorder=2.5)
             axis.scatter(xs, ys, color=color, marker=marker, s=54 if not dense else 28, edgecolors="#0F172A", linewidths=0.6, label=s_label, zorder=3.5)
             if not dense:
                 decimals = METRIC_DECIMALS[metric]

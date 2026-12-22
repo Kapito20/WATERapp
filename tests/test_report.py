@@ -2,11 +2,13 @@
 
 import ast
 import functools
+import itertools
 import json
 import logging
 import math
 import re
 import shutil
+import sys
 import textwrap
 import warnings
 from collections.abc import Sequence
@@ -18,10 +20,12 @@ import pandas as pd
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.backend_bases import RendererBase
-from matplotlib.colors import to_hex
+from matplotlib.collections import PolyCollection
+from matplotlib.colors import to_hex, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.text import Annotation, Text
 from scipy import stats
+from skimage.color import deltaE_ciede2000, rgb2lab
 from typer.testing import CliRunner
 
 from cli import cli_app
@@ -897,8 +901,235 @@ def test_tradeoff_point_labels_of_close_sweep_points_do_not_overlap(results: pd.
     ]
     boxes = [Text.get_window_extent(label, renderer) for label in labels]
 
-    assert sorted(label.get_text() for label in labels) == ["LSB", "quant_scale=0.5", "quant_scale=1.0", "quant_scale=1.5"]
+    assert sorted(label.get_text() for label in labels) == ["DCT-RDH", "LSB", "quant_scale=0.5", "quant_scale=1.0", "quant_scale=1.5"]
     assert not any(first.overlaps(second) for index, first in enumerate(boxes) for second in boxes[index + 1 :])
+
+
+def _scenario_page(results: pd.DataFrame, scenario: report_mgr.Scenario, workspace: Path) -> Figure:
+    """Strona PDF jednego scenariusza na podstawie samej tabeli wyników."""
+    return report_mgr._scenario_pages(results, scenario, workspace, {}, workspace)[0]
+
+
+def _page_note(page: Figure) -> str:
+    return " ".join(" ".join(text.get_text().split()) for text in page.texts)
+
+
+def _draws_intervals(axis: Any) -> bool:
+    """Czy na osi są przedziały niepewności: wąsy serii (``errorbar``) albo pasmo łamanej (``fill_between``)."""
+    return any(container.has_xerr or container.has_yerr for container in axis.containers) or any(
+        isinstance(collection, PolyCollection) for collection in axis.collections
+    )
+
+
+def _synthetic_session(
+    plugin_variants: Sequence[tuple[str, dict[str, Any], float]], attack_variants: Sequence[tuple[str, list[dict[str, Any]], float]]
+) -> pd.DataFrame:
+    rows = [
+        _result_row(image_index, plugin, params, offset, attack, attack_params, level)
+        for image_index in range(len(IMAGES))
+        for plugin, params, offset in plugin_variants
+        for attack, attack_params, level in attack_variants
+    ]
+    return pd.DataFrame(rows, columns=list(storage_mgr.RESULT_COLUMNS))
+
+
+def _many_variants_results() -> pd.DataFrame:
+    """14 wariantów wtyczki bez wspólnego przebiegu (zmieniają się dwa parametry) – powyżej ``DENSE_WHISKER_MAX``."""
+    variants = [("dct", {"quant_scale": 0.5 + 0.1 * index, "num_sets": index + 1}, 0.005 * index) for index in range(14)]
+    return _synthetic_session(variants, ATTACK_VARIANTS)
+
+
+def _dense_attack_sweep_results() -> pd.DataFrame:
+    """Cztery warianty wtyczek i 14 wartości ``jpeg.quality`` – powyżej ``DENSE_WHISKER_MAX``."""
+    attacks = [ATTACK_VARIANTS[0], *(("jpeg", [{"quality": 30 + 5 * index}], 0.4 - 0.02 * index) for index in range(14))]
+    return _synthetic_session(PLUGIN_VARIANTS, attacks)
+
+
+INTERVAL_NOTE_KINDS: frozenset[str] = frozenset(
+    {
+        report_mgr.SCENARIO_QUALITY,
+        report_mgr.SCENARIO_ROBUSTNESS,
+        report_mgr.SCENARIO_DEGRADATION,
+        report_mgr.SCENARIO_TRADEOFF,
+        report_mgr.SCENARIO_ATTACK_PARAM,
+        report_mgr.SCENARIO_PLUGIN_PARAM,
+        report_mgr.SCENARIO_TIMING,
+    }
+)
+
+
+@pytest.mark.parametrize("size", ["few_variants", "single_image", "many_variants", "dense_attack_sweep", "dense_plugin_sweep"])
+def test_pdf_page_note_names_interval_exactly_when_page_draws_it(size: str, results: pd.DataFrame, tmp_path: Path) -> None:
+    table = {
+        "few_variants": lambda: results,
+        "single_image": lambda: results[results["image"] == IMAGES[0]],
+        "many_variants": _many_variants_results,
+        "dense_attack_sweep": _dense_attack_sweep_results,
+        "dense_plugin_sweep": _large_mixed_session_results,
+    }[size]()
+
+    scenarios = [scenario for scenario in report_mgr.detect_scenarios(table) if scenario.kind in INTERVAL_NOTE_KINDS]
+    noted, drawn = {}, {}
+    for scenario in scenarios:
+        page = _scenario_page(table, scenario, tmp_path)
+        noted[scenario.title] = "95% CI" in _page_note(page)
+        drawn[scenario.title] = any(_draws_intervals(axis) for axis in page.axes)
+
+    assert noted == drawn
+    assert any(drawn.values()) is (size != "single_image")
+
+
+def test_pdf_dot_chart_keeps_intervals_above_twelve_variants(tmp_path: Path) -> None:
+    table = _many_variants_results()
+
+    page = _scenario_page(table, _scenario(table, report_mgr.SCENARIO_QUALITY), tmp_path)
+
+    assert table["params"].nunique() > report_mgr.DENSE_WHISKER_MAX
+    assert all(_draws_intervals(axis) for axis in page.axes)
+
+
+def test_pdf_tradeoff_subfamily_panel_shows_every_variant_of_dense_session(tmp_path: Path) -> None:
+    large = _large_mixed_session_results()
+    subfamilies = [key for key in report_mgr.available_attack_subfamilies(large) if key != report_mgr.SUBFAMILY_CLASSICAL_ALL]
+    expected = report_mgr.tradeoff_subfamily_table(large, subfamilies)["ber_mean"]
+
+    page = _scenario_page(large, _scenario(large, report_mgr.SCENARIO_TRADEOFF), tmp_path)
+    renderer = _drawn_renderer(page)
+    panel = page.axes[1]
+    drawn = np.concatenate([np.asarray(collection.get_offsets())[:, 1] for collection in panel.collections])
+
+    assert len(expected) == len(subfamilies) * 41
+    assert sorted(drawn) == pytest.approx(sorted(expected))
+    assert panel.get_legend().get_window_extent(renderer).y0 >= panel.get_window_extent(renderer).y1 - 1.0
+    assert "każdy punkt to jeden wariant algorytmu" in _page_note(page)
+
+
+def test_pdf_degradation_legend_stands_outside_data_area(results: pd.DataFrame, tmp_path: Path) -> None:
+    page = _scenario_page(results, _scenario(results, report_mgr.SCENARIO_DEGRADATION), tmp_path)
+    renderer = _drawn_renderer(page)
+
+    legends = [axis.get_legend() for axis in page.axes]
+    last_axis_box = page.axes[-1].get_window_extent(renderer)
+    legend_box = legends[-1].get_window_extent(renderer)
+    assert legends[:-1] == [None] * (len(legends) - 1)
+    assert legend_box.x0 >= last_axis_box.x1 and legend_box.x1 <= page.bbox.x1
+    assert "Wąsy: 95% CI po obrazach." in _page_note(page)
+
+
+def test_degradation_whisker_note_names_measure_and_panel_with_whiskers(
+    results: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    geometric = results[results["attack"] == "gaussian_noise"].assign(attack="rotation", attack_params='[{"angle": 5.0}]')
+    combined = pd.concat([results, geometric], ignore_index=True)
+    table = report_mgr.scenario_table(combined, _scenario(combined, report_mgr.SCENARIO_DEGRADATION))
+    sizes = [len(group) for _, group in report_mgr.degradation_groups(table)]
+    single = results[results["image"] == IMAGES[0]]
+    single_table = report_mgr.scenario_table(single, _scenario(single, report_mgr.SCENARIO_DEGRADATION))
+
+    assert sizes == [5 * len(PLUGIN_VARIANTS), len(PLUGIN_VARIANTS)]
+    assert report_mgr.degradation_whisker_note(table) == "Wąsy: 95% CI po obrazach."
+    assert report_mgr.UNCERTAINTY_MODES["minmax"] in report_mgr.degradation_whisker_note(table, "minmax")
+    assert report_mgr.degradation_whisker_note(single_table) == ""
+
+    monkeypatch.setattr(report_mgr, "DEGRADATION_WHISKER_MAX_POINTS", sizes[1])
+    assert report_mgr.degradation_whisker_note(table) == f"Wąsy (panel „{report_mgr.DEGRADATION_GEOMETRIC_TITLE}”): 95% CI po obrazach."
+    monkeypatch.setattr(report_mgr, "DEGRADATION_WHISKER_MAX_POINTS", sizes[1] - 1)
+    assert report_mgr.degradation_whisker_note(table) == ""
+
+
+def _captured_figures(analysis: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Wykresy przekazane do ``_show_chart`` modułu ``analysis`` zamiast wyświetlenia."""
+    figures: list[Any] = []
+    monkeypatch.setattr(analysis, "_show_chart", lambda figure, *args, **kwargs: figures.append(figure))
+    return figures
+
+
+def test_integer_plugin_parameter_has_numeric_axis_intervals_and_reference_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_integer_parameter")
+    figures = _captured_figures(analysis, monkeypatch)
+    steps = [1, 2, 4]
+    table = _synthetic_session([*(("lsb", {"step": step}, 0.01 * step) for step in steps), PLUGIN_VARIANTS[1]], ATTACK_VARIANTS)
+    scenario = _scenario(table, report_mgr.SCENARIO_PLUGIN_PARAM, plugin="lsb")
+    frame = report_mgr.scenario_table(table, scenario)
+    assert frame[report_mgr.VALUE_COLUMN].dtype.kind == "i"
+
+    page = _scenario_page(table, scenario, tmp_path)
+    labels = report_mgr.series_labels(table)
+    context = analysis.ChartContext(session=tmp_path, metric="ber", image=None, key="step", filtered_results=table, labels=labels)
+    analysis._plugin_param_chart(analysis._chart_frame(frame, labels), scenario, context)
+
+    assert all(_draws_intervals(axis) for axis in page.axes)
+    assert any(list(line.get_xdata()) == steps for line in page.axes[0].lines)
+    assert any("DCT-RDH (odniesienie)" in text.get_text() for text in page.axes[0].get_legend().get_texts())
+    assert len(figures) == 4
+    for figure in figures:
+        swept = [trace for trace in figure.data if trace.mode == "lines+markers" and list(trace.x) == steps]
+        assert swept
+        assert any((trace.name or "").startswith("DCT-RDH (") for trace in figure.data)
+        assert any(trace.mode == "lines" and len(trace.x) > len(steps) for trace in figure.data)
+
+
+def test_analysis_integer_attack_parameter_has_numeric_axis(results: pd.DataFrame, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_integer_attack")
+    figures = _captured_figures(analysis, monkeypatch)
+    scenario = _scenario(results, report_mgr.SCENARIO_ATTACK_PARAM, plugin=None)
+    frame = report_mgr.scenario_table(results, scenario)
+    labels = report_mgr.series_labels(results)
+    assert frame[report_mgr.VALUE_COLUMN].dtype.kind == "i"
+
+    context = analysis.ChartContext(session=tmp_path, metric="ber", image=None, key="quality", filtered_results=results, labels=labels)
+    analysis._attack_param_chart(analysis._chart_frame(frame, labels), scenario, context)
+
+    lines = [trace for figure in figures for trace in figure.data if trace.mode == "lines+markers"]
+    assert lines and all(list(trace.x) == [30, 50, 70] for trace in lines)
+
+
+def test_analysis_uncertainty_ribbon_has_no_point_markers() -> None:
+    import plotly.graph_objects as go
+
+    from gui.views import analysis
+
+    figure = go.Figure()
+    values = np.array([1.0, 2.0, 3.0])
+    analysis._add_uncertainty_ribbon(figure, values, values - 0.1, values + 0.1, "#56B4E9", 0.2)
+
+    assert [trace.mode for trace in figure.data] == ["lines"]
+
+
+def test_analysis_tradeoff_names_algorithm_at_end_of_each_sweep_line(results: pd.DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_sweep_names")
+    figures = _captured_figures(analysis, monkeypatch)
+    scenario = _scenario(results, report_mgr.SCENARIO_TRADEOFF)
+    table = report_mgr.scenario_table(results, scenario)
+
+    analysis._tradeoff_chart(
+        analysis._chart_frame(table, report_mgr.series_labels(results)),
+        scenario,
+        analysis.ChartContext(session=Path("sesja"), metric="ber", image=None, key="names"),
+    )
+
+    names = next(trace for trace in figures[0].data if trace.textposition is not None)
+    line_end = table[table["plugin"] == "dct"].sort_values("psnr_mean").iloc[-1]
+    assert sorted(names.text) == ["DCT-RDH", "LSB"]
+    assert names.x[list(names.text).index("DCT-RDH")] == pytest.approx(line_end["psnr_mean"])
+    assert names.mode == "markers+text" and names.marker.opacity == 0 and names.marker.size == analysis.LARGE_POINT_SIZE
+
+
+def test_analysis_direct_labels_avoid_vertical_threshold_label() -> None:
+    import plotly.graph_objects as go
+
+    from gui.views import analysis
+
+    figure = go.Figure()
+    label = analysis.DirectLabel(text="DWT-DCT", x=39.0, y=0.025, low=0.025, high=0.025)
+    points_x, points_y = np.array([39.0, 39.0, 52.0]), np.array([0.025, 0.06, 0.4])
+
+    for references in ((), report_mgr.METRIC_THRESHOLDS["psnr"][:1]):
+        analysis._add_direct_labels(figure, [label], points_x, points_y, y_references=(0.0, 0.5), x_references=references)
+
+    assert [trace.textposition[0] for trace in figure.data] == ["bottom center", "middle right"]
 
 
 def _stage_page(session: Path, workspace: Path) -> Figure:
@@ -1263,11 +1494,87 @@ def test_compare_sessions_separates_classical_and_dl_families(results: pd.DataFr
     tradeoff = report_mgr.scenario_table(with_dl, _scenario(with_dl, report_mgr.SCENARIO_TRADEOFF))
     lsb = _row(comparison.overview, plugin="lsb")
     assert lsb["ber_mean_1"] == pytest.approx(lsb["ber_mean_2"]) and lsb["ber_mean_delta"] == pytest.approx(0.0)
-    assert math.isnan(lsb["dl_ber_mean_1"])
-    assert lsb["dl_ber_mean_2"] == pytest.approx(_row(tradeoff, plugin="lsb")["dl_ber_mean"])
-    assert lsb["dl_ber_ci_low_2"] == pytest.approx(_row(tradeoff, plugin="lsb")["dl_ber_ci_low"])
+    assert math.isnan(lsb["dl_ber_mean_1"]) and math.isnan(lsb["dl_ber_mean_2"])
+    assert "dl_ber_mean" not in report_mgr.format_comparison(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS)
+
+    shared_dl = report_mgr.compare_sessions(with_dl, with_dl).overview
+    lsb, expected = _row(shared_dl, plugin="lsb"), _row(tradeoff, plugin="lsb")
+    assert lsb["dl_ber_mean_1"] == pytest.approx(expected["dl_ber_mean"])
+    assert lsb["dl_ber_ci_low_2"] == pytest.approx(expected["dl_ber_ci_low"])
+    text = report_mgr.format_comparison(shared_dl, report_mgr.COMPARISON_OVERVIEW_METRICS)
+    assert _row(text, plugin="lsb")["dl_ber_mean"].startswith(f"{expected['dl_ber_mean']:.4f} → {expected['dl_ber_mean']:.4f}")
+
+
+def _other_attack_set(results: pd.DataFrame, *, shared: bool) -> pd.DataFrame:
+    """Te same osadzenia i ``jpeg(quality=30)`` (gdy ``shared``) oraz obrót, którego nie ma w ``results``."""
+    kept = results[results["attack_params"].isin(['[]', '[{"quality": 30}]'] if shared else ["[]"])]
+    rotation = results[results["attack"] == "gaussian_noise"].assign(attack="rotation", attack_params='[{"angle": 5.0}]', ber=0.5)
+    return pd.concat([kept, rotation], ignore_index=True)
+
+
+def test_compare_sessions_averages_ber_over_common_attacks_only(results: pd.DataFrame) -> None:
+    comparison = report_mgr.compare_sessions(results, _other_attack_set(results, shared=True))
+
+    shared_attack = comparison.attacks[comparison.attacks["attack_params"] == '[{"quality": 30}]'].set_index(["plugin", "params"])
+    overview = comparison.overview.set_index(["plugin", "params"])
+    assert (comparison.common_attacks, comparison.total_attacks) == (1, 6) and comparison.has_common_ber
+    assert overview["ber_mean_1"].to_dict() == pytest.approx(shared_attack["ber_mean_1"].to_dict())
+    assert overview["ber_mean_2"].to_dict() == pytest.approx(shared_attack["ber_mean_2"].to_dict())
+    assert overview["ber_mean_delta"].abs().max() == pytest.approx(0.0)
+    assert overview["psnr_mean_delta"].abs().max() == pytest.approx(0.0)
+    assert report_mgr.comparison_scope(comparison) == (
+        "Część wspólna: 4/4 wariantów algorytmów oraz 1/6 wariantów ataku (bez none). "
+        "Średnie BER algorytmów obejmują wyłącznie wspólne warianty ataku."
+    )
+
+
+def test_pdf_comparison_titles_of_long_session_names_stay_inside_page(results: pd.DataFrame, tmp_path: Path) -> None:
+    sessions = [tmp_path / f"bows100_A_{plan}-sweep_stdm-svd-dwtdct-hidden_logo" for plan in ("attack", "plugin")]
+    for session in sessions:
+        _write_manifest(session, list(IMAGES))
+        results.to_csv(storage_mgr.results_path(session), index=False)
+
+    pages = report_mgr.report_pages(sessions[0], workspace=tmp_path, compare_session=sessions[1])
+    titles = [
+        (page, text)
+        for page in pages
+        for text in page.findobj(Text)
+        if text.get_text().startswith(report_mgr.TITLE_COMPARISON)
+    ]
+
+    assert len(titles) >= 4
+    assert all(text.get_window_extent(_drawn_renderer(page)).x1 <= page.bbox.x1 for page, text in titles)
+    assert all(session.name in _all_page_texts([titles[-1][0]])[0] for session in sessions)
+
+
+def test_comparison_without_common_attacks_shows_note_instead_of_ber(
+    results: pd.DataFrame, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    analysis = _load_view_module("gui/views/analysis.py", "analysis_disjoint_attacks")
+    first, second = tmp_path / "sesja_a", tmp_path / "sesja_b"
+    other = _other_attack_set(results, shared=False)
+    for session, table in ((first, results), (second, other)):
+        _write_manifest(session, list(IMAGES))
+        table.to_csv(storage_mgr.results_path(session), index=False)
+    charts: list[str] = []
+    messages: list[str] = []
+    monkeypatch.setattr(analysis, "_comparison_chart", lambda frame, metric, *args: charts.append(metric))
+    monkeypatch.setattr(analysis.st, "info", messages.append)
+
+    comparison = report_mgr.compare_sessions(results, other)
+    analysis._render_comparison(first, second, comparison)
+    pages = report_mgr.report_pages(first, workspace=tmp_path, compare_session=second)
+
     text = report_mgr.format_comparison(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS)
-    assert _row(text, plugin="lsb")["dl_ber_mean"] == f"— → {_row(tradeoff, plugin='lsb')['dl_ber_mean']:.4f}"
+    assert not comparison.has_common_ber and (comparison.common_attacks, comparison.total_attacks) == (0, 6)
+    assert set(text["ber_mean"]) == {"— → —"}
+    assert comparison.attacks["ber_mean_delta"].notna().sum() == len(PLUGIN_VARIANTS)
+    assert charts == ["psnr"] and messages == [report_mgr.COMPARISON_NO_COMMON_ATTACKS_NOTE]
+    assert report_mgr.COMPARISON_NO_COMMON_ATTACKS_NOTE in analysis._comparison_overlap_caption(first, second, comparison)
+    chart_page = next(page for page in pages if page.axes and page.get_suptitle().startswith(report_mgr.TITLE_COMPARISON))
+    psnr_axis, ber_axis = chart_page.axes
+    assert psnr_axis.collections and not ber_axis.collections
+    assert " ".join(ber_axis.texts[0].get_text().split()) == report_mgr.COMPARISON_NO_COMMON_ATTACKS_NOTE
 
 
 def test_cli_report_compare_prints_comparison_of_two_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1284,6 +1591,7 @@ def test_cli_report_compare_prints_comparison_of_two_sessions(tmp_path: Path, mo
     assert compared.exit_code == 0, compared.output
     assert "Zestawienie sesji: previous → current (algorytmy)" in compared.output
     assert "1024 → 4096" in compared.output
+    assert "Część wspólna: 1/1 wariantów algorytmów oraz 1/1 wariantów ataku (bez none)." in compared.output
     assert "Raport zbiorczy" not in compared.output
     assert same.exit_code != 0 and "dwóch różnych sesji" in same.output
 
@@ -2465,6 +2773,10 @@ def test_session_plugins_caption_summarizes_sweeps_and_multiple_plugins() -> Non
     assert mixed_caption.count("CCQ-SVD") == 1
 
 
+MIN_PALETTE_COLOR_DISTANCE: float = 10.0
+"""Najmniejsza dopuszczalna różnica CIEDE2000 dwóch kolorów algorytmów na wspólnym wykresie GUI."""
+
+
 def test_g4_wcag_palettes_contrast_heatmap_colorscales_and_redundant_encodings() -> None:
     import matplotlib
     from matplotlib.colors import to_hex as mpl_to_hex
@@ -2479,6 +2791,11 @@ def test_g4_wcag_palettes_contrast_heatmap_colorscales_and_redundant_encodings()
         assert report_mgr.wcag_contrast_ratio(color, report_mgr.GUI_BACKGROUND_HEX) >= 3.0, color
     for color in report_mgr.PDF_PLUGIN_PALETTE:
         assert report_mgr.wcag_contrast_ratio(color, report_mgr.PDF_BACKGROUND_HEX) >= 3.0, color
+    for color in report_mgr.GUI_PLUGIN_PALETTE:
+        shades = [report_mgr.variant_color(color, index, 8, dark_theme=True) for index in range(8)]
+        assert min(report_mgr.wcag_contrast_ratio(shade, report_mgr.GUI_BACKGROUND_HEX) for shade in shades) >= 3.0, color
+    lab_colors = [rgb2lab([[to_rgb(color)]])[0, 0] for color in report_mgr.GUI_PLUGIN_PALETTE]
+    assert min(deltaE_ciede2000(*pair) for pair in itertools.combinations(lab_colors, 2)) > MIN_PALETTE_COLOR_DISTANCE
     for color in report_mgr.GUI_COMPARISON_COLORS:
         assert report_mgr.wcag_contrast_ratio(color, report_mgr.GUI_BACKGROUND_HEX) >= 3.0
     for color in report_mgr.PDF_COMPARISON_COLORS:
@@ -3008,6 +3325,52 @@ def test_g5_pdf_session_comparison_colors_cli_and_hygiene(
     result = CliRunner().invoke(cli_app.app, ["report", "--session", "previous", "--compare", "current", "--pdf", str(pdf_out)])
     assert result.exit_code == 0, result.output
     assert pdf_out.is_file() and pdf_out.read_bytes().startswith(b"%PDF")
+
+
+def _delete_forms_script(kind: str) -> None:
+    """Skrypt ``AppTest``: formularz usuwania sesji zapisanych albo presetów z listą z bieżącego przebiegu."""
+    from session_delete_forms import _render_delete, _render_preset_delete
+
+    from core import storage_mgr
+
+    if kind == "session":
+        _render_delete(storage_mgr.list_saved_sessions())
+    else:
+        _render_preset_delete(storage_mgr.list_presets())
+
+
+@pytest.mark.parametrize("kind", ["session", "preset"])
+def test_delete_confirmation_does_not_carry_over_to_another_item(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    names = ["pierwszy", "drugi"]
+    if kind == "session":
+        engine.run(EXAMPLE_IMAGE, ["lsb"], workspace=tmp_path)
+        for name in names:
+            storage_mgr.save_session(name, tmp_path)
+        listed = functools.partial(storage_mgr.list_saved_sessions, tmp_path)
+    else:
+        preset = storage_mgr.load_preset(storage_mgr.list_presets()[0])
+        for name in names:
+            storage_mgr.save_preset(name, {**preset, "name": name}, workspace=tmp_path)
+        listed = functools.partial(storage_mgr.list_presets, tmp_path)
+    for function in ("list_saved_sessions", "delete_saved_session", "list_presets", "load_preset", "delete_preset"):
+        monkeypatch.setattr(storage_mgr, function, functools.partial(getattr(storage_mgr, function), workspace=tmp_path))
+    monkeypatch.setitem(sys.modules, "session_delete_forms", _load_view_module("gui/views/session.py", "session_delete_forms"))
+    app = AppTest.from_function(_delete_forms_script, args=(kind,), default_timeout=30).run()
+
+    app.selectbox[0].set_value("pierwszy").run()
+    app.checkbox[0].check().run()
+    assert app.checkbox[0].value and not app.button[0].disabled
+    app.selectbox[0].set_value("drugi").run()
+    assert not app.checkbox[0].value and app.button[0].disabled
+    assert sorted(listed()) == sorted(names)
+
+    app.checkbox[0].check().run()
+    app.button[0].click().run()
+    assert not app.exception and "drugi" in app.success[0].value
+    assert listed() == ["pierwszy"]
+    assert not app.checkbox[0].value and app.button[0].disabled
 
 
 def _magic_printed_expressions(tree: ast.Module) -> list[ast.Expr]:

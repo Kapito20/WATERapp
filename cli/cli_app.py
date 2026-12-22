@@ -959,6 +959,7 @@ def _print_comparison(first_slot: str, second_slot: str) -> None:
             markup=False,
             highlight=False,
         )
+    console.print(report_mgr.comparison_scope(comparison), highlight=False)
     title = f"{report_mgr.TITLE_COMPARISON}: {first_slot} → {second_slot}"
     _print_text_table(
         report_mgr.format_comparison(comparison.overview, report_mgr.COMPARISON_OVERVIEW_METRICS), f"{title} (algorytmy)"

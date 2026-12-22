@@ -43,7 +43,7 @@ LAB_PLAN_QUERY: Mapping[str, str] = {"plan": "1"}
 COMPARE_TOGGLE_KEY: str = "analysis-compare"
 COMPARE_SESSION_KEY: str = "analysis-compare-session"
 SESSION_COLUMN: str = "session"
-COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po atakach klasycznych (równe ważenie kategorii)"
+COMPARISON_ROBUSTNESS_TITLE: str = "Średni BER po wspólnych atakach klasycznych"
 
 ROBUSTNESS_METRICS: Mapping[str, str] = report_mgr.ROBUSTNESS_METRIC_NAMES
 QUALITY_METRICS: tuple[str, ...] = ("psnr", "ssim")
@@ -495,22 +495,13 @@ def _session_comparison(first: str, first_mtime_ns: int, second: str, second_mti
 def _comparison_overlap_caption(first: Path, second: Path, comparison: report_mgr.SessionComparison) -> str:
     """Krótki opis części wspólnej algorytmów/ataków oraz różnic profilu lub ładunku między sesjami."""
     m1, m2 = storage_mgr.read_manifest(first), storage_mgr.read_manifest(second)
-    ov = comparison.overview
-    common_algos = int((ov["capacity_bits_1"].notna() & ov["capacity_bits_2"].notna()).sum())
-    total_algos = len(ov)
-    atk = comparison.attacks
-    common_attacks = int((atk["ber_mean_1"].notna() & atk["ber_mean_2"].notna()).sum())
-    total_attacks = len(atk)
     diffs: list[str] = []
     if m1.get("profile") != m2.get("profile"):
         diffs.append(f"profil {m1.get('profile')} vs {m2.get('profile')}")
     if ui.format_payload(m1.get("payload", {})) != ui.format_payload(m2.get("payload", {})):
         diffs.append(f"ładunek {ui.format_payload(m1.get('payload', {}))} vs {ui.format_payload(m2.get('payload', {}))}")
     diff_text = f"Różnice sesji: {'; '.join(diffs)}." if diffs else "Ten sam profil i tryb ładunku."
-    return (
-        f"Część wspólna: {common_algos}/{total_algos} wariantów algorytmów oraz "
-        f"{common_attacks}/{total_attacks} wariantów ataku. {diff_text}"
-    )
+    return f"{report_mgr.comparison_scope(comparison)} {diff_text}"
 
 
 def _render_comparison(first: Path, second: Path, comparison: report_mgr.SessionComparison) -> None:
@@ -525,7 +516,10 @@ def _render_comparison(first: Path, second: Path, comparison: report_mgr.Session
         with quality_column:
             _comparison_chart(frame, "psnr", "analysis-comparison-psnr")
         with robustness_column:
-            _comparison_chart(frame, BER_METRIC, "analysis-comparison-ber", COMPARISON_ROBUSTNESS_TITLE)
+            if comparison.has_common_ber:
+                _comparison_chart(frame, BER_METRIC, "analysis-comparison-ber", COMPARISON_ROBUSTNESS_TITLE)
+            else:
+                st.info(report_mgr.COMPARISON_NO_COMMON_ATTACKS_NOTE)
         if _all_single_image(frame):
             st.caption(SINGLE_IMAGE_NOTE)
         st.markdown("**Algorytmy**")
@@ -1255,6 +1249,7 @@ def _add_uncertainty_ribbon(
     trace = go.Scatter(
         x=np.concatenate([xv, xv[::-1]]),
         y=np.concatenate([hv, lv[::-1]]),
+        mode="lines",
         fill="toself",
         fillcolor=report_mgr.rgba_color(color, alpha),
         line={"width": 0},
@@ -1948,6 +1943,9 @@ def _degradation_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, conte
 
     if _all_single_image(work_frame):
         st.caption(SINGLE_IMAGE_NOTE)
+    whisker_note = report_mgr.degradation_whisker_note(work_frame, context.uncertainty)
+    if whisker_note and y_metric != report_mgr.TPR_AT_FPR_METRIC:
+        st.caption(whisker_note)
     note = report_mgr.geometric_note(work_frame["attack"])
     if note:
         st.caption(note)
@@ -2122,6 +2120,7 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
     sweeps = report_mgr.plugin_numeric_sweeps(subfamily_table)
     figure = go.Figure()
     direct_labels: list[DirectLabel] = []
+    sweep_labels: list[DirectLabel] = []
     pareto_shown = False
     ribbon_shown = False
 
@@ -2186,17 +2185,18 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
                 hovertemplate="%{customdata}<extra></extra>",
             )
         )
+        y_val = float(y_vals[-1])
+        label = DirectLabel(
+            text=str(ordered[SERIES_COLUMN].iloc[0]) if len(ordered) == 1 else ui.plugin_label(plugin_key),
+            x=float(x_vals[-1]),
+            y=y_val,
+            low=min(y_val, float(y_low.iloc[-1])) if np.isfinite(y_low.iloc[-1]) else y_val,
+            high=max(y_val, float(y_high.iloc[-1])) if np.isfinite(y_high.iloc[-1]) else y_val,
+        )
         if len(ordered) == 1:
-            y_val = float(y_vals[0])
-            direct_labels.append(
-                DirectLabel(
-                    text=str(ordered[SERIES_COLUMN].iloc[0]),
-                    x=float(x_vals[0]),
-                    y=y_val,
-                    low=min(y_val, float(y_low.iloc[0])) if np.isfinite(y_low.iloc[0]) else y_val,
-                    high=max(y_val, float(y_high.iloc[0])) if np.isfinite(y_high.iloc[0]) else y_val,
-                )
-            )
+            direct_labels.append(label)
+        else:
+            sweep_labels.append(label)
 
     # Empiryczna frontiera Pareto (wyższy PSNR, niższy BER) osobno dla każdej wybranej podrodziny.
     for subfamily_key, sub_df in subfamily_table.groupby(report_mgr.SUBFAMILY_COLUMN, sort=False):
@@ -2228,15 +2228,15 @@ def _tradeoff_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, context:
             )
         )
 
-    if direct_labels:
+    if direct_labels or sweep_labels:
         _add_direct_labels(
             figure,
-            direct_labels,
+            [*_unique_direct_labels(direct_labels), *sweep_labels],
             subfamily_table[x_column].to_numpy(dtype=float),
             subfamily_table[y_column].to_numpy(dtype=float),
             y_references=(0.0, metrics.RANDOM_GUESS_BER) if robustness_metric == BER_METRIC else (),
             reference_labels=_tradeoff_reference_labels(robustness_metric),
-            x_references=(report_mgr.METRIC_THRESHOLDS[quality_metric][0].value,),
+            x_references=report_mgr.METRIC_THRESHOLDS[quality_metric][:1],
         )
 
     figure.update_layout(
@@ -2285,7 +2285,7 @@ def _tradeoff_reference_labels(robustness_metric: str) -> list[tuple[float, str]
 
 
 class DirectLabel(NamedTuple):
-    """Etykieta bezpośrednia serii jednopunktowej: tekst, punkt i granice wąsa osi Y."""
+    """Etykieta bezpośrednia serii jednopunktowej albo końca łamanej: tekst, punkt i granice przedziału osi Y."""
 
     text: str
     x: float
@@ -2304,17 +2304,15 @@ def _add_direct_labels(
     y_values: np.ndarray,
     y_references: Sequence[float] = (),
     reference_labels: Sequence[tuple[float, str]] = (),
-    x_references: Sequence[float] = (),
+    x_references: Sequence[tuple[float, str]] = (),
 ) -> None:
-    """Etykiety serii jednopunktowych: jedna na wariant i zachłanny wybór położenia bez nakładania (jak PDF).
+    """Etykiety punktów wykresu: zachłanny wybór położenia bez nakładania (jak PDF).
 
-    Wariant ma ten sam PSNR osadzenia w każdej podrodzinie ataków, więc jego etykieta stoi raz – nad najwyższym
-    punktem. ``y_references`` – wartości rozszerzające oś Y (progi, odczyt losowy BER); ``reference_labels`` –
+    ``y_references`` – wartości rozszerzające oś Y (progi, odczyt losowy BER); ``reference_labels`` –
     etykiety linii progów ``(wartość, tekst)`` w lewym górnym narożniku linii, które etykiety wariantów omijają;
-    ``x_references`` – wartości rozszerzające oś X (pionowa linia progu PSNR).
+    ``x_references`` – pionowe linie progów ``(wartość, tekst)`` rozszerzające oś X, z omijanym podpisem przy osi.
     """
-    unique = _unique_direct_labels(labels)
-    axis_x = np.append(x_values, np.asarray(x_references, dtype=float))
+    axis_x = np.append(x_values, [value for value, _ in x_references])
     x_scale = DIRECT_LABEL_PLOT_PX[0] / _axis_span(axis_x)
     y_scale = DIRECT_LABEL_PLOT_PX[1] / _axis_span(np.append(y_values, np.asarray(y_references, dtype=float)))
     half_marker = LARGE_POINT_SIZE / 2.0
@@ -2332,19 +2330,26 @@ def _add_direct_labels(
             placed.append(
                 (axis_left, bottom, axis_left + len(text) * DIRECT_LABEL_CHAR_PX * scale, bottom + DIRECT_LABEL_HEIGHT_PX * scale)
             )
+        for value, text in x_references:
+            left, bottom = value * x_scale, report_mgr.ZERO_FLOOR_MARGIN * y_scale
+            placed.append(
+                (left, bottom, left + len(text) * DIRECT_LABEL_CHAR_PX * scale, bottom + DIRECT_LABEL_HEIGHT_PX * scale)
+            )
     anchors_y: list[float] = []
     positions: list[str] = []
-    for label in unique:
+    for label in labels:
         position, box = _free_label_position(label, x_scale, y_scale, placed)
         placed.append(box)
         positions.append(position)
         anchors_y.append({"top center": label.high, "bottom center": label.low}.get(position, label.y))
     figure.add_trace(
         go.Scatter(
-            x=[label.x for label in unique],
+            x=[label.x for label in labels],
             y=anchors_y,
-            mode="text",
-            text=[label.text for label in unique],
+            # Niewidoczny znacznik: Plotly odsuwa tekst o promień znacznika, a bez niego kładzie go na punkcie.
+            mode="markers+text",
+            marker={"size": LARGE_POINT_SIZE, "opacity": 0},
+            text=[label.text for label in labels],
             textposition=positions,
             textfont={"size": DIRECT_LABEL_FONT_SIZE},
             hoverinfo="skip",
@@ -2354,7 +2359,7 @@ def _add_direct_labels(
 
 
 def _unique_direct_labels(labels: Sequence[DirectLabel]) -> list[DirectLabel]:
-    """Jedna etykieta na tekst wariantu – przy punkcie o najwyższym górnym końcu wąsa."""
+    """Jedna etykieta na tekst wariantu (ten sam PSNR w każdej podrodzinie) – przy najwyższym górnym końcu wąsa."""
     kept: dict[str, DirectLabel] = {}
     for label in labels:
         current = kept.get(label.text)
@@ -2492,7 +2497,7 @@ def _plugin_param_chart(frame: pd.DataFrame, scenario: report_mgr.Scenario, cont
     plugin_key = str(scenario.plugin)
     plugin_clr = _gui_plugin_color(plugin_key)
     numeric_values = all(
-        isinstance(value, int | float) and not isinstance(value, bool) for value in frame[report_mgr.VALUE_COLUMN].unique()
+        isinstance(value, int | float) and not isinstance(value, bool) for value in frame[report_mgr.VALUE_COLUMN].tolist()
     )
     n_values = frame[report_mgr.VALUE_COLUMN].nunique()
     dense_points = n_values > report_mgr.DENSE_WHISKER_MAX
@@ -3239,7 +3244,7 @@ def _series_line(
     colors, _ = _series_styles(frame)
     y_col = f"{value_metric}{report_mgr.MEAN_SUFFIX}"
     numeric_values = all(
-        isinstance(value, int | float) and not isinstance(value, bool) for value in frame[report_mgr.VALUE_COLUMN].unique()
+        isinstance(value, int | float) and not isinstance(value, bool) for value in frame[report_mgr.VALUE_COLUMN].tolist()
     )
     n_values = frame[report_mgr.VALUE_COLUMN].nunique()
     dense_series = len(colors) > report_mgr.BAR_LABEL_MAX_ITEMS

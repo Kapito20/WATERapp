@@ -162,7 +162,8 @@ def _render_preset_delete(presets: Sequence[str]) -> None:
         st.caption(f"Plan `{plan_label}` · profil `{preview['profile']}` · {preview['description'] or preview['source']}")
     except ValueError:
         st.caption("Nie udało się odczytać podglądu pliku presetu.")
-    confirmed = st.checkbox("Potwierdzam trwałe usunięcie tego presetu", key=PRESET_DELETE_CONFIRM_KEY)
+    confirm_key = f"{PRESET_DELETE_CONFIRM_KEY}-{target}"
+    confirmed = st.checkbox("Potwierdzam trwałe usunięcie tego presetu", key=confirm_key)
     with st.form("session-preset-delete-form", border=False, height="stretch"):
         st.space("stretch")
         ready = ui.action_ready([] if confirmed else ["potwierdzenia usunięcia presetu"])
@@ -176,7 +177,7 @@ def _render_preset_delete(presets: Sequence[str]) -> None:
     if submitted:
         with ui.input_errors():
             storage_mgr.delete_preset(target)
-            st.session_state.pop(PRESET_DELETE_CONFIRM_KEY, None)
+            st.session_state.pop(confirm_key, None)
             _rerun_with_notice(PRESET_DELETE_NOTICE_KEY, f"Usunięto preset `{target}`.")
 
 
@@ -243,7 +244,8 @@ def _render_delete(saved: Sequence[str]) -> None:
         st.caption("Brak sesji zapisanych.")
         return
     name = st.selectbox("Sesja zapisana", saved)
-    confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji", key=DELETE_CONFIRM_KEY)
+    confirm_key = f"{DELETE_CONFIRM_KEY}-{name}"
+    confirmed = st.checkbox("Potwierdzam trwałe usunięcie tej sesji", key=confirm_key)
     with st.form("session-delete-form", border=False, height="stretch"):
         st.space("stretch")
         ready = ui.action_ready([] if confirmed else ["potwierdzenia usunięcia"])
@@ -253,7 +255,7 @@ def _render_delete(saved: Sequence[str]) -> None:
     if submitted:
         with ui.input_errors():
             storage_mgr.delete_saved_session(name)
-            st.session_state.pop(DELETE_CONFIRM_KEY, None)
+            st.session_state.pop(confirm_key, None)
             _rerun_with_notice(DELETE_NOTICE_KEY, f"Usunięto sesję zapisaną `{name}`.")
 
 
